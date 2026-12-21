@@ -1,0 +1,32 @@
+// frigate_01 – leichte Fregatte (Schiffsvorlage, v0.2.0).
+//
+// Format: RON ("Rusty Object Notation"); geladen über
+// ragespace_shared::templates::ShipTemplate::load_from_file bzw.
+// GameCatalog::load_from_dir (assets_data/ships/*.ron).
+// Die Werte sind dokumentierte Startwerte für Stufe 2 (Flugphysik),
+// bewusst einfach balanciert.
+(
+    // Eindeutige technische ID (Verweis in Fittings und Snapshots).
+    id: "frigate_01",
+    // Anzeigename für UI und Logging.
+    name: "Light Frigate Mk I",
+    // Leermasse in kg (~120 t: leichte Fregatte).
+    mass_kg: 120000.0,
+    // Maximaler Hauptschub in N: 600 kN ergeben a = F/m = 5 m/s² bei Vollast.
+    max_thrust_n: 600000.0,
+    // Maximale Rotationsbeschleunigung in rad/s² (Pitch/Yaw/Roll).
+    angular_accel_rad_s2: 1.5,
+    // Höchstgeschwindigkeit des Trägheitsdämpfers in m/s (wirkt ab Prompt 2.2).
+    max_speed_m_s: 250.0,
+    // Trägheitsdämpfung als Faktor 0..1: 1.0 = reibungsfrei,
+    // 0.85 = sanfte Dämpfung der Geschwindigkeit ohne Schub.
+    inertia_damping: 0.85,
+    // Powergrid-Erzeugung in MW (Versorgung der montierten Module).
+    powergrid_mw: 20.0,
+    // CPU-Leistung in TeraFLOPS (Aktive Module, Zielverarbeitung).
+    cpu_tf: 5.0,
+    // Capacitor-Puffer in GJ (Energie für Waffen und Schilde).
+    capacitor_gj: 40.0,
+    // Fitting-Slots: 3 Hardpoints (Waffen), 2 Mittel, 4 Innenhülle.
+    slots: (high: 3, mid: 2, low: 4),
+)

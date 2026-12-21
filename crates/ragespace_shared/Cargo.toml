@@ -2,11 +2,18 @@
 name = "ragespace_shared"
 version = "0.1.0"
 edition = "2021"
-description = "Gemeinsame Netzwerk-Typen (Wire-Protokoll) für RageSpace: Server und Client teilen sich diese Crate."
+description = "Gemeinsame Netzwerk-Typen (Wire-Protokoll) und statische Spieldaten-Vorlagen (RON) für RageSpace: Server und Client teilen sich diese Crate."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# RON-Konfigurationssystem (Schritt 2.1, v0.2.0): ShipTemplate/ModuleTemplate
+# werden als menschenlesbare .ron-Dateien unter assets_data/ geladen.
+ron = "0.8"
 # Bewusst auf 1.3 gepinnt: bincode 2.x hat die API umgestellt
 # (serialize/deserialize -> serde-Modul + config). Fuer v0.1.0 gilt die
 # stabile, bewaehrte 1.3-API.
 bincode = "1.3"
+# 6-DOF-Flugphysik (Schritt 2.2, v0.2.1): Vec3/Quat als Wire-Typen fuer
+# FlightInput und Physik-Zustand; das serde-Feature macht sie bincode-
+# faehig (Tuple-Encoding, mit bincode 1.3 kompatibel).
+glam = { version = "0.29", features = ["serde"] }

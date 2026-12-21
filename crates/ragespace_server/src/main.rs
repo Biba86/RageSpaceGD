@@ -1,32 +1,47 @@
 //! # ragespace_server
-//!
+//
 //! Dedizierter RageSpace-Server: headless, reines Rust-Binary ohne Godot.
-//!
+//
 //! v0.1.1: Lauscht via `renet`/`renet_netcode` (Netcode-Protokoll,
 //! `PROTOCOL_ID` aus `ragespace_shared`) auf UDP `127.0.0.1:5000`,
 //! treibt einen deterministischen 30-Hz-Tick-Loop und beantwortet jedes
 //! `ClientMessage::Ping` sofort mit `ServerMessage::Pong`.
-//!
+//
 //! v0.1.2 (Schritt 1.3): Der Server-Loop liegt im Lib-Target
 //! (`ragespace_server::net::run`) und wird von hier nur noch mit CLI/Logging
 //! versorgt; Integrationstests (`tests/ping_pong.rs`) starten ihn direkt.
-//!
+//
 //! v0.1.4: Das Binary startet zusätzlich den Admin-Web-Server (axum) auf
 //! `127.0.0.1:8080` und besitzt das gemeinsame Shutdown-Flag, damit
 //! `POST /api/control/shutdown` den Server sauber beenden kann.
+//
+//! v0.2.0 (Schritt 2.1): Lädt beim Start den kompletten `GameCatalog`
+//! (Schiffs- und Modulvorlagen) aus `assets_data/` (RON-Konfigurations-
+//! system, siehe `ragespace_shared::templates`) – mit Pfad-Fallback über
+//! `CARGO_MANIFEST_DIR`, falls das Binary nicht aus dem Workspace-Root
+//! gestartet wird – und loggt Anzahl und Details aller Templates.
 //!
+//! v0.2.1 (Schritt 2.2): Das Binary setzt das Startschiff (`frigate_01`,
+//! ID-Konstante [`ragespace_server::net::DEFAULT_SHIP_ID`]) als
+//! `initial_ship` in die Server-Konfiguration; fehlt die Vorlage im
+//! Katalog, endet der Start sauber mit Exit 1.
+//
 //! ## CLI
-//!
+//
 //! - `--max-ticks <N>`: beendet sich nach `N` Ticks sauber (alternativ
 //!   via Env-Var `RAGESPACE_MAX_TICKS`) – für automatisierte Tests/CI.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use tracing::error;
+use tracing::{error, info};
 
 use ragespace_server::admin::DEFAULT_ADMIN_BIND_ADDR;
-use ragespace_server::net::{run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS};
+use ragespace_server::net::{
+    run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS, DEFAULT_SHIP_ID,
+};
+use ragespace_shared::templates::GameCatalog;
 
 fn main() {
     // Strukturiertes Konsolen-Logging; Level per RUST_LOG (Default: info).
@@ -37,7 +52,48 @@ fn main() {
         )
         .init();
 
-    let cfg = match load_config() {
+    // v0.2.0: Statische Spieldaten (Schiffe + Module) vor dem Serverstart
+    // laden; fehlende/defekte Dateien beenden das Binary sauber (Exit 1).
+    // v0.2.1: Der Katalog wird zusätzlich für die Startschiff-Auswahl
+    // gebraucht, daher wird er hier schon gebaut.
+    let assets_dir = resolve_assets_dir();
+    let catalog = match GameCatalog::load_from_dir(&assets_dir) {
+        Ok(catalog) => catalog,
+        Err(err) => {
+            error!(
+                "Spieldaten-Katalog '{}' konnte nicht geladen werden: {err}",
+                assets_dir.display()
+            );
+            std::process::exit(1);
+        }
+    };
+    info!(
+        dir = %assets_dir.display(),
+        ships = catalog.ship_count(),
+        modules = catalog.module_count(),
+        "Spieldaten-Katalog geladen"
+    );
+    for (id, ship) in &catalog.ships {
+        info!(
+            id = %id,
+            name = %ship.name,
+            mass_kg = ship.mass_kg,
+            max_thrust_n = ship.max_thrust_n,
+            "Schiffsvorlage geladen"
+        );
+    }
+    for (id, module) in &catalog.modules {
+        info!(
+            id = %id,
+            name = %module.name,
+            slot_type = ?module.slot_type,
+            "Modulvorlage geladen"
+        );
+    }
+
+    // v0.2.1: Laufzeit-Konfiguration erst nach dem Katalog bauen — sie
+    // enthält das Startschiff (fehlende Vorlage => sauberes Exit 1).
+    let cfg = match load_config(&catalog) {
         Ok(cfg) => cfg,
         Err(err) => {
             error!("{err}");
@@ -51,11 +107,30 @@ fn main() {
     }
 }
 
-/// Baut die Laufzeit-Konfiguration aus CLI-Args und Env-Var zusammen.
-///
+/// Löst das Assets-Verzeichnis auf (Schritt 2.1).
+//
+/// Reihenfolge:
+/// 1. `./assets_data` relativ zum Arbeitsverzeichnis (`cargo run -p
+///    ragespace_server` setzt den Workspace-Root als CWD).
+/// 2. Fallback über `CARGO_MANIFEST_DIR` (`crates/ragespace_server` →
+///    Workspace-Root), damit das Binary auch bei direktem Aufruf aus einem
+///    beliebigen Arbeitsverzeichnis die Daten findet.
+fn resolve_assets_dir() -> PathBuf {
+    let from_cwd = Path::new("assets_data");
+    if from_cwd.is_dir() {
+        return from_cwd.to_path_buf();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets_data")
+}
+
+/// Baut die Laufzeit-Konfiguration aus CLI-Args, Env-Var und GameCatalog
+/// zusammen.
+//
 /// Die Bind-Adresse ist in v0.1.1 fest auf `127.0.0.1:5000` gesetzt
 /// (Scope dieses Schritts); konfigurierbar ist allein `max_ticks`.
-fn load_config() -> Result<ServerRunConfig, String> {
+/// v0.2.1: Das Startschiff (`DEFAULT_SHIP_ID`) wird aus dem Katalog
+/// ausgewählt und als `initial_ship` mitgegeben.
+fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
         .map_err(|err| format!("Ungültige Bind-Adresse '{DEFAULT_BIND_ADDR}': {err}"))?;
@@ -77,6 +152,17 @@ fn load_config() -> Result<ServerRunConfig, String> {
         // gemeldet werden (der Admin-Server loggt sie selbst).
         admin_bind_addr: Some(admin_bind_addr),
         bound_admin_addr_tx: None,
+        // v0.2.1: Startschiff für jede neue Client-Verbindung; fehlt die
+        // Vorlage im Katalog, verweigert der Server den Start (Fail-fast).
+        initial_ship: catalog
+            .ship(DEFAULT_SHIP_ID)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Startschiff '{DEFAULT_SHIP_ID}' fehlt im GameCatalog \
+                     (assets_data/ships/{DEFAULT_SHIP_ID}.ron)"
+                )
+            })?,
     })
 }
 

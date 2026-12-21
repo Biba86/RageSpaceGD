@@ -1,0 +1,20 @@
+// laser_01 – erstes Test-Modul (Modulvorlage, v0.2.0).
+//
+// Format: RON; geladen über ragespace_shared::templates::ModuleTemplate
+// bzw. GameCatalog::load_from_dir (assets_data/modules/*.ron).
+// Einfaches High-Slot-Energiewaffensystem als Parser- und
+// Katalog-Testobjekt für den Serverstart (Schritt 2.1).
+(
+    // Eindeutige technische ID.
+    id: "laser_01",
+    // Anzeigename für UI und Logging.
+    name: "Pulse Laser I",
+    // Slot-Kategorie: nur in High-Slots mountbar (frigate_01 hat 3 davon).
+    slot_type: High,
+    // Powergrid-Verbrauch in MW (frigate_01: 20 MW ergeben bis zu 10 Stück).
+    powergrid_usage_mw: 2.0,
+    // CPU-Belegung in TeraFLOPS.
+    cpu_usage_tf: 0.5,
+    // Energiekosten pro Aktivierung in GJ (aus dem Capacitor).
+    capacitor_cost_gj: 1.0,
+)

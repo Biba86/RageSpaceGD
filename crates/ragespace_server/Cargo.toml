@@ -37,3 +37,5 @@ serde = { version = "1", features = ["derive"] }
 # Kein Zyklus: ragespace_client hängt nicht vom Server ab.
 [dev-dependencies]
 ragespace_client = { path = "../ragespace_client" }
+# Welt-Koordinaten (Vec3) für den World-Snapshot-Integrationstest (2.3).
+glam = "0.29"

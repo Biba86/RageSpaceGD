@@ -7,7 +7,18 @@
 //! Jedes `ClientMessage::Ping` wird im selben Tick mit
 //! `ServerMessage::Pong` beantwortet – Grundlage für die RTT-Messung
 //! in Schritt 1.3.
+//!
+//! v0.2.1 (Schritt 2.2): Jeder verbundene Client bekommt das Startschiff
+//! ([`DEFAULT_SHIP_ID`]) zugewiesen; dessen 6-DOF-Physik-Zustand
+//! ([`step_ship_physics`]) wird in jedem Tick mit festem Zeitschritt
+//! weitergetrieben. `ClientMessage::FlightInput` wird auf beiden
+//! Channels entgegengenommen (pro Client gewinnt der letzte Wert).
+//!
+//! v0.2.2 (Schritt 2.3): Jeder Tick broadcastet den Welt-Zustand aller
+//! aktiven Schiffe als [`ServerMessage::WorldSnapshot`] (Liste, sortiert
+//! nach [`EntityId`]) an alle verbundenen Clients.
 
+use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -17,7 +28,10 @@ use renet::{DefaultChannel, RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
 
-use ragespace_shared::{decode, encode, ClientMessage, ServerMessage, PROTOCOL_ID};
+use ragespace_shared::{
+    decode, encode, ClientMessage, EntityId, FlightInput, ServerMessage, ShipPhysicsState,
+    ShipSnapshot, ShipTemplate, step_ship_physics, PROTOCOL_ID,
+};
 
 use crate::admin;
 
@@ -37,6 +51,10 @@ pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:5000";
 
 /// Standard-Obergrenze für gleichzeitige Client-Verbindungen.
 pub const DEFAULT_MAX_CLIENTS: usize = 64;
+
+/// v0.2.1: ID des Startschiffs, das jeder neuen Client-Verbindung
+/// zugewiesen wird (muss im `GameCatalog` aus `assets_data/` existieren).
+pub const DEFAULT_SHIP_ID: &str = "frigate_01";
 
 /// Laufzeit-Konfiguration für [`run`].
 ///
@@ -70,6 +88,10 @@ pub struct ServerRunConfig {
     /// dem Bind genau einmal durch den Kanal gesendet (nötig bei Port `0` in
     /// Integrationstests, siehe [`crate::admin::spawn`]).
     pub bound_admin_addr_tx: Option<mpsc::Sender<SocketAddr>>,
+    /// v0.2.1: Statische Vorlage des Startschiffs für jede neue
+    /// Client-Verbindung (z. B. `frigate_01`). Alle verbundenen Schiffe
+    /// werden in jedem Tick mit [`step_ship_physics`] simuliert.
+    pub initial_ship: ShipTemplate,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -80,7 +102,10 @@ pub struct ServerRunConfig {
 /// 1. `RenetServer::update` – Server-Zustandsmaschine weitertreiben,
 /// 2. `NetcodeServerTransport::update` – eingehende Pakete empfangen,
 /// 3. Verbindungs-Events verarbeiten (Logging via `tracing`),
-/// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong),
+/// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong, FlightInput
+///    einsammeln),
+/// 4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
+/// 4c. v0.2.2: World-Snapshot an alle Clients broadcasten,
 /// 5. `NetcodeServerTransport::send_packets` – gepufferte Pakete senden.
 ///
 /// Danach Schlaf bis zur nächsten Tick-Deadline (drift-frei via
@@ -151,6 +176,12 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_telemetry_at: Option<Instant> = None;
     let mut actual_tick_hz = 0.0_f64;
 
+    // v0.2.1: 6-DOF-Flugphysik — dynamischer Zustand pro verbundenem
+    // Client (Schlüssel: renet-Client-ID) plus der jeweils neueste, noch
+    // nicht angewandte FlightInput pro Client (letzter Wert gewinnt).
+    let mut ship_states: HashMap<u64, ShipPhysicsState> = HashMap::new();
+    let mut pending_flight_inputs: HashMap<u64, FlightInput> = HashMap::new();
+
     loop {
         // 0) Shutdown-Signal (Integrationstests, Schritt 1.3): sauber vor dem
         //    naechsten Tick beenden.
@@ -171,16 +202,37 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         while let Some(event) = server.get_event() {
             match event {
                 ServerEvent::ClientConnected { client_id } => {
-                    info!(client_id, "Client verbunden");
+                    // v0.2.1: Neue Verbindung bekommt das Startschiff im
+                    // Ruhezustand (Nullort, keine Bewegung) zugewiesen.
+                    ship_states.insert(client_id, ShipPhysicsState::new());
+                    pending_flight_inputs.remove(&client_id);
+                    info!(client_id, ship = %cfg.initial_ship.id, "Client verbunden");
                 }
                 ServerEvent::ClientDisconnected { client_id, reason } => {
+                    ship_states.remove(&client_id);
+                    pending_flight_inputs.remove(&client_id);
                     info!(client_id, ?reason, "Client getrennt");
                 }
             }
         }
 
-        // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick).
-        handle_client_messages(&mut server);
+        // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick)
+        //    und FlightInput einsammeln (Anwendung in Schritt 4b).
+        handle_client_messages(&mut server, &mut pending_flight_inputs);
+
+        // 4b) v0.2.1: 6-DOF-Physik für alle aktiven Schiffe — fester Tick-
+        //     Schritt; auch ohne neue Nachricht wirkt der Trägheitsdämpfer.
+        step_all_ship_physics(
+            &mut ship_states,
+            &mut pending_flight_inputs,
+            &cfg.initial_ship,
+            TICK_DURATION.as_secs_f32(),
+        );
+
+        // 4c) v0.2.2: Welt-Zustand aller aktiven Schiffe als Snapshot an
+        //     alle Clients broadcasten (Server-Autorität; der Client
+        //     rendelt ausschließlich diesen Zustand).
+        broadcast_world_snapshot(&mut server, &ship_states, &cfg.initial_ship, tick);
 
         // 5) Gepufferte Pakete an die Clients senden.
         transport.send_packets(&mut server);
@@ -255,15 +307,22 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
 /// Die Antwort geht über den zuverlässig sortierten Channel, damit der
 /// Client das Pong garantiert erhält (RTT-Messung in Schritt 1.3).
 ///
+/// v0.2.1: Jedes `ClientMessage::FlightInput` (beide Channels) wird in
+/// `pending_flight_inputs` abgelegt — pro Client gewinnt der letzte Wert
+/// — und im nächsten Physik-Schritt (4b des Tick-Loops) angewandt.
+///
 /// Hinweis: `DefaultChannel` ist nicht `Copy`, daher prüft jeder Channel
 /// eine eigene Schleife mit frischem Enum-Wert.
-fn handle_client_messages(server: &mut RenetServer) {
+fn handle_client_messages(
+    server: &mut RenetServer,
+    pending_flight_inputs: &mut HashMap<u64, FlightInput>,
+) {
     for client_id in server.clients_id() {
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::Unreliable) {
-            handle_raw_message(server, client_id, &raw);
+            handle_raw_message(server, client_id, &raw, pending_flight_inputs);
         }
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::ReliableOrdered) {
-            handle_raw_message(server, client_id, &raw);
+            handle_raw_message(server, client_id, &raw, pending_flight_inputs);
         }
     }
 }
@@ -273,7 +332,12 @@ fn handle_client_messages(server: &mut RenetServer) {
 /// Der `match` ist bewusst ohne `_`-Zweig exhaustiv: Sobald
 /// `ClientMessage` weitere Varianten erhält, erzwingt der Compiler hier
 /// die Behandlung (kein stilles Verwerfen unbekannter Nachrichten).
-fn handle_raw_message(server: &mut RenetServer, client_id: u64, raw: &[u8]) {
+fn handle_raw_message(
+    server: &mut RenetServer,
+    client_id: u64,
+    raw: &[u8],
+    pending_flight_inputs: &mut HashMap<u64, FlightInput>,
+) {
     match decode::<ClientMessage>(raw) {
         Ok(ClientMessage::Ping { timestamp }) => {
             let pong = ServerMessage::Pong { timestamp };
@@ -287,15 +351,100 @@ fn handle_raw_message(server: &mut RenetServer, client_id: u64, raw: &[u8]) {
                 }
             }
         }
+        Ok(ClientMessage::FlightInput { thrust, rotation }) => {
+            // v0.2.1: Letzter Wert gewinnt für den nächsten Physik-Schritt
+            // (auf dem unzuverlässigen Channel sind Duplikate und
+            // Reihenvertauschungen möglich).
+            pending_flight_inputs.insert(client_id, FlightInput { thrust, rotation });
+            debug!(client_id, "FlightInput angenommen");
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }
     }
 }
 
+/// v0.2.1: Treibt die 6-DOF-Physik für alle aktiven Schiffe um einen
+/// festen Tick-Schritt weiter ([`step_ship_physics`]). Der jeweils
+/// neueste `FlightInput` eines Clients wird genau einmal verbraucht;
+/// ohne neue Nachricht gilt der leere Input — dann wirkt nur der
+/// Trägheitsdämpfer.
+fn step_all_ship_physics(
+    ship_states: &mut HashMap<u64, ShipPhysicsState>,
+    pending_flight_inputs: &mut HashMap<u64, FlightInput>,
+    template: &ShipTemplate,
+    dt: f32,
+) {
+    for (client_id, state) in ship_states.iter_mut() {
+        let input = pending_flight_inputs.remove(client_id).unwrap_or_default();
+        step_ship_physics(state, template, &input, dt);
+    }
+}
+
+/// v0.2.2: Codiert den Welt-Zustand aller aktiven Schiffe **einmal pro
+/// Tick** und sendet ihn an alle verbundenen Clients
+/// ([`DefaultChannel::Unreliable`] — ein Snapshot ist eine
+/// zustandsbehaftete Momentaufnahme; ein verlorenes Paket wird vom
+/// nächsten überholt).
+///
+/// Deterministisch: Die Liste ist nach [`EntityId`] sortiert; die Bytes
+/// werden genau einmal encodiert und pro Client nur geklont. `tick` ist
+/// reine Telemetrie (Logging) und fließt nicht ins Wire-Format.
+fn broadcast_world_snapshot(
+    server: &mut RenetServer,
+    ship_states: &HashMap<u64, ShipPhysicsState>,
+    template: &ShipTemplate,
+    tick: u64,
+) {
+    if ship_states.is_empty() {
+        return;
+    }
+    let mut ships: Vec<(EntityId, ShipSnapshot)> = ship_states
+        .iter()
+        .map(|(client_id, state)| {
+            (
+                *client_id,
+                ShipSnapshot {
+                    entity_id: *client_id,
+                    ship_template_id: template.id.clone(),
+                    position: state.position,
+                    rotation: state.rotation,
+                    velocity: state.velocity,
+                },
+            )
+        })
+        .collect();
+    ships.sort_by_key(|(entity_id, _)| *entity_id);
+    let ship_count = ships.len();
+    let snapshot = ServerMessage::WorldSnapshot {
+        ships: ships.into_iter().map(|(_, ship)| ship).collect(),
+    };
+    let bytes = match encode(&snapshot) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            error!(%err, "WorldSnapshot konnte nicht codiert werden");
+            return;
+        }
+    };
+    for client_id in server.clients_id() {
+        server.send_message(client_id, DefaultChannel::Unreliable, bytes.clone());
+    }
+    debug!(tick, ships = ship_count, "WorldSnapshot an alle Clients gesendet");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2.1: Echtes Startschiff aus `assets_data/` (CWD-unabhängig
+    /// über `CARGO_MANIFEST_DIR`).
+    fn test_ship_template() -> ShipTemplate {
+        ShipTemplate::load_from_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets_data/ships/frigate_01.ron"
+        ))
+        .expect("assets_data/ships/frigate_01.ron muss parsebar sein")
+    }
 
     #[test]
     fn server_init_und_drei_ticks_ohne_panik() {
@@ -309,6 +458,7 @@ mod tests {
             bound_addr_tx: None,
             admin_bind_addr: None,
             bound_admin_addr_tx: None,
+            initial_ship: test_ship_template(),
         };
         let result = run(cfg);
         assert!(
@@ -331,6 +481,7 @@ mod tests {
             bound_addr_tx: None,
             admin_bind_addr: None,
             bound_admin_addr_tx: None,
+            initial_ship: test_ship_template(),
         };
         assert!(run(cfg).is_err(), "Bind auf belegten Port muss fehlschlagen");
     }

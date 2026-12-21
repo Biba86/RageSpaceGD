@@ -19,10 +19,19 @@
 //! Netcode zaehlen die uebergebenen deltas in ihre interne Zeit hoch — ein
 //! Busy-Spin ohne Schlaf liesse interne Timeouts frueher zounden, als die
 //! Gegenseite (echte Sekunden) antworten koennte.
+//!
+//! v0.2.2 (Schritt 2.3): [`NetClient::send_flight_input`] (Steuer-Input auf
+//! dem unzuverlaessigen Channel) sowie [`NetClient::recv_messages`] /
+//! [`NetClient::recv_world_snapshot`] fuer die 30-Hz-World-Snapshots.
+//! Incoming-Nachrichten landen in einer internen Queue
+//! ([`NetClient::rx_queue`]), damit [`NetClient::recv_pong`] fremde Pakete
+//! (z. B. Snapshots) nicht mehr verwirft.
 
+use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use glam::Vec3;
 use renet::{ConnectionConfig, DefaultChannel, RenetClient};
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
@@ -45,9 +54,20 @@ const LOCAL_BIND_ADDR: &str = "127.0.0.1:0";
 ///    im naechsten `update`),
 /// 4. [`NetClient::recv_pong`] leiert eingehende Nachrichten ab und gibt den
 ///    Zeitstempel des ersten empfangenen `ServerMessage::Pong` zurueck.
+///
+/// v0.2.2 (Schritt 2.3) ergaenzen:
+/// 5. [`NetClient::send_flight_input`] reiht Steuer-Inputs auf den
+///    unzuverlaessigen Channel ein (Flush erst im naechsten `update`),
+/// 6. [`NetClient::recv_world_snapshot`] / [`NetClient::recv_messages`]
+///    holen die 30-Hz-Welt-Snapshots aus der internen [`NetClient::rx_queue`].
 pub struct NetClient {
     client: RenetClient,
     transport: NetcodeClientTransport,
+    /// v0.2.2: Queue fuer entschlüsselte `ServerMessage`s (beide
+    /// Standard-Channels), damit `recv_pong` fremde Nachrichten (z. B.
+    /// World-Snapshots) nicht verwirft und `recv_messages` /
+    /// `recv_world_snapshot` sie abholen koennen.
+    rx_queue: VecDeque<ServerMessage>,
 }
 
 impl NetClient {
@@ -72,7 +92,11 @@ impl NetClient {
         let transport = NetcodeClientTransport::new(current_time, authentication, socket)?;
         let client = RenetClient::new(ConnectionConfig::default());
 
-        Ok(Self { client, transport })
+        Ok(Self {
+            client,
+            transport,
+            rx_queue: VecDeque::new(),
+        })
     }
 
     /// Treibt Client und Transport um `delta` weiter; muss in jedem Frame/Tick
@@ -120,14 +144,79 @@ impl NetClient {
         Ok(())
     }
 
-    /// Leiert beide Standard-Channels ab und gibt den Zeitstempel des
-    /// ersten empfangenen `ServerMessage::Pong` zurueck.
+    /// Leiert beide Standard-Channels in die interne [`NetClient::rx_queue`]
+    /// ab (empfangen + decodiert) und gibt den Zeitstempel des ersten
+    /// `ServerMessage::Pong` zurueck — dieser wird aus der Queue entfernt.
     ///
-    /// Nicht decodierbare Nachrichten werden uebersprungen; der Decode-
-    /// Treffer wird exhaustiv gematcht (aktuell existiert nur `Pong`).
+    /// v0.2.2: Nicht decodierbare Nachrichten werden uebersprungen;
+    /// decodierbare, aber fremde Nachrichten (z. B. `WorldSnapshot`)
+    /// bleiben in der Queue und werden von [`NetClient::recv_messages`]
+    /// bzw. [`NetClient::recv_world_snapshot`] abgeholt.
     /// `None` = noch kein Pong eingegangen; im Zweifel erneut nach dem
     /// naechsten [`NetClient::update`] pollen.
     pub fn recv_pong(&mut self) -> Option<u64> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::Pong { .. }))?;
+        match self.rx_queue.remove(index) {
+            Some(ServerMessage::Pong { timestamp }) => Some(timestamp),
+            _ => None,
+        }
+    }
+
+    /// v0.2.2: Reiht `ClientMessage::FlightInput { thrust, rotation }` auf
+    /// den unzuverlaessigen Channel ein (Flush erst im naechsten
+    /// [`NetClient::update`]).
+    ///
+    /// Server-Autoritaet: Der Server wendet den Input in seinem naechsten
+    /// Physik-Schritt an; das sichtbare Feedback kommt als
+    /// [`ServerMessage::WorldSnapshot`] zurueck. Beide Vektoren leben im
+    /// lokalen Schiffsraum und werden serverseitig auf `[-1, 1]` geklemmt
+    /// (`-Z` = vorwärts, siehe `ragespace_shared::physics`).
+    pub fn send_flight_input(
+        &mut self,
+        thrust: Vec3,
+        rotation: Vec3,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::FlightInput { thrust, rotation })?;
+        self.client
+            .send_message(DefaultChannel::Unreliable, bytes);
+        Ok(())
+    }
+
+    /// v0.2.2: Holt **alle** aktuell in der [`NetClient::rx_queue`]
+    /// liegenden, decodierten `ServerMessage`s ab (die Queue wird danach
+    /// geleert) — einschliesslich Pong-Antworten und World-Snapshots.
+    pub fn recv_messages(&mut self) -> Vec<ServerMessage> {
+        self.pump_rx_queue();
+        let mut drained = VecDeque::new();
+        std::mem::swap(&mut self.rx_queue, &mut drained);
+        drained.into_iter().collect()
+    }
+
+    /// v0.2.2: Holt den ersten eingehenden [`ServerMessage::WorldSnapshot`]
+    /// aus der [`NetClient::rx_queue`] (dort entfernen). `None` = noch
+    /// keiner eingegangen; im Zweifel nach dem naechsten
+    /// [`NetClient::update`] erneut pollen.
+    pub fn recv_world_snapshot(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::WorldSnapshot { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// Leiert beide Standard-Channels ab, decodiert jede Nachricht und
+    /// reiht die Treffer in [`NetClient::rx_queue`] ein.
+    ///
+    /// Der Decode-Treffer wird hier bewusst **nicht** exhaustiv gematcht
+    /// (anders als das alte `recv_pong`): Die Queue ist variantenoffen
+    /// gedacht und reicht jede decodierbare Nachricht durch — unbegrenzte
+    /// neue [`ServerMessage`]-Varianten erfordern hier keine Anpassung.
+    fn pump_rx_queue(&mut self) {
         loop {
             // DefaultChannel ist nicht Copy -> pro Channel ein frischer Wert.
             let raw = match self.client.receive_message(DefaultChannel::Unreliable) {
@@ -136,13 +225,10 @@ impl NetClient {
             };
             match raw {
                 Some(msg) => match decode::<ServerMessage>(&msg) {
-                    // Exhaustiv ohne `_`-Zweig: sobald `ServerMessage` weitere
-                    // Varianten erhaelt, erzwingt der Compiler hier die
-                    // Behandlung (analog zur Server-Seite in net.rs).
-                    Ok(ServerMessage::Pong { timestamp }) => return Some(timestamp),
+                    Ok(decoded) => self.rx_queue.push_back(decoded),
                     Err(_) => continue,
                 },
-                None => return None,
+                None => return,
             }
         }
     }

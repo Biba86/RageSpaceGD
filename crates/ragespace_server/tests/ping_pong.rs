@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_shared::ShipTemplate;
 
 /// Maximale Wartezeit fuer Bind-Adresse, Handshake und Pong. Der
 /// Netcode-Handshake braucht mehrere Roundtrips; der Server tickt mit 30 Hz
@@ -48,6 +49,13 @@ fn udp_handshake_ping_pong_mit_rtt() {
             bound_addr_tx: Some(addr_tx),
             admin_bind_addr: None,
             bound_admin_addr_tx: None,
+            // v0.2.1: Echtes Startschiff (CWD-unabhängig über
+            // CARGO_MANIFEST_DIR).
+            initial_ship: ShipTemplate::load_from_file(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data/ships/frigate_01.ron"
+            ))
+            .expect("assets_data/ships/frigate_01.ron muss parsebar sein"),
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
         // Grenze in einen String umwandeln (Test-lokal, Server-API bleibt).

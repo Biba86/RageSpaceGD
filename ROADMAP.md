@@ -45,17 +45,17 @@
 ## Stufe 2: Flugphysik & Daten-Architektur (Pure Rust)
 *Ziel: Schiffe existieren als Daten im Server, lassen sich steuern und bewegen sich physikalisch korrekt im 3D-Raum.*
 
-- [ ] **Prompt 2.1: RON-Konfigurationssystem (`v0.2.0`)**
+- [x] **Prompt 2.1: RON-Konfigurationssystem (`v0.2.0`)**
   - **Aufgabe:** `ShipTemplate` und `ModuleTemplate` in `ragespace_shared` definieren (Masse, Trägheit, Max-Schub, Slots). Beispieldatei `assets_data/ships/frigate_01.ron` beim Serverstart laden.
   - **Auto-Check & Debug:** KI schreibt einen Unit-Test für den RON-Parser und korrigiert Syntax-/Pfadfehler, bis `cargo test` besteht.
   - **Historie & Report:** `VERSION.md` (`v0.2.0`) um Asset-Pfade und Template-Structs ergänzen + Report senden.
 
-- [ ] **Prompt 2.2: 6-DOF Flugphysik & Trägheitsdämpfer (`v0.2.1`)**
+- [x] **Prompt 2.2: 6-DOF Flugphysik & Trägheitsdämpfer (`v0.2.1`)**
   - **Aufgabe:** Bewegungs-Simulation mit `glam` (`Vec3`, `Quat`) umsetzen. `ClientMessage::FlightInput { thrust: Vec3, rotation: Vec3 }` inkl. Geschwindigkeitslimit und Trägheitsdämpfung verarbeiten.
   - **Auto-Check & Debug:** KI schreibt einen Physik-Unit-Test (3 Sekunden Beschleunigung -> Soll-Position prüfen) und kalibriert/debuggt, bis der Test exakt passt.
   - **Historie & Report:** `VERSION.md` (`v0.2.1`) um Koordinatensystem-Regeln und `FlightInput` ergänzen + Report senden.
 
-- [ ] **Prompt 2.3: World-Snapshot & Delta-Sync (`v0.2.2`)**
+- [x] **Prompt 2.3: World-Snapshot & Delta-Sync (`v0.2.2`)**
   - **Aufgabe:** Der Server sendet jeden Tick eine Liste aller sichtbaren Schiffe (`EntityId`, `Position`, `Rotation`, `Velocity`) an alle verbundenen Clients.
   - **Auto-Check & Debug:** KI erweitert den Dummy-Client-Test (Schub senden -> veränderte Koordinaten empfangen) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.2.2`) um `WorldSnapshot` und `EntityId` ergänzen + Report senden.

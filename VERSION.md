@@ -1,5 +1,170 @@
 # VERSION.md — RageSpace
 
+## v0.2.2 — 21.12.2026 (Roadmap Schritt 2.3: „World-Snapshot & Delta-Sync")
+
+**Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,
+0 Errors, 0 Warnings. `cargo test --workspace`: EXIT 0, **30 passed, 0 failed**.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Wire-Protokoll** (`messages.rs`):
+  - `EntityId = u64` — stabile Identität pro Entity in der Welt (aktuell
+    = renet-Client-ID; 1 Client = 1 Schiff).
+  - `ShipSnapshot { entity_id, ship_template_id: String, position: Vec3,
+    rotation: Quat, velocity: Vec3 }` (`Debug, Clone, PartialEq, Serialize,
+    Deserialize`; Welt-Koordinaten gemäß `physics`-Doku).
+  - `ServerMessage::WorldSnapshot { ships: Vec<ShipSnapshot> }` als
+    Varianten-Index 1 angehängt (`Pong` bleibt Index 0 → wire-kompatibel zu
+    v0.2.1); `Eq` von `ServerMessage` entfernt (glam-Gleitkomma-Felder sind
+    nur `PartialEq`). Die Liste ist deterministisch nach `EntityId` sortiert.
+- **Server** (`net.rs`): neuer Tick-Schritt **4c** — `broadcast_world_snapshot`
+  codiert den Welt-Zustand jeden Tick (30 Hz) genau einmal und sendet ihn an
+  alle verbundenen Clients (`DefaultChannel::Unreliable`; ein verlorenes
+  Snapshot wird vom nächsten überholt). Leere Welt → kein Broadcast. `tick`
+  dient nur dem Logging und fließt nicht ins Wire-Format.
+- **Client** (`net.rs`): interne `rx_queue: VecDeque<ServerMessage>`, damit
+  `recv_pong` fremde Pakete (Snapshots) nicht mehr verwirft; neu
+  `send_flight_input(thrust, rotation)` (unzuverlässiger Channel),
+  `recv_messages()` (leert die Queue komplett) und `recv_world_snapshot()`
+  (holt das erste Snapshot). Neue Dependency `glam = "0.29"`; Server bekam
+  `glam` als Dev-Dependency für den Integrationstest.
+- **Re-Exports** (`shared/lib.rs`): `EntityId`, `ShipSnapshot`.
+
+### Tests
+
+- 2 neue Wire-Tests in `ragespace_shared::messages` (Bincode-Roundtrip mit
+  zwei Schiffen + exaktes Byte-Layout: u32-Index 1, u64-Listenlänge,
+  u64-EntityId).
+- **Neuer Integrationstest** `tests/world_snapshot.rs` (zwei Clients): A
+  fliegt ~1,5 s Volllast Richtung `-Z`, B bleibt untouched. Assertionen:
+  beide Schiffe im Snapshot, Liste nach `EntityId` sortiert, Vorlage
+  `frigate_01` (`DEFAULT_SHIP_ID`), `A.position.z < -0.5` (physikalisch
+  erwartet ≈ −3,8 m nach 1,5 s bei 5 m/s² und Dämpfung 0,85),
+  `B.position == Vec3::ZERO`, auch B erhält Broadcasts; sauberer Abbau über
+  Shutdown-Flag + Thread-Join.
+- `cargo test --workspace`: 30 passed, 0 failed (client 2, server lib 2,
+  admin_api 1, ping_pong 1, world_snapshot 1, shared 23).
+
+### Nächster Schritt
+
+- Roadmap Prompt 3.1 (`v0.3.0`): GDExtension-Setup — Godot bindet den
+  `NetClient`, ein `NetworkNode` nimmt Inputs an und gibt
+  World-Snapshots an GDScript weiter.
+
+## v0.2.1 — 21.12.2026 (Roadmap Schritt 2.2: „6-DOF Flugphysik & Trägheitsdämpfer")
+
+**Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,
+0 Errors, 0 Warnings. `cargo test --workspace`: EXIT 0, **26 passed, 0 failed**.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Neues `physics`-Modul in `ragespace_shared`** (Dependency
+  `glam = "0.29"` mit `serde`-Feature):
+  - `ShipPhysicsState`: Position, Geschwindigkeit, Rotation (`Quat`) und
+    Winkelgeschwindigkeit — alles `glam`-Typen (`Vec3`/`Quat`).
+  - `FlightInput { thrust: Vec3, rotation: Vec3 }`: Steuer-Input pro Client
+    (lokaler Schiffsraum); wird in `step_ship_physics` beikomponentenweise
+    auf `[-1, 1]` geklemmt (eine einzige Wahrheit für Server und Tests).
+  - `step_ship_physics(state, template, input, dt)`: deterministische
+    6-DOF-Simulation auf Basis der `ShipTemplate`-Stammwerte
+    (semi-implizite Euler-Integration): Input-Clamp → Winkelbeschleunigung
+    + Dämpfung → Quaternion-Integration (`Quat::from_scaled_axis`,
+    normalisiert) → Schub in Weltrichtung drehen (`a = F/mass_kg`) →
+    **kontinuierliche** Trägheitsdämpfung (`v *= 1 - inertia_damping·dt`;
+    Endgeschwindigkeit ≈ a/Dämpfung ≈ 5,88 m/s bei Volllast der Fregatte) →
+    Geschwindigkeitslimit (`clamp_length_max`) → Positions-Integration.
+  - **Koordinatensystem-Regeln** (rechtshändig, wie Godot/Glam): `-Z` =
+    vorwärts (Bug), `+X` = Steuerbord, `+Y` = oben; Rotations-Input
+    `x` = Pitch, `y` = Yaw, `z` = Roll (Right-Hand-Regel um die lokalen
+    Achsen — positives Gier dreht die Bugspitze nach Backbord/-X).
+- **Wire-Protokoll** (`messages.rs`): `ClientMessage::FlightInput { thrust,
+  rotation }` als Varianten-Index 1 angehängt (`Ping` bleibt Index 0 →
+  wire-kompatibel zu v0.1.x); `Eq` von `ClientMessage` entfernt (`Vec3` ist
+  nur `PartialEq`). Wire-Format: u32-LE-Index + 2×(3× f32-LE) = 28 Bytes,
+  durch Roundtrip- + Exakt-Byte-Test abgedeckt.
+- **Server** (`net.rs`): `ServerRunConfig.initial_ship: ShipTemplate` +
+  `DEFAULT_SHIP_ID = "frigate_01"`; pro verbundenem Client
+  (`HashMap<u64, …>`, Schlüssel: renet-Client-ID) Physik-Zustand + neuester
+  `FlightInput` (bei `ClientConnected` im Ruhezustand einsetzen, bei
+  `ClientDisconnected` entfernen, pro Tick genau einmal verbraucht);
+  neuer Tick-Schritt **4b** treibt alle Schiffe mit `dt = TICK_DURATION`
+  (1/30 s). `main.rs` wählt das Startschiff aus dem `GameCatalog`
+  (Fail-fast mit Exit 1, falls die Vorlage fehlt).
+- **Client** (`lib.rs`): `respond()` liefert jetzt `Option<ServerMessage>` —
+  `FlightInput` erzeugt keine direkte Antwort (Server-Autorität; das
+  sichtbare Feedback folgt mit dem World-Snapshot in Schritt 2.3).
+
+### Tests
+
+- 5 neue Physik-Unit-Tests in `ragespace_shared::physics` (`dt = 1/30`,
+  echte `frigate_01.ron` über `CARGO_MANIFEST_DIR`): 3-s-Volllast-Vorwärts
+  gegen unabhängige f64-Referenzintegration (Toleranz 1e-3 m, Querachsen
+  exakt 0), Geschwindigkeitslimit nie überschritten (20 s Fregatte +
+  synthetisches Template mit Limit 10 m/s, das exakt auf dem Limit reitet),
+  monotoner Dämpfungs-Zerfall (von 10 m/s auf < 0,1 m/s in 10 s),
+  Input-Clamping `(50, -50, 7) ≡ (1, -1, 1)`, Yaw-Integration +
+  Abklingen nach Input-Loslassen.
+- 2 neue Wire-Tests für `FlightInput` (bincode-Roundtrip + exaktes
+  Byte-Layout); die Server-Integrationstests (`ping_pong`, `admin_api`)
+  und die `net.rs`-Unit-Tests wurden für `initial_ship` erweitert.
+- `cargo test --workspace`: 26 passed, 0 failed (client 2, server lib 2,
+  admin_api 1, ping_pong 1, shared 21).
+
+### Nächster Schritt
+
+- Roadmap Prompt 2.3 (`v0.2.2`): World-Snapshot & Delta-Sync — der Server
+  sendet jeden Tick die Liste aller sichtbaren Schiffe (`EntityId`,
+  Position, Rotation, Velocity) an alle verbundenen Clients.
+
+## v0.2.0 — 21.12.2026 (Roadmap Schritt 2.1: „RON-Konfigurationssystem")
+
+**Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,
+0 Errors, 0 Warnings. `cargo test --workspace`: EXIT 0, **19 passed, 0 failed**.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **`templates`-Modul in `ragespace_shared` neu aufgebaut** (Dependency
+  `ron = "0.8"`, gelockt 0.8.1):
+  - `SlotType` (`High`/`Mid`/`Low`) und `ShipSlots { high, mid, low }` (`u8`).
+  - `ShipTemplate` (11 Felder): `id`, `name`, `mass_kg`, `max_thrust_n`,
+    `angular_accel_rad_s2`, `max_speed_m_s`, `inertia_damping`,
+    `powergrid_mw`, `cpu_tf`, `capacitor_gj`, `slots`.
+  - `ModuleTemplate` (6 Felder): `id`, `name`, `slot_type`,
+    `powergrid_usage_mw`, `cpu_usage_tf`, `capacitor_cost_gj`.
+  - Lader als Methoden: `ShipTemplate::from_ron_str`/`load_from_file`, analog
+    `ModuleTemplate`; Fehler typesicher über `TemplateError` (`Io`/`Ron`,
+    kein Panic).
+  - **Neu: `GameCatalog`** — verwaltet Schiffe und Module nach `id`
+    (`BTreeMap`, deterministisch); `GameCatalog::load_from_dir(dir)` liest
+    `<dir>/ships/*.ron` + `<dir>/modules/*.ron` (alphabetisch, Fail-fast).
+- **Assets** (Workspace-Root):
+  - `assets_data/ships/frigate_01.ron` überarbeitet: „Light Frigate Mk I" —
+    120 000 kg, 600 000 N Schub (→ 5 m/s²), 1,5 rad/s², 250 m/s
+    Trägheitsdämpfer-Limit, Dämpfung 0,85, 20 MW, 5 TF, 40 GJ,
+    Slots 3 High / 2 Mid / 4 Low.
+  - `assets_data/modules/laser_01.ron` **neu**: „Pulse Laser I" — High-Slot,
+    2 MW, 0,5 TF, 1 GJ pro Aktivierung (konsistent zur Fregatte).
+- **Server-Start** (`ragespace_server/src/main.rs`): lädt den kompletten
+  `GameCatalog` vor dem Serverstart (Fail-fast, Exit 1), loggt
+  `Spieldaten-Katalog geladen ships=… modules=…` plus je Vorlage.
+  Pfad-Fallback `resolve_assets_dir()`: erst `./assets_data` (CWD), dann
+  `CARGO_MANIFEST_DIR/../../assets_data` — das Binary findet die Daten
+  jetzt aus beliebiger Arbeitsrichtung.
+
+### Tests
+
+- 6 neue Unit-Tests in `ragespace_shared::templates` (RON-String-Parser für
+  Schiff + Modul, Laden/Validierung der echten `frigate_01.ron` und
+  `laser_01.ron`, `GameCatalog`-Lookup, Fehlerfälle ohne Panic);
+  Asset-Pfade über `env!("CARGO_MANIFEST_DIR")` → CWD-unabhängig.
+- `cargo test --workspace`: 19 passed, 0 failed (client 1, server lib 2,
+  admin_api 1, ping_pong 1, shared 14).
+
+### Nächster Schritt
+
+- Roadmap Prompt 2.2 (`v0.2.1`): 6-DOF-Flugphysik mit `glam` und
+  `ClientMessage::FlightInput`.
+
 ## v0.1.4 — 21.12.2026 (Roadmap Schritt 1.4: „Admin-Web-Backend & Telemetrie“)
 
 **Status: ✅ Abgeschlossen** — Workspace kompiliert fehlerfrei

@@ -20,9 +20,15 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// Reine Funktion (kein IO, deterministisch) – dieselbe Logik kann spaeter
 /// sowohl im Integrationstest (Schritt 1.3) als auch serverseitig
 /// wiederverwendet werden.
-pub fn respond(msg: &ClientMessage) -> ServerMessage {
+///
+/// v0.2.1: [`ClientMessage::FlightInput`] liefert `None` — der Input
+/// erzeugt keine direkte Antwort, sondern wird serverseitig auf den
+/// Physik-Zustand des Schiffes angewandt (Server-Autorität); sichtbares
+/// Feedback folgt mit dem World-Snapshot (Schritt 2.3).
+pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
-        ClientMessage::Ping { timestamp } => ServerMessage::Pong { timestamp: *timestamp },
+        ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
+        ClientMessage::FlightInput { .. } => None,
     }
 }
 
@@ -33,6 +39,22 @@ mod tests {
     #[test]
     fn ping_erhaelt_pong_mit_gleichem_timestamp() {
         let ping = ClientMessage::Ping { timestamp: 1234 };
-        assert_eq!(respond(&ping), ServerMessage::Pong { timestamp: 1234 });
+        assert_eq!(
+            respond(&ping),
+            Some(ServerMessage::Pong { timestamp: 1234 })
+        );
+    }
+
+    #[test]
+    fn flight_input_liefert_keine_direkte_antwort() {
+        // v0.2.1: Flug-Input wird serverseitig verarbeitet (Physik-Zustand,
+        // Server-Autorität) und braucht keine direkte Antwort.
+        use ragespace_shared::FlightInput;
+        let empty = FlightInput::default();
+        let msg = ClientMessage::FlightInput {
+            thrust: empty.thrust,
+            rotation: empty.rotation,
+        };
+        assert_eq!(respond(&msg), None);
     }
 }

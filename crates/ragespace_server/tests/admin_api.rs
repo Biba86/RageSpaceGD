@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use ragespace_server::admin::SERVER_VERSION;
 use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_shared::ShipTemplate;
 
 /// Maximale Wartezeit auf Adresse/Antworten (CI-tolerant).
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,6 +73,13 @@ fn admin_api_health_stats_und_shutdown() {
                 "127.0.0.1:0".parse().expect("Admin-Bind-Adresse muss gültig sein"),
             ),
             bound_admin_addr_tx: Some(admin_tx),
+            // v0.2.1: Echtes Startschiff (CWD-unabhängig über
+            // CARGO_MANIFEST_DIR).
+            initial_ship: ShipTemplate::load_from_file(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data/ships/frigate_01.ron"
+            ))
+            .expect("assets_data/ships/frigate_01.ron muss parsebar sein"),
         };
         run(cfg).map_err(|err| err.to_string())
     });

@@ -2,7 +2,7 @@
 name = "ragespace_client"
 version = "0.1.0"
 edition = "2021"
-description = "RageSpace Client-Bibliothek. v0.1.2: NetClient (renet/netcode UDP) mit Ping/Pong-Roundtrip; GDExtension (gdext) folgt in Schritt 3.1."
+description = "RageSpace Client-Bibliothek. v0.1.2: NetClient (renet/netcode UDP) mit Ping/Pong-Roundtrip; v0.2.2: FlightInput-Versand und World-Snapshot-Empfang; GDExtension (gdext) folgt in Schritt 3.1."
 
 [dependencies]
 ragespace_shared = { path = "../ragespace_shared" }
@@ -10,3 +10,7 @@ ragespace_shared = { path = "../ragespace_shared" }
 # renet = Verbindungs-/Nachrichtenverwaltung, renet_netcode = UDP-Transport.
 renet = "2.0"
 renet_netcode = "2.0"
+# 6-DOF-Werte (Schritt 2.3, v0.2.2): Vec3 fuer send_flight_input und die
+# Welt-Koordinaten der empfangenen World-Snapshots (gleiche Version wie in
+# ragespace_shared -> kein Typ-Konflikt).
+glam = "0.29"
