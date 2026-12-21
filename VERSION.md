@@ -1,5 +1,118 @@
 # VERSION.md — RageSpace
 
+## v0.3.1 — 22.12.2026 (Roadmap Schritt 3.2: „Auto-Start für lokalen Server")
+
+**Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,
+0 Errors, 0 Warnings. `cargo test --workspace`: EXIT 0, **33 passed,
+0 failed** (client lib 2, `handshake_binary` 1, server lib 3 — inkl. des
+neuen `belegter_admin_port_ist_nicht_fatal`, server bin 1 — inkl.
+`admin_addr_prioritaet_cli_umgibt_env_und_default`, `admin_api` 1,
+`ping_pong` 1, `world_snapshot` 1, shared 23). Runtime-Smoke-Test
+(Godot headless ↔ automatisch gestarteter Dedikations-Server):
+**bestanden** — Handshake im 1. Verbindungsversuch, 488 durchlaufende
+30-Hz-World-Snapshots, sauberer Server-Cleanup, keine Waisen-Prozesse.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **`godot/scripts/server_launcher.gd` (neu)** — startet und beendet das
+  kompilierte Server-Binary zusammen mit dem Godot-Client:
+  - `start_server()` (idempotent): loest den Binary-Pfad ueber
+    `ProjectSettings.globalize_path("res://../target/...")` auf
+    (Kandidaten in Prioritaet: `debug` zuerst, `release` als Fallback;
+    unter Windows mit `.exe`-Suffix) und startet ihn via
+    `OS.create_process(path, [], open_console=false)`. Der Server erbt
+    Godots Ausgabe — seine Logs erscheinen in derselben Konsole.
+  - `stop_server()` (idempotent): `OS.kill(pid)`; aufgerufen aus
+    `_notification(NOTIFICATION_WM_CLOSE_REQUEST)` und `_exit_tree()`.
+  - `_process_alive(pid)`: unter Linux `DirAccess.open("/proc/<pid>")`
+    (statisch); **nicht** `OS.is_process_running`, das auf Unix nach
+    Ende eines Kindprozesses eine Engine-Fehlermeldung erzeugt statt
+    `false` zu liefern.
+  - Bewusst **kein `class_name`**: vermeidet Aktualisierungen des
+    Global-Class-Caches, damit Headless-Laeufe ohne vorgaengigen
+    Re-Import funktionieren.
+  - Dokumentierte Cleanup-Grenze: ein **externes SIGKILL** auf Godot
+    (z. B. `timeout` im Test) laesst keinen Shutdown-Hook laufen; der
+    Server ueberlebt dann als Waise und haelt Port 5000 belegt (Abhilfe:
+    `pkill -x ragespace_serve`).
+- **`godot/scenes/main.gd` + `main.tscn`:** neuer `ServerLauncher`-
+  Kindknoten; `_ready()` startet den Server, bevor die Verbindungs-
+  Retry-Logik laeuft (erster Versuch nach 0,25 s — Bootzeit des eben
+  gestarteten Servers —, danach 1-s-Intervall, max. 15 Versuche).
+  `_exit_tree()` trennt zuerst die Netzwerkverbindung und beendet dann
+  den Server (laeuft auch bei headless `--quit-after`, wo kein
+  `WM_CLOSE_REQUEST` feuern kann).
+- **Server-Robustheit (Admin-Port):** Die Bind-Adresse ist
+  konfigurierbar ueber `--admin-addr <ADDR>` / Env `RAGESPACE_ADMIN_ADDR`
+  / Default `127.0.0.1:8080` (Prioritaet CLI > Env > Default,
+  unit-getestet via `pick_admin_addr`). Ein **belegter** Admin-Port ist
+  nicht mehr fatal: der Server loggt eine Warnung und laeuft ohne
+  Admin-Backend weiter (Test `belegter_admin_port_ist_nicht_fatal`).
+  Hintergrund: auf der Entwicklungsmaschine belegt ein externer Dienst
+  TCP 8080 (Befund ab v0.1.4) — ein auto-gestarteter Server darf daran
+  nicht scheitern.
+- **`StderrLogAdapter` fest integriert:** Die zwei `TEMPORAER`-Marker in
+  `godot_bridge.rs` sind entschieden — der Adapter (leitet `log`-
+  Aufzeichnungen ab Trace-Level an stderr) bleibt dauerhaft in `init()`
+  installiert. **Korrektur der Begründung:** Entgegen der ursprünglichen
+  Annahme lieferte renet/renet_netcode/renetcode unter Godot **keine
+  einzigen** `log`-Meldungen (Kontrolle: eine eigene `TRACE`-Zeile des
+  Adapters war in der Godot-Konsole sichtbar; `RUST_LOG=debug` blieb
+  fuer renet wirkungslos). Vermutlich loggen sie ueber `tracing` statt
+  `log`. Der Adapter bleibt als guenstige Diagnose-Safety-Net bestehen;
+  sein Doc-Kommentar ist entsprechend berichtigt.
+
+### Verifikation (Headless-Smoke-Test, 22.12.2026)
+
+- **Kommando:** `godot --headless --path godot --quit-after 2400`
+  — **ohne `--fixed-fps`** (siehe Befund unten).
+- **Ablauf (EXIT 0):** `ServerLauncher: Server gestartet (PID …)` →
+  Server-Logs (`Spieldaten-Katalog geladen`, `Admin-Web-Backend lauscht
+  auf HTTP addr=127.0.0.1:8080`, `RageSpace-Server lauscht auf UDP
+  bind=127.0.0.1:5000`) → `Verbindungsversuch 1/15` → Server:
+  `Client verbunden client_id=… ship=frigate_01` → Client:
+  `RageSpace: verbunden mit dem Server.` → **488** `Snapshot mit
+  1 Schiff(en)`-Zeilen (≈ 16 s × 30 Hz) → `ServerLauncher: Beende
+  Server (PID …)` → `pgrep -x ragespace_serve` findet keinen uebrigen
+  Prozess (Exit-Code 1).
+- **Suite:** `cargo test --workspace` → 33 passed, 0 failed;
+  `cargo check --workspace --all-targets` warnungsfrei.
+
+### Befund: `--fixed-fps` macht den Headless-Loop zum Busy-Loop
+
+Unter `--fixed-fps 60` taktet Godot headless **ohne Echtzeit-Pacing**:
+gemessen wurden 900 Frames in **219 ms** Wanduhrzeit (≈ 4100 fps). Da
+seit v0.3.0a `NetworkNode::process()` mit Wanduhr-Delta arbeitet,
+laufen Godots Interne Zeit (`SceneTreeTimer`, damit das Retry-Fenster
+von `main.gd`) und die echte Zeit auseinander: das 15-Versuche-Fenster
+(15 s interne Zeit) kollabiert in wenige Hundert Millisekunden — der
+Server (Boot ≈ 0,3 s warm / ≈ 3 s kalt) ist in **echter** Zeit nicht
+mehr erreichbar. Symptom: 15/15 Versuche fehlen, 0 Snapshots. **Ohne
+`--fixed-fps`** taktet der Headless-Loop in Echtzeit (≈ 140 fps); dann
+gelingt der Handshake im 1. Versuch. Der „Erfolg" unter `--fixed-fps`
+in v0.3.0a war damit Zufall: renets eigener (echtzeitgetriebener)
+Retry ueberlebte das kollabierte Retry-Fenster von `main.gd`, weil der
+Lauf in echter Zeit lang genug lief. **Merkregel: Headless-Smoke-Tests
+immer ohne `--fixed-fps` fahren.**
+
+### Bewusste Limits / Offene Punkte
+
+- Kein Server-Monitoring: Stirbt der Server waehrend des Laufs, merkt
+  der Client das nur per `disconnected`-Signal (kein Neustart-Loop).
+- Verwaiste Server nach externem SIGKILL werden nicht automatisch
+  aufgeraeumt (Doku in `server_launcher.gd`); ein serverseitiger
+  Parent-Prozess-Monitor waere die robuste Loesung.
+- Die Retry-Timings in `main.gd` bleiben `SceneTreeTimer`-basiert
+  (Interne Zeit). Eine Echtzeit-Variante haette Busy-Loops robuster
+  gemacht, ist fuer den Echtzeit-Betrieb (Spielfenster und korrekte
+  Headless-Tests) aber nicht noetig.
+
+### Nächster Schritt
+
+- Roadmap Prompt 3.3 (`v0.3.2`): 3D-Visualisierung & Interpolation —
+  Sternenhimmel, Kamera, Platzhalter-Raumschiff und weiche
+  Interpolation zwischen den 30-Hz-Ticks.
+
 ## v0.3.0a — 21.12.2026 (Patch: „Handshake unabhängig von der Framerate" — `NetworkNode::process` nutzt Wall-Clock-Delta)
 
 **Status: ✅ Abgeschlossen** — `cargo build --workspace`: EXIT 0, 0 Errors,

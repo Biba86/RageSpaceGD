@@ -36,17 +36,23 @@ use crate::net::NetClient;
 /// kommen aus `ragespace_shared`, der Server-Start aus `ragespace_server`).
 const SERVER_ADDR: &str = "127.0.0.1:5000";
 
-/// TEMPORAER (Prompt-3.2-Diagnose): `log`-Adapter, der alle Aufzeichnungen
-/// ab Trace-Level nach stderr schreibt.
+/// `log`-Adapter, der alle Aufzeichnungen ab Trace-Level nach stderr
+/// schreibt (fester Bestandteil seit Prompt 3.2 / v0.3.1).
 ///
-/// Hintergrund: renet, renet_netcode und renetcode melden Verbindungs-
-///-probleme ausschliesslich ueber das `log`-Crate (z. B.
+/// Annahme beim Einfuehren: renet, renet_netcode und renetcode melden
+/// Verbindungsprobleme ueber das `log`-Crate (z. B.
 /// `log::debug!("Discarded packet from unknown server ..")` in
-/// renet_netcode/src/client.rs, `log::error!("Failed to decode packet")`
-/// und `log::trace!("Received packet from server")` in renetcode). Ohne
-/// installierten Subscriber verpuffen diese Meldungen — unter Godot war
-/// bisher nicht sichtbar, ob der Client Challenges ueberhaupt ent-
-/// schluesselt oder verwirft.
+/// renet_netcode/src/client.rs); ohne installierten Subscriber
+/// verpuffen diese Meldungen unter Godot.
+///
+/// Empirisch hat sich das **nicht** bestaetigt: Mit aktivem Adapter
+/// (Kontrolle: eine eigene `TRACE`-Zeile des Adapters erschien in der
+/// Godot-Konsole) und `RUST_LOG=debug` lieferte renet/renet_netcode/
+/// renetcode keine einzigen Meldungen. Vermutlich loggen sie ueber
+/// `tracing` statt `log`, oder die relevanten Aufrufpfade werden nie
+/// erreicht. Der Adapter bleibt deshalb als guenstige Diagnose-Safety-
+/// Net installiert — er faengt jede `log`-Ausgabe (auch kuenftiger
+/// eigener Crates).
 struct StderrLogAdapter;
 
 impl log::Log for StderrLogAdapter {
@@ -228,8 +234,9 @@ impl INode for NetworkNode {
     /// Von Godot aufgerufener Konstruktor: leerer Initialzustand — keine
     /// Verbindung, bis `connect_to_server()` aufgerufen wird.
     fn init(base: Base<Node>) -> Self {
-        // TEMPORAER (Prompt 3.2): log-Subscriber frueh installieren, damit
-        // renet/renet_netcode/renetcode-Meldungen in der Godot-Konsole
+        // Log-Subscriber frueh installieren (fester Bestandteil seit
+        // Prompt 3.2 / v0.3.1), damit jegliche `log`-Meldungen (etwa
+        // aus renet/renet_netcode/renetcode) in der Godot-Konsole
         // erscheinen (siehe install_log_subscriber).
         install_log_subscriber();
         Self {

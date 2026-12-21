@@ -70,7 +70,7 @@
   - **Auto-Check & Debug:** KI baut die Library (`cargo build -p ragespace_client`), prüft die `.gdextension`-Konfiguration und behebt Linker-/Binding-Fehler.
   - **Historie & Report:** `VERSION.md` (`v0.3.0`) um `NetworkNode`-API und Signale ergänzen + Report senden.
 
-- [ ] **Prompt 3.2: Auto-Start für lokalen Server (`v0.3.1`)**
+- [x] **Prompt 3.2: Auto-Start für lokalen Server (`v0.3.1`)**
   - **Aufgabe:** Start-Skript in Godot schreiben, das beim Klick auf „Spielen“ die kompilierte `ragespace_server` (Linux-Binary / `.exe`) unsichtbar im Hintergrund startet (`OS.create_process`) und beim Beenden sauber schließt.
   - **Auto-Check & Debug:** KI prüft Pfade und Prozess-Handling-Logik und dokumentiert die Start-Anweisung.
   - **Historie & Report:** `VERSION.md` (`v0.3.1`) aktualisieren + Report senden.
