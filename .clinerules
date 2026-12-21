@@ -1,0 +1,22 @@
+# Cline Rules – RageSpace (Optimiert für Qwen-35B-A3B)
+
+## 1. Arbeitsweise & Fokus (Anti-Overthinking)
+- **Präzision vor Textmenge:** Antworte extrem knapp, technisch und direkt. Verzichte auf lange Einleitungen, Höflichkeitsfloskeln oder unnötige Wiederholungen des Plans.
+- **Strike-Limit (Schleifenschutz):** Wenn ein Compiler-Fehler oder Tool-Aufruf nach **2 Versuchen** mit demselben Ansatz nicht gelöst ist, stoppe kurz, analysiere die Grundursache neu und wähle einen alternativen Lösungsweg.
+- **Kein Over-Engineering:** Setze ausschließlich das um, was im aktuellen Prompt gefordert ist. Baue keine unaufgeforderten Features, Datenbanken oder Architekturen aus späteren Phasen vorab ein.
+
+## 2. Umgebung & Shell (Arch / Fish / Rust)
+- **Shell-Kompatibilität:** Das System nutzt `fish`. Nutze für verkettete Befehle saubere POSIX-Syntax oder stelle sicher, dass `~/.cargo/bin` im `PATH` liegt (`export PATH="$HOME/.cargo/bin:$PATH"` in subshells).
+- **Pflicht-Verifikation:** Beende keine Aufgabe, bevor `cargo check --workspace` (0 Errors, 0 Warnings) und `cargo test --workspace` (`ok`) erfolgreich durchgelaufen sind.
+- **Datei-Bearbeitung:** Nutze bei kleinen Änderungen bevorzugt gezielte `replace_in_file`-Blöcke statt komplette große Dateien neu zu schreiben, um Syntax-Abbrüche zu vermeiden.
+
+## 3. Architektur- & Code-Standards (RageSpace)
+- **Server-Autorität:** Alle spiellogischen Berechnungen, Kollisionen und Zustandsänderungen finden ausschließlich in `ragespace_server` statt. Der Client (`ragespace_client` / Godot 4) sendet nur Inputs und rendert den Server-Zustand.
+- **Netzwerk-Schnittstelle:** Alle geteilten Structs/Enums liegen in `crates/ragespace_shared` und müssen `Debug, Clone, PartialEq, Serialize, Deserialize` ableiten.
+- **Dokumentation (Pflicht):** Aktualisiere nach jedem erfolgreichen Meilenstein die `VERSION.md` im Root-Verzeichnis mit Versionsnummer, Datum, geänderten Crates/Schnittstellen und Test-Status.
+
+## 4. Abschluss-Format
+- Beende jede abgeschlossene Aufgabe mit einem kurzen, strukturierten Bericht:
+  1. Geänderte/erstellte Dateien
+  2. Exakte Terminal-Ausgabe von `cargo test --workspace`
+  3. Kurze Bestätigung der `VERSION.md`-Aktualisierung

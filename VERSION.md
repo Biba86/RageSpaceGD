@@ -1,0 +1,435 @@
+# VERSION.md — RageSpace
+
+## v0.1.4 — 21.12.2026 (Roadmap Schritt 1.4: „Admin-Web-Backend & Telemetrie“)
+
+**Status: ✅ Abgeschlossen** — Workspace kompiliert fehlerfrei
+(`cargo check --workspace --all-targets`: EXIT 0, 0 Errors, 0 Warnings) und
+alle Tests bestehen (`cargo test --workspace`: EXIT 0, 13 passed, 0 failed).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Neues Modul `admin.rs`** in `ragespace_server` — asynchrone JSON-Verwaltungs-API:
+  - **Eigener OS-Thread** (`admin-http`) mit eigener Current-Thread-Tokio-Runtime
+    (`Builder::new_current_thread().enable_all().build()`); der deterministische
+    30-Hz-Game-Loop im Haupt-Thread wird nie blockiert.
+  - **Entkoppelung über `Arc<RwLock<AdminState>>`** (wie in der Roadmap gefordert):
+    `AdminState` trägt `version`, `started_at`, `total_ticks`, `tick_hz`,
+    `actual_tick_hz`, `connected_clients`. Der Tick-Loop schreibt pro Tick unter
+    Write-Lock (nur wenige Feld-Zuweisungen; Poisoning wird bewusst entsorgt),
+    die HTTP-Handler lesen unter Read-Lock.
+  - **Endpunkte:** `GET /api/health` (`{"status","version","uptime_secs"}`),
+    `GET /api/stats` (`{"tick_hz","actual_tick_hz","total_ticks","connected_clients"}`),
+    `POST /api/control/shutdown` (setzt das gemeinsame `Arc<AtomicBool>`-Flag,
+    das der Tick-Loop am nächsten Tick-Header auswertet; ohne konfiguriertes
+    Flag: `503` + `{"status":"no_shutdown_flag"}`).
+  - **`spawn()`** bindet den TCP-Listener synchron (Bind-Fehler propagieren als
+    `Err` in den Aufrufer) und meldet die tatsächlich gebundene Adresse bei
+    Port `0` deterministisch über einen Kanal. **`AdminHandle::shutdown()`**
+    löst Graceful-Shutdown (`oneshot` → `with_graceful_shutdown`) und joined
+    den Thread; auf Fehlerpfaden signalisiert `Drop` mindestens.
+  - Konstanten: `SERVER_VERSION = "v0.1.4"`, `DEFAULT_ADMIN_BIND_ADDR = "127.0.0.1:8080"`.
+- **`net.rs`:** `ServerRunConfig` erhält `admin_bind_addr` und
+  `bound_admin_addr_tx` (beide `Option`; `None` = kein Webserver — bestehende
+  Tests laufen unverändert). Telemetrie pro Tick: gemessene Ist-Tickrate als
+  EMA (α = 0,2) über die Tick-Intervalle, `connected_clients` aus
+  `server.clients_id().len()`. Nach Loop-Ende (max_ticks/Shutdown-Flag) wird
+  der Admin-Server sauber heruntergefahren und der Thread gejoint.
+- **`main.rs`:** Das Binary besitzt jetzt das gemeinsame Shutdown-Flag und
+  bindet den Admin-Server auf `127.0.0.1:8080` (`DEFAULT_ADMIN_BIND_ADDR`).
+- **Integrationstest `tests/admin_api.rs`** (Ende-zu-Ende, bewusst ohne
+  HTTP-Client-Crate via Roh-TCP/HTTP/1.1): Server-Loop mit UDP- und
+  Admin-Bind auf Port `0` → `GET /api/health` (200, `status`/`version`/
+  `uptime_secs`) → `GET /api/stats` (Pollen bis `total_ticks > 0` und
+  `actual_tick_hz > 0`; `tick_hz = 30`, `connected_clients = 0`) →
+  `POST /api/control/shutdown` (200 + `{"status":"shutting_down"}`, Flag
+  gesetzt, Server-Thread endet fehlerfrei).
+- **Abhängigkeiten** (`Cargo.toml`): `axum = "0.8"`, `tokio` (Features `rt`,
+  `rt-multi-thread`, `net`, `sync`, `macros`, `time`), `serde_json`,
+  `serde` (Feature `derive`).
+
+### Testergebnis (`cargo test --workspace`, EXIT=0)
+
+```
+test result: ok. 1 passed; 0 failed; 0 ignored   (ragespace_client, lib)
+test result: ok. 2 passed; 0 failed; 0 ignored   (ragespace_server, lib)
+test result: ok. 0 passed; 0 failed; 0 ignored   (ragespace_server, bin)
+test result: ok. 1 passed; 0 failed; 0 ignored   (tests/admin_api: admin_api_health_stats_und_shutdown)
+test result: ok. 1 passed; 0 failed; 0 ignored   (tests/ping_pong: udp_handshake_ping_pong_mit_rtt)
+test result: ok. 8 passed; 0 failed; 0 ignored   (ragespace_shared, lib)
+Doc-tests:      0 passed; 0 failed (client, server, shared)
+Gesamt:        13 passed; 0 failed; 0 ignored; 0 measured
+```
+
+### Smoke-Run (Binary, isoliertes Netns)
+
+Auf der Entwicklungsmaschine belegt ein externer Dienst `0.0.0.0:8080`
+(kein RageSpace-Prozess). Der Smoke-Run daher in einem isolierten
+Network-Namespace (`unshare -rn`):
+
+```
+INFO ragespace_server::admin: Admin-Web-Backend lauscht auf HTTP addr=127.0.0.1:8080
+INFO ragespace_server::net:   RageSpace-Server lauscht auf UDP bind=127.0.0.1:5000 protocol_id=1 tick_hz=30 max_clients=64
+INFO ragespace_server::net:   max_ticks erreicht – fahre sauber herunter ticks=3
+EXIT=0
+```
+
+3 Ticks in ≈ 67 ms (→ 30 Hz bestätigt); Admin-Backend startet und fährt mit
+dem Server sauber herunter (kein hängender Thread).
+
+### Verzeichnisstruktur (Änderungen an v0.1.3)
+
+```
+crates/ragespace_server/
+├── Cargo.toml           # + axum, tokio, serde_json, serde (derive)
+├── src/
+│   ├── lib.rs           # + pub mod admin
+│   ├── main.rs          # + Shutdown-Flag & Admin-Bind-Adresse (127.0.0.1:8080)
+│   ├── net.rs           # ServerRunConfig: + admin_bind_addr, bound_admin_addr_tx;
+│   │                    #   Telemetrie pro Tick, sauberer Admin-Shutdown
+│   └── admin.rs         # NEU: AdminState/Context, spawn, AdminHandle, 3 Endpunkte
+└── tests/
+    ├── admin_api.rs     # NEU: Health/Stats/Shutdown Ende-zu-Ende (Roh-HTTP/1.1)
+    └── ping_pong.rs     # ServerRunConfig: + zwei neue Felder (None)
+```
+
+### Bewusste Limits (Scope von v0.1.4)
+
+- **Keine Authentifizierung** der Admin-API — Bind ist fest auf `127.0.0.1`
+  (lokale Entwicklung); Auth/Token folgen erst mit einem späteren
+  „echten“ Remote-Server-Szenario
+- **Fail-fast bei Port-Konflikt:** Ist TCP `8080` belegt, startet der Server
+  nicht (`Err` + Exit 1) statt still ohne Admin-Backend weiterzulaufen
+- `actual_tick_hz` ist EMA-geglättet (α = 0,2) und bleibt bis zum ersten
+  Messzeitpunkt (ab Tick 2) `0.0`
+- Kein Frontend/Dashboard — reine JSON-API (curl/CLI oder künftige UI)
+
+### Nächster Schritt
+
+**Prompt 2.1 (v0.2.0)** — RON-Konfigurationssystem: `ShipTemplate`/
+`ModuleTemplate` in `ragespace_shared`, Beispieldatei
+`assets_data/ships/frigate_01.ron` beim Serverstart laden + RON-Parser-Unit-Test.
+Stufe 1 ist damit vollständig abgeschlossen (1.1–1.4).
+
+## v0.1.3 — 21.12.2026 (Patch: „Syntaxfehler-Verdacht `net.rs`“ — Verifikation, ohne Code-Änderung)
+
+**Status: ✅ Abgeschlossen** — Workspace kompiliert nach erzwungenem
+Voll-Rebuild fehlerfrei (`cargo check --workspace --all-targets`: EXIT 0,
+0 Errors, 0 Warnings) und alle Tests bestehen
+(`cargo test --workspace`: EXIT 0, 12 passed, 0 failed).
+
+### Symptom & Befund
+
+- Gemeldet wurde `this file contains an unclosed delimiter` in
+  `crates/ragespace_client/src/net.rs` (Zeile 47, Spalte 16).
+- **Befund:** Die Datei auf dem Datenträger (158 Zeilen) ist syntaktisch
+  vollständig — `struct NetClient` (Zeilen 48–51) und `impl NetClient`
+  (Zeilen 53–158, alle Methoden `connect`/`update`/`is_connected`/
+  `client_id`/`rtt`/`send_ping`/`recv_pong`/`disconnect`) sind sauber
+  geschlossen. Es existiert kein offener Block, der geschlossen werden
+  musste.
+- Die Fehlermeldung stammt aus dem **veralteten rust-analyzer-Flycheck-Cache**
+  (`target/flycheck0/stdout`, Eintrag mit `"build-finished": success=false`)
+  eines zuvor gebrochenen Zwischenzustands. Nach vollständiger Neucompilierung
+  (erzwungen per `find crates -name "*.rs" -exec touch {} +`) tritt der
+  Fehler nicht mehr auf.
+- **Editor-Hinweis:** Sollte die Meldung in VS Code sichtbar bleiben, ist der
+  Datei-Puffer veraltet → „Revert File“, Fenster-Reload oder
+  `rust-analyzer: Restart server`.
+
+### Verifikation (erzwungener Voll-Neubuild, kein Cache-Fund)
+
+```
+cargo check --workspace --all-targets   → EXIT 0
+  Checking ragespace_shared / ragespace_server / ragespace_client
+  Finished `dev` profile — 0 Errors, 0 Warnings
+
+cargo test --workspace                  → EXIT 0
+  ragespace_client (lib)          1 passed
+  ragespace_server (lib)          2 passed
+  ragespace_server (bin)          0 passed
+  tests/ping_pong (Integration)   1 passed   (udp_handshake_ping_pong_mit_rtt)
+  ragespace_shared (lib)          8 passed
+  Doc-tests (3 Crate)             0 passed
+  Gesamt:                        12 passed; 0 failed; 0 ignored
+```
+
+### Änderungen an v0.1.2
+
+- **Keine Funktions-/API-Änderungen.** v0.1.3 ist eine reine
+  Verifikations-Release: Bestätigung, dass der in v0.1.2 abgeschlossene
+  Client-Stack (`NetClient`, Integrationstest) auf dem Datenträger
+  konsistent und fehlerfrei ist.
+
+### Nächster Schritt
+
+Wie in der Roadmap definiert: **Prompt 2.1 (v0.2.0)** — RON-Konfigurationssystem
+(`ShipTemplate`/`ModuleTemplate` in `ragespace_shared`,
+`assets_data/ships/frigate_01.ron`, Parser-Unit-Test). Stufe 1 ist
+vollständig abgeschlossen (1.1–1.3 + dieser Patch).
+
+## v0.1.2 — 21.12.2026 (Roadmap Schritt 1.3: „Automatisierter Integrationstest: NetClient & Ping/Pong“)
+
+**Status: ✅ Abgeschlossen** — Workspace kompiliert fehlerfrei
+(`cargo check --workspace --all-targets`: 0 Errors, 0 Warnings) und alle
+Tests bestehen (`cargo test --workspace`: 12 passed, 0 failed). Der echte
+UDP-Roundtrip wurde end-to-end mit RTT-Messung bestätigt
+(≈ 20,5 ms auf Loopback, identischer Ping-Zeitstempel im Pong).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **`NetClient` in `ragespace_client`** (neues Modul `src/net.rs`) —
+  nicht-blockierender UDP-Client via `renet` + `renet_netcode` (gleicher
+  Stack wie der Server): ephemärer Port (`127.0.0.1:0`),
+  `ClientAuthentication::Unsecure` mit gemeinsamer `PROTOCOL_ID`,
+  `client_id` aus Epoch-Millisekunden. API: `connect`, `update(delta)`
+  (Reihenfolge wie im offiziellen renet-2.0-Beispiel: `client.update` →
+  `transport.update` → `send_packets`), `is_connected`, `client_id`, `rtt`,
+  `send_ping(timestamp)` (`ReliableOrdered`), `recv_pong`, `disconnect`.
+  Keine eigenen Threads/Timer — alles Timing kommt aus dem `delta` des
+  Aufrufers (Godot-Frame-Loop folgt in Schritt 3.1).
+- **Server als Lib-Target** (neues `src/lib.rs`): `pub mod net` stellt den
+  Tick-Loop für Integrationstests bereit; `main.rs` bleibt schlanke
+  CLI-/Logging-Schale um `net::run`.
+- **`ServerRunConfig` erweitert**: `shutdown_flag: Option<Arc<AtomicBool>>`
+  (sauberes Loop-Ende am Tick-Anfang) und
+  `bound_addr_tx: Option<mpsc::Sender<SocketAddr>>` (meldet den tatsächlich
+  gebundenen Port — nötig bei Port `0`); Derives von `Debug, Clone` auf
+  `Debug` reduziert (`mpsc::Sender` ist nicht `Clone`; kein Aufrufer klont).
+- **Integrationstest `tests/ping_pong.rs`** (Ende-zu-Ende): Server-Thread
+  auf Port `0` → Adresse via Kanal (3-s-Timeout) → `NetClient::connect` →
+  Netcode-Handshake abwarten (3 s) → `Ping{timestamp}` → `Pong` mit
+  identischem Zeitstempel innerhalb 3 s → RTT-Ausgabe → sauberer Abbau
+  (Client-Disconnect + Shutdown-Flag + Thread-Join mit Fehlerprüfung).
+- **Wichtiger Befund (Pacing):** renet/Netcode zählen die übergebenen
+  `delta`s in ihre interne Zeit hoch. Eine Busy-Spin-Schleife ohne Schlaf
+  lässt interne Zeit schneller laufen als reale →
+  `ConnectionRequestTimedOut`, obwohl der Server (echter 30-Hz-Tick)
+  live ist. Fix: echter `thread::sleep(delta)` pro Iteration; in
+  `net.rs` dokumentiert (im Godot-Frame-Loop natürlich erfüllt).
+
+### Testergebnis (`cargo test --workspace`, EXIT=0)
+
+```
+test result: ok. 8 passed; 0 failed; 0 ignored   (ragespace_shared, lib)
+test result: ok. 1 passed; 0 failed; 0 ignored   (ragespace_client, lib)
+test result: ok. 2 passed; 0 failed; 0 ignored   (ragespace_server, lib)
+test result: ok. 1 passed; 0 failed; 0 ignored   (ragespace_server, tests/ping_pong)
+Doc-tests:      0 passed; 0 failed (client, server, shared)
+Gesamt:        12 passed; 0 failed; 0 ignored; 0 measured
+```
+
+RTT-Ausgabe (`--nocapture`):
+
+```
+Ping-Pong OK: RTT 20.522 ms (renet-interne Schätzung: 10.000 ms, Server 127.0.0.1:39636)
+```
+
+### Smoke-Run (Binary-Verhalten unverändert)
+
+`cargo run -p ragespace_server -- --max-ticks 3`: Startup-Log
+`RageSpace-Server lauscht auf UDP bind=127.0.0.1:5000 protocol_id=1
+tick_hz=30 max_clients=64`, sauberer Shutdown `max_ticks erreicht`,
+Exit-Code 0.
+
+### Verzeichnisstruktur (Änderungen an v0.1.1)
+
+```
+crates/
+├── ragespace_client/
+│   ├── Cargo.toml           # + renet, renet_netcode
+│   └── src/
+│       ├── lib.rs           # + pub mod net, Re-Export NetClient
+│       └── net.rs           # NEU: NetClient (connect/update/ping/pong/rtt/disconnect)
+└── ragespace_server/
+    ├── Cargo.toml           # + [dev-dependencies] ragespace_client (kein Zyklus)
+    ├── src/
+    │   ├── lib.rs           # NEU: pub mod net (Lib-Target für Tests)
+    │   ├── main.rs          # nutzt ragespace_server::net statt `mod net`
+    │   └── net.rs           # ServerRunConfig: + shutdown_flag, bound_addr_tx
+    └── tests/
+        └── ping_pong.rs     # NEU: Handshake + Ping/Pong + RTT (Ende-zu-Ende)
+```
+
+### Bewusste Limits (Scope von v0.1.2)
+
+- Weiterhin `ServerAuthentication::Unsecure` — keine Verschlüsselung/
+  ConnectToken (bewusst nicht Teil von Schritt 1.3)
+- `NetClient` hat keinen Auto-Reconnect; `update` liefert bei Trennung
+  `Err` — der Aufrufer entscheidet (Reconnect-Logik kommt mit Godot in 3.1)
+- RTT auf Loopback mit 30-Hz-Server-Tick gemessen (≈ 20 ms); keine
+  WAN-/Paketverlust-Simulation
+- Keine State-Sync/Spawn-Systeme (Stufe 2)
+
+### Nächster Schritt
+
+**Prompt 2.1 (v0.2.0)** — RON-Konfigurationssystem: `ShipTemplate`/
+`ModuleTemplate` in `ragespace_shared`, Beispieldatei
+`assets_data/ships/frigate_01.ron` beim Serverstart laden + RON-Parser-Unit-Test.
+
+## v0.1.1 — 21.12.2026 (Roadmap Schritt 1.2: „UDP-Server & 30-Hz-Tick-Loop")
+
+**Status: ✅ Abgeschlossen** — Workspace kompiliert fehlerfrei
+(`cargo check --workspace`: 0 Errors, 0 Warnings) und alle Tests bestehen
+(`cargo test --workspace`: 11 passed, 0 failed).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **UDP-Server auf `127.0.0.1:5000`** in `ragespace_server` via `renet` +
+  `renet_netcode` (Netcode-Protokoll): nicht-blockierender `UdpSocket`,
+  `NetcodeServerTransport`, `ServerAuthentication::Unsecure` (lokale
+  Entwicklung; verschlüsselte ConnectToken-Verbindung folgt mit dem echten
+  Client in Schritt 1.3+)
+- **Deterministischer 30-Hz-Tick-Loop** (`TICK_DURATION` = 33.333.333 ns als
+  `const` via `Duration::from_nanos`, da `from_secs_f64` keine `const fn` ist):
+  pro Tick `server.update` → `transport.update` → Events → Nachrichten →
+  `send_packets` → drift-freier Schlaf bis zur `Instant`-Deadline
+  (keine 100-%-CPU-Last; Resynchronisierung bei Verzug)
+- **Verbindungs-Events** (`ClientConnected`/`ClientDisconnected`) werden sauber
+  per `tracing` geloggt
+- **Ping/Pong über den Socket:** `ClientMessage::Ping` wird via
+  `ragespace_shared::codec` decodiert und im selben Tick mit
+  `ServerMessage::Pong` auf dem Channel `ReliableOrdered` beantwortet
+  (garantierte Zustellung als Grundlage für die RTT-Messung in Schritt 1.3)
+- **`PROTOCOL_ID: u64 = 1`** als neues Modul `ragespace_shared::protocol`
+  (Re-Export in `lib.rs`) — gemeinsame Handshake-ID für Server und künftigen
+  Client, samt Change-Detector-Test
+- **CLI & Logging:** `--max-ticks <N>` (Vorrang) bzw. Env-Var
+  `RAGESPACE_MAX_TICKS` für sauberes automatisches Beenden;
+  `tracing-subscriber` mit Level per `RUST_LOG` (Default: `info`)
+- **Tests:** Server-Init + 3 Ticks auf Port `0` ohne Panic, Fehlerpfad bei
+  bereits belegtem Port (liefert `Err` statt Panik), `PROTOCOL_ID`-Change-Detector
+
+### Smoke-Run (echter Socket-Bind)
+
+`RAGESPACE_MAX_TICKS=90 cargo run -p ragespace_server`:
+Startup-Log `RageSpace-Server lauscht auf UDP bind=127.0.0.1:5000
+protocol_id=1 tick_hz=30 max_clients=64`, 90 Ticks in ≈ 2,97 s
+(→ 30 Hz bestätigt), sauberer Shutdown `max_ticks erreicht`, Exit-Code 0.
+
+### Verwendete Abhängigkeiten (neu, Stand Cargo.lock)
+
+| Crate                | Version (Lock) | Zweck                                                |
+|----------------------|----------------|------------------------------------------------------|
+| `renet`              | 2.0.1          | Verbindungs-/Nachrichtenverwaltung (Server, Channels, Events) |
+| `renet_netcode`      | 2.0.1          | UDP-Transport via Netcode-Protokoll (nutzt `renetcode` 2.0.0) |
+| `tracing`            | 0.1.45         | Strukturiertes Logging (Facade)                      |
+| `tracing-subscriber` | 0.3.24         | Log-Formatter + `env-filter` (`RUST_LOG`)            |
+
+Hinweis: renet 2.0.x ist ein kompletter Rewrite ggü. 0.0.x — Pakete sind
+rohe `renet::Bytes` (keine `Encode`/`Decode`-Traits), unsere
+`codec::encode/decode` aus `ragespace_shared` lassen sich direkt verwenden.
+
+### Testergebnis (`cargo test --workspace`, EXIT=0)
+
+```
+test result: ok. 8 passed; 0 failed; 0 ignored   (ragespace_shared, lib)
+test result: ok. 1 passed; 0 failed; 0 ignored   (ragespace_client, lib)
+test result: ok. 2 passed; 0 failed; 0 ignored   (ragespace_server, bin)
+Doc-tests:      0 passed; 0 failed (client, shared)
+Gesamt:        11 passed; 0 failed; 0 ignored; 0 measured
+```
+
+### Verzeichnisstruktur (Änderungen an v0.1.1)
+
+```
+crates/
+├── ragespace_shared/src/
+│   ├── lib.rs               # + `pub mod protocol;` + Re-Export `PROTOCOL_ID`
+│   └── protocol.rs          # NEU: PROTOCOL_ID = 1 + Change-Detector-Test
+└── ragespace_server/
+    ├── Cargo.toml           # + renet, renet_netcode, tracing, tracing-subscriber
+    └── src/
+        ├── main.rs          # tracing-Init, CLI (--max-ticks / RAGESPACE_MAX_TICKS)
+        └── net.rs           # NEU: ServerRunConfig, run()-Tick-Loop, Ping→Pong, 2 Tests
+```
+
+### Bewusste Limits (Scope von v0.1.1)
+
+- Bind-Adresse fest auf `127.0.0.1:5000` (noch nicht per CLI/Env konfigurierbar)
+- `ServerAuthentication::Unsecure` — keine Verschlüsselung/ConnectToken (ab 1.3)
+- Noch kein echter Client — Ping/Pong ist socket-seitig bereit, end-to-end
+  erst ab Schritt 1.3 prüfbar
+- Keine State-Sync/Spawn-Systeme (Schritte 1.3+ bzw. 2.x)
+
+### Nächster Schritt
+
+**Prompt 1.3 (v0.1.2)** — Echte Client-Verbindung: `ragespace_client` verbindet
+sich via `renet` (gleiche `PROTOCOL_ID`), messbarer Ping/Pong-Roundtrip (RTT).
+
+## v0.1.0 — 21.12.2026 (Roadmap Schritt 1.1: „Setup & Prototyp")
+
+**Status: ✅ Abgeschlossen** — Workspace kompiliert fehlerfrei
+(`cargo check --workspace`: 0 Errors, 0 Warnings) und alle Tests bestehen
+(`cargo test --workspace`: 8 passed, 0 failed).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Cargo-Workspace** mit drei Crates unter `crates/` (`resolver = "2"`, Edition 2021):
+  - `ragespace_shared` — gemeinsame, serialisierbare Netzwerk-Typen (Wire-Protokoll)
+  - `ragespace_server` — Dedikations-Server-Gerüst (headless; echtes Networking erst in 1.2)
+  - `ragespace_client` — Client-Bibliothek-Gerüst (Godot-GDExtension/`gdext` erst in 3.1)
+- **Netzwerk-Nachrichten** (binärcodiert via `bincode` über `serde`):
+  - `ClientMessage::Ping { timestamp: u64 }` — Sendezeitpunkt in ms seit UNIX-Epoche
+  - `ServerMessage::Pong { timestamp: u64 }` — echo't den Zeitstempel unverändert zurück
+    (Grundlage für die RTT-Messung in Schritt 1.3)
+- **Codec-Modul** `ragespace_shared::codec` mit zentralen `encode()`/`decode()`-Helfern,
+  damit Server und Client dasselbe Wire-Format verwenden
+- **Unit-Tests:** Bincode-Roundtrips, Wire-Format-Festlegung
+  (u32-LE-Varianten-Index + u64-LE-Payload), Fehlerpfad bei ungültigem
+  Varianten-Index, Ping→Pong-Logik im Client-Gerüst
+- **Rust-Toolchain** user-lokal via rustup installiert (Profil `minimal`, kein sudo nötig)
+
+### Verwendete Abhängigkeiten
+
+| Crate               | Version (Lock) | Zweck                                              |
+|---------------------|----------------|----------------------------------------------------|
+| `serde`             | 1.0.230        | Serialisierungs-Framework (Feature `derive`)       |
+| `bincode`           | 1.3.3 (gepinnt)| Binäres Wire-Format; 2.x hat die API gebrochen     |
+| `ragespace_shared`  | 0.1.0 (path)   | Von `ragespace_server` und `ragespace_client` geteilt |
+
+### Toolchain
+
+- rustc/cargo: **1.100.1** (`stable-x86_64-unknown-linux-gnu`, rustup, Profil `minimal`)
+
+### Verzeichnisstruktur
+
+```
+RageSpaceGD/
+├── Cargo.toml                        # Workspace (resolver = "2")
+├── VERSION.md
+└── crates/
+    ├── ragespace_shared/
+    │   ├── Cargo.toml                # serde 1, bincode 1.3
+    │   └── src/
+    │       ├── lib.rs                # Re-exports: ClientMessage, ServerMessage, encode, decode
+    │       ├── messages.rs           # Ping/Pong-Enums + Wire-Format-Tests
+    │       └── codec.rs              # encode()/decode() + Codec-Tests
+    ├── ragespace_server/
+    │   ├── Cargo.toml                # path-Dependency auf ragespace_shared
+    │   └── src/main.rs               # Gerüst: Ping -> Pong Durchlauf (kein IO/Netzwerk)
+    └── ragespace_client/
+        ├── Cargo.toml                # path-Dependency auf ragespace_shared
+        └── src/lib.rs                # Re-exports + respond()-Helper + Test
+```
+
+### Testergebnis (`cargo test --workspace`, EXIT=0)
+
+```
+test result: ok. 7 passed; 0 failed; 0 ignored   (ragespace_shared, lib)
+test result: ok. 1 passed; 0 failed; 0 ignored   (ragespace_client, lib)
+test result: ok. 0 passed; 0 failed; 0 ignored   (ragespace_server, bin)
+Gesamt: 8 passed; 0 failed; 0 ignored; 0 measured
+```
+
+### Bewusste Limits (Scope von v0.1.0)
+
+- Kein echtes Networking (UDP/`renet` auf `127.0.0.1:5000`, 30-Hz-Tick) → **Schritt 1.2 (v0.1.1)**
+- Keine Godot-Anbindung (`gdext`, `NetworkNode`) → **Schritt 3.1 (v0.3.0)**
+- Kein Git-Repo / keine `.gitignore` (sinnvoll bei der nächsten Repo-Initialisierung)
+- PostgreSQL/OAuth2/Gateway-Themen bewusst nicht enthalten (Zielarchitektur
+  späterer Stufen, siehe `Planung_Serveraufbau.md`)
+
+### Nächster Schritt
+
+**Prompt 1.2 (v0.1.1)** — 30-Hz-Tick-Loop: UDP-Socket via `renet` auf
+`127.0.0.1:5000`, Server verschickt `ServerMessage`, erste Client-Verbindung.

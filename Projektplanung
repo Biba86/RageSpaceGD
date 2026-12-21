@@ -1,0 +1,44 @@
+Architektur-Strategie
+
+- 1. Die Architektur: Godot + Rust (GDExtension)
+-  Weg A: Rust als reine Logik-Bibliothek (Empfohlen für den Start)
+-  die komplexe Spiellogik (Physik der Raumschiffe, Netzwerk-Sync, Ökonomie, KI-Entscheidungen) in Rust.
+-  Rust kompiliert zu einer .dll (Windows) / .so (Linux) / .dylib (Mac).
+-  Godot bindet diese als GDExtension ein. Godot macht nur das Rendering, das UI und das Abspielen der Animationen.
+-  Rust-Logik als "Headless"-Server (dedizierter Server) ohne Godot-Overhead. Für MMO/MP-Strukturen max. 500 Spieler
+
+- 2. Multiplayer-Netzwerk in Rust
+-  Das Netzwerk-Framework: Client-Server-Architektur (Authoritative Server)
+-  Delta-Kompression & Interpolation: Raumschiffe in Freelancer bewegen sich träge. Position, Rotation und Geschwindigkeit des Clients muss zum Server gesendet werden. Der Server validiert das (Anti-Cheat) und sendet korrigierte Zustände an andere Clients (Entity Component System - ECS)
+- Replication: Das Netzwerk-Modul iteriert nur über die Entities, die sich im "Relevancy Radius" (AOI - Area of Interest) des Spielers befinde
+
+- 3. Kernmechanik 1: Das Flugmodell (Space Flight)
+-  Ragespace fühlt sich nicht an wie ein Flugzeug, sondern wie ein Raumschiff in der Schwerelosigkeit (mit ein paar Arcade-Helfern)
+-  Trägheit: In Rust berechnest du Beschleunigung und Trägheit. velocity += acceleration * delta_time
+-  Newtonischer Drift: Wenn du die Triebe ausschaltest, gleitest du weiter (oder du simulierst "Trägheitsdämpfer", die den Drift sanft abbauen, wie in Freelancer)
+-  Rotations-Physik: Nutze Quaternionen für die Rotation in Rust, um Gimbal Lock zu vermeiden. Wendedämpfer (RCS) sollten die Rotationsgeschwindigkeit begrenzt haben
+-  Implementiere dies in Rust als reine Mathe-Bibliothek. Teste sie unit-getestet, bevor sie jemals das Spiel betreten
+
+- 4. Kernmechanik 2: Die Ökonomie & das Universum
+-  Produktionsketten: Rust wird eine Struktur erstellt für Handelswaren (z.B. Rohstoffe -> Waffen -> Kriegsrüstung) angelehnt an eve online
+-  Das Ökosystem (Der "Marktplatz"): Es wird einen globaler Zustand in Rust erstellt, der die Preise dynamisch anpasst
+    Szenario: Spieler A zerstört viele Piraten in Sektor X. Die Frachtpreise in Sektor X steigen. Piraten spawnen häufiger
+-  Fracht-Logik: inventarsystem wie in (ähnlich/vereinfacht wie in eve online) per drag an drop
+
+- 5 Kernmechanik 3: Schiffs-Customization & Hardpoints
+-  Das fittingsystem optisch angelehnt an (eve online)
+-  Daten-getriebenes Design: Erstelle eine JSON/Ron-Datei-Struktur für Schiffe
+-  Ship_Python: { Mass: 50, Base_Speed: 100, Hardpoints: [Wing_L, Wing_R] }
+-  Rust-Engine: Das Rust-Modul lädt diese Daten zur Laufzeit. Wenn ein Spieler ein neues Triebwerk Equipp, berechnet Rust sofort die neuen max_velocity und turn_rate Werte und überschreibt die Variablen im ECS. Godot muss dies nur noch visuell (Partikeleffekte) umsetzen
+
+
+
+mögliche spätere erweiterung (später)
+- Exploring (ähnlich/vereinfacht) (minigame) zum finden von datachips für forschung
+- beim exploring können datachips gefunden werden womit man bluprints erforschen kann um dann die folgenen erwiterungen wie stationen und großkampfschiffe in den eigenen stationen bauen zu können
+- ebenfalls kann man bessere schiffmodul bluprints ersforschen/faction von piraten finden (ähnlich/vereinfacht eve online)
+- spezialisierte Bergbauschiffe, wesentlich mehr abbaubare Rohstoffe
+- Spielereigene Basen (Player-Owned Bases / PoBs): Gruppen und Fraktionen können im Multiplayer eigene Raumstationen errichten und modular ausbauen (z. B. mit Schildgeneratoren, Lagerhallen und   Verteidigungsgeschützen). Diese Basen benötigen ständige Versorgungsgüter wie Wasser, Nahrung und Sauerstoff und ermöglichen die Herstellung von Ausrüstung
+- Steuerbare Großkampfschiffe: Spieler können nicht nur Jäger und Frachter fliegen, sondern auch riesige Kanonenboote, Kreuzer, Träger und Schlachtschiffe inklusive spezieller Flak-Geschütze und Torpedos steuern
+- Erweitertes Universum & Story: die Handlung nach dem Nomaden-Krieg fügt zahlreiche neue Sternensysteme, Stationen, Fraktionen und Wracks hinzu
+- Neue Schiffsausrüstung: Für Taktik und Handel, neue Technologien wie Sprungantriebe (Jumpdrives) für direkte Systemwechsel und Tarnvorrichtungen (Cloaking Devices)

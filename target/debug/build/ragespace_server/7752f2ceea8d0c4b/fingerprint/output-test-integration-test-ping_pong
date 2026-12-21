@@ -1,0 +1,1 @@
+{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["ragespace_shared","renet","renet_netcode","tracing","tracing_subscriber"]}

@@ -1,0 +1,13 @@
+# RageSpace – Cargo Workspace (Schritt 1.2, v0.1.1)
+#
+# Client-Server-Architektur:
+#   - ragespace_server : Dedizierter Server (headless, bindet shared ein)
+#   - ragespace_client : Client-Bibliothek (Godot-GDExtension folgt in Schritt 3.1)
+#   - ragespace_shared : Gemeinsame, serialisierbare Netzwerk-Typen
+[workspace]
+resolver = "2"
+members = [
+    "crates/ragespace_shared",
+    "crates/ragespace_server",
+    "crates/ragespace_client",
+]

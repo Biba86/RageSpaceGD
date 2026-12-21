@@ -1,0 +1,12 @@
+[package]
+name = "ragespace_client"
+version = "0.1.0"
+edition = "2021"
+description = "RageSpace Client-Bibliothek. v0.1.2: NetClient (renet/netcode UDP) mit Ping/Pong-Roundtrip; GDExtension (gdext) folgt in Schritt 3.1."
+
+[dependencies]
+ragespace_shared = { path = "../ragespace_shared" }
+# Netzwerk-Stack (v0.1.2): spiegelt das Server-Crate –
+# renet = Verbindungs-/Nachrichtenverwaltung, renet_netcode = UDP-Transport.
+renet = "2.0"
+renet_netcode = "2.0"

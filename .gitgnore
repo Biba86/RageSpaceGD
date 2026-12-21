@@ -1,0 +1,12 @@
+# Rust Build-Artefakte (nicht auf GitHub hochladen)
+/target/
+**/*.rs.bk
+
+# Lokale SQLite-Datenbanken & Logs (für spätere Phasen)
+*.db
+*.sqlite
+*.log
+
+# Betriebssystem- & Editor-Dateien
+.DS_Store
+.vscode/

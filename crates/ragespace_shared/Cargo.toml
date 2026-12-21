@@ -1,0 +1,12 @@
+[package]
+name = "ragespace_shared"
+version = "0.1.0"
+edition = "2021"
+description = "Gemeinsame Netzwerk-Typen (Wire-Protokoll) für RageSpace: Server und Client teilen sich diese Crate."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Bewusst auf 1.3 gepinnt: bincode 2.x hat die API umgestellt
+# (serialize/deserialize -> serde-Modul + config). Fuer v0.1.0 gilt die
+# stabile, bewaehrte 1.3-API.
+bincode = "1.3"
