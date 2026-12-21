@@ -26,10 +26,16 @@
 //! `initial_ship` in die Server-Konfiguration; fehlt die Vorlage im
 //! Katalog, endet der Start sauber mit Exit 1.
 //
+//! v0.3.1 (Prompt 3.2): Die Admin-Bind-Adresse ist konfigurierbar
+//! (CLI/Env/Default, siehe `pick_admin_addr`); ein fehlgeschlagener
+//! Admin-Bind ist nicht mehr fatal (siehe [`crate::net::run`]).
+//
 //! ## CLI
 //
 //! - `--max-ticks <N>`: beendet sich nach `N` Ticks sauber (alternativ
 //!   via Env-Var `RAGESPACE_MAX_TICKS`) – für automatisierte Tests/CI.
+//! - `--admin-addr <ADDR>`: Admin-Bind-Adresse (Vorrang vor Env-Var
+//!   `RAGESPACE_ADMIN_ADDR`, Default `127.0.0.1:8080`) – Prompt 3.2.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -126,19 +132,22 @@ fn resolve_assets_dir() -> PathBuf {
 /// Baut die Laufzeit-Konfiguration aus CLI-Args, Env-Var und GameCatalog
 /// zusammen.
 //
-/// Die Bind-Adresse ist in v0.1.1 fest auf `127.0.0.1:5000` gesetzt
-/// (Scope dieses Schritts); konfigurierbar ist allein `max_ticks`.
+/// Die UDP-Bind-Adresse ist seit v0.1.1 fest auf `127.0.0.1:5000` gesetzt;
+/// konfigurierbar sind `max_ticks` und (v0.3.1) die Admin-Bind-Adresse
+/// (CLI > Env > Default, siehe `pick_admin_addr`).
 /// v0.2.1: Das Startschiff (`DEFAULT_SHIP_ID`) wird aus dem Katalog
 /// ausgewählt und als `initial_ship` mitgegeben.
 fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
         .map_err(|err| format!("Ungültige Bind-Adresse '{DEFAULT_BIND_ADDR}': {err}"))?;
-    let admin_bind_addr = DEFAULT_ADMIN_BIND_ADDR
+    // v0.3.1: Admin-Adresse aus CLI/Env/Default auflösen (siehe
+    // `pick_admin_addr`); ein ungültiger String beendet den Start mit
+    // Exit 1 (Fail-fast wie bisher).
+    let admin_bind_addr_str = parse_admin_addr()?;
+    let admin_bind_addr = admin_bind_addr_str
         .parse()
-        .map_err(|err| {
-            format!("Ungültige Admin-Bind-Adresse '{DEFAULT_ADMIN_BIND_ADDR}': {err}")
-        })?;
+        .map_err(|err| format!("Ungültige Admin-Bind-Adresse '{admin_bind_addr_str}': {err}"))?;
     // v0.1.4: Das Binary besitzt das Shutdown-Flag; der Admin-Endpunkt
     // `POST /api/control/shutdown` setzt es, damit der Tick-Loop sauber endet.
     let shutdown_flag = Arc::new(AtomicBool::new(false));
@@ -187,5 +196,49 @@ fn parse_max_ticks() -> Result<Option<u64>, String> {
             .parse::<u64>()
             .map(Some)
             .map_err(|_| format!("Ungültige Tick-Anzahl '{value}': muss positive Ganzzahl sein")),
+    }
+}
+
+/// Liest die Admin-Bind-Adresse aus den CLI-Args (`--admin-addr <ADDR>`)
+/// und der Env-Var `RAGESPACE_ADMIN_ADDR`; die Priorität
+/// (CLI > Env > Default) entscheidet `pick_admin_addr`.
+fn parse_admin_addr() -> Result<String, String> {
+    let mut args = std::env::args().skip(1);
+    let mut from_cli: Option<String> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--admin-addr" {
+            from_cli = Some(
+                args.next()
+                    .ok_or_else(|| "--admin-addr erwartet einen Wert im Format host:port".to_string())?,
+            );
+        }
+    }
+    let from_env = std::env::var("RAGESPACE_ADMIN_ADDR").ok();
+    Ok(pick_admin_addr(from_cli, from_env))
+}
+
+/// v0.3.1: Priorität für die Admin-Bind-Adresse — CLI `--admin-addr` >
+/// Env `RAGESPACE_ADMIN_ADDR` > Default `DEFAULT_ADMIN_BIND_ADDR`.
+/// Bewusst als reine Funktion (ohne Prozess-Globals) gebaut, damit die
+/// Rangfolge unit-getestet werden kann.
+fn pick_admin_addr(cli: Option<String>, env: Option<String>) -> String {
+    cli.or(env).unwrap_or_else(|| DEFAULT_ADMIN_BIND_ADDR.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pick_admin_addr, DEFAULT_ADMIN_BIND_ADDR};
+
+    #[test]
+    fn admin_addr_prioritaet_cli_umgibt_env_und_default() {
+        // CLI hat Vorrang vor Env und Default.
+        assert_eq!(
+            pick_admin_addr(Some("127.0.0.1:9090".into()), Some("127.0.0.1:8081".into())),
+            "127.0.0.1:9090"
+        );
+        // Env hat Vorrang vor dem Default.
+        assert_eq!(pick_admin_addr(None, Some("127.0.0.1:8081".into())), "127.0.0.1:8081");
+        // Ohne CLI und Env greift der Default.
+        assert_eq!(pick_admin_addr(None, None), DEFAULT_ADMIN_BIND_ADDR);
     }
 }

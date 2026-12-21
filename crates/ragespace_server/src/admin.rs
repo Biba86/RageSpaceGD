@@ -47,6 +47,8 @@ use crate::net::TICK_HZ;
 pub const SERVER_VERSION: &str = "v0.1.4";
 
 /// Standard-Bind-Adresse des Admin-Web-Backends (Produktion, siehe `main.rs`).
+/// v0.3.1 (Prompt 3.2): per CLI `--admin-addr` oder Env-Var
+/// `RAGESPACE_ADMIN_ADDR` überschreibbar.
 pub const DEFAULT_ADMIN_BIND_ADDR: &str = "127.0.0.1:8080";
 
 /// Thread-sicherer, vom 30-Hz-Tick-Loop bei jedem Tick aktualisierter
@@ -138,8 +140,10 @@ impl Drop for AdminHandle {
 /// (bei Port `0` vom OS vergeben) deterministisch an `bound_addr_tx`.
 ///
 /// Der TCP-Bind erfolgt bewusst **synchron** vor dem Thread-Start: Bind-Fehler
-/// propagieren so direkt in den Aufrufer ([`crate::net::run`] gibt `Err`
-/// zurück) statt still im Hintergrund zu scheitern.
+/// propagieren als `Err` an den Aufrufer statt still im Hintergrund zu
+/// scheitern. Ab v0.3.1 (Prompt 3.2) stuft [`crate::net::run`] diesen Fehler
+/// nicht mehr als fatal ein: ein belegter Admin-Port erzeugt nur ein `warn!`,
+/// der UDP-Game-Loop läuft ohne HTTP-API weiter.
 pub fn spawn(
     bind_addr: SocketAddr,
     state: SharedAdminState,

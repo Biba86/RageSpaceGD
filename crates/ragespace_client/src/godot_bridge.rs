@@ -22,7 +22,7 @@
 //! [`gdextension`]-Makros; siehe [`RageSpaceExtension`] unten).
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::Instant;
 
 use glam::Vec3;
 use godot::classes::INode;
@@ -35,6 +35,47 @@ use crate::net::NetClient;
 /// Zieladresse des Dedikation-Servers (UDP; `PROTOCOL_ID` und Wire-Format
 /// kommen aus `ragespace_shared`, der Server-Start aus `ragespace_server`).
 const SERVER_ADDR: &str = "127.0.0.1:5000";
+
+/// TEMPORAER (Prompt-3.2-Diagnose): `log`-Adapter, der alle Aufzeichnungen
+/// ab Trace-Level nach stderr schreibt.
+///
+/// Hintergrund: renet, renet_netcode und renetcode melden Verbindungs-
+///-probleme ausschliesslich ueber das `log`-Crate (z. B.
+/// `log::debug!("Discarded packet from unknown server ..")` in
+/// renet_netcode/src/client.rs, `log::error!("Failed to decode packet")`
+/// und `log::trace!("Received packet from server")` in renetcode). Ohne
+/// installierten Subscriber verpuffen diese Meldungen — unter Godot war
+/// bisher nicht sichtbar, ob der Client Challenges ueberhaupt ent-
+/// schluesselt oder verwirft.
+struct StderrLogAdapter;
+
+impl log::Log for StderrLogAdapter {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Trace
+    }
+
+    fn log(&self, record: &log::Record) {
+        eprintln!("[{} {}] {}", record.level(), record.target(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
+/// Installiert den stderr-Log-Adapter genau einmal (idempotent via `Once`).
+///
+/// Bewusst `log::set_logger` mit statischer Referenz statt
+/// `set_boxed_logger` — letzteres verlangt das `alloc`-Feature von `log`,
+/// das hier nicht aktiviert ist.
+fn install_log_subscriber() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    static LOGGER: StderrLogAdapter = StderrLogAdapter;
+    ONCE.call_once(|| {
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+    });
+}
 
 /// Godot-Einstiegspunkt der GDExtension.
 ///
@@ -70,6 +111,16 @@ pub struct NetworkNode {
     /// Merkt den letzten Verbindungsstatus, damit `connected` /
     /// `disconnected` genau einmal pro Uebergang emittiert werden.
     was_connected: bool,
+
+    /// Wall-Clock-Zeitstempel des letzten `process`-Aufrufs.
+    ///
+    /// renet/renetcode zaehlen das an [`NetClient::update`] uebergebene
+    /// `delta` in ihre interne Zeit hoch. Damit der Handshake nicht vom
+    /// Godot-Frametempo abhaengt (Headless-Busy-Loop, `--fixed-fps`,
+    /// Fast-Forward), treibt [`NetworkNode::process`] den Client mit der
+    /// *tatsaechlich* vergangenen Wanduhr-Zeit statt mit Godots `delta`
+    /// an — siehe net.rs „Pacing-Wichtig".
+    last_update: Instant,
 }
 
 #[godot_api]
@@ -118,6 +169,10 @@ impl NetworkNode {
             Ok(client) => {
                 self.client = Some(client);
                 self.was_connected = false;
+                // Frischen Wall-Clock-Referenzpunkt setzen, damit der erste
+                // `update` nach dem Connect ein kleines delta sieht (siehe
+                // `process` / `last_update`).
+                self.last_update = Instant::now();
                 true
             }
             Err(err) => {
@@ -173,17 +228,33 @@ impl INode for NetworkNode {
     /// Von Godot aufgerufener Konstruktor: leerer Initialzustand — keine
     /// Verbindung, bis `connect_to_server()` aufgerufen wird.
     fn init(base: Base<Node>) -> Self {
+        // TEMPORAER (Prompt 3.2): log-Subscriber frueh installieren, damit
+        // renet/renet_netcode/renetcode-Meldungen in der Godot-Konsole
+        // erscheinen (siehe install_log_subscriber).
+        install_log_subscriber();
         Self {
             base,
             client: None,
             was_connected: false,
+            last_update: Instant::now(),
         }
     }
 
     /// Frame-Loop-Treiber: treibt [`NetClient::update`] um `delta` weiter,
-    /// signalisiert Verbindungsuebergänge und übermittelt eingetroffene
+    /// signalisiert Verbindungsuebergaenge und uebermittelt eingetroffene
     /// World-Snapshots an GDScript.
-    fn process(&mut self, delta: f64) {
+    fn process(&mut self, _delta: f64) {
+        // Wall-Clock-Delta statt Godots `delta` verwenden: renet/renetcode
+        // zaehlen das uebergebene delta in ihre interne Zeit hoch. Taktet der
+        // Frame-Loop nicht in Echtzeit (Headless-Busy-Loop, `--fixed-fps`,
+        // Fast-Forward), liesse Godots delta die interne Zeit rennen —
+        // Verbindungs-Timeouts wuerden frueher zuenden, bevor der Server
+        // (echte Sekunden) antworten kann. Die real vergangene Zeit macht den
+        // Handshake unabhaengig vom Frametempo (siehe net.rs „Pacing-Wichtig").
+        let now = Instant::now();
+        let real_delta = now.duration_since(self.last_update);
+        self.last_update = now;
+
         // 1) Client antreiben und Snapshots abholen. Der Borrow auf
         //    `self.client` endet mit dem Block, damit `self.signals()`
         //    im Folgenden verwendet werden kann.
@@ -194,7 +265,11 @@ impl INode for NetworkNode {
 
             // Err = Transport-Trennung (z. B. Server-Shutdown) — siehe
             // NetClient::update-Doku.
-            let update_ok = client.update(Duration::from_secs_f64(delta)).is_ok();
+            let update_res = client.update(real_delta);
+            let update_ok = update_res.is_ok();
+            if !update_ok {
+                godot_print!("NetworkNode: Transport-Fehler — Client wird verworfen.");
+            }
             let now_connected = update_ok && client.is_connected();
 
             // Alle in diesem Frame eingereihten Snapshots leeren (der

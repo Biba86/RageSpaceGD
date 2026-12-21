@@ -564,6 +564,7 @@ version = "0.3.0"
 dependencies = [
  "glam 0.29.3",
  "godot",
+ "log",
  "ragespace_shared",
  "renet",
  "renet_netcode",

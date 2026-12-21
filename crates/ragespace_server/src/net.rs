@@ -17,6 +17,9 @@
 //! v0.2.2 (Schritt 2.3): Jeder Tick broadcastet den Welt-Zustand aller
 //! aktiven Schiffe als [`ServerMessage::WorldSnapshot`] (Liste, sortiert
 //! nach [`EntityId`]) an alle verbundenen Clients.
+//!
+//! v0.3.1 (Prompt 3.2): Ein fehlgeschlagener Admin-Bind ist nicht mehr
+//! fatal — nur ein `warn!`; der UDP-Game-Loop läuft ohne HTTP-API weiter.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -127,19 +130,32 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // v0.1.4: Admin-Web-Backend (optional). Der TCP-Bind erfolgt synchron,
-    // damit Bind-Fehler direkt an den Aufrufer gehen und die tatsächlich
-    // gebundene Adresse (bei Port `0`) deterministisch gemeldet werden kann.
-    // Das eigentliche HTTP-Serving läuft in einem eigenen OS-Thread mit
-    // eigener Current-Thread-Tokio-Runtime – der 30-Hz-Game-Loop unten wird
-    // davon nie blockiert.
+    // damit die tatsächlich gebundene Adresse (bei Port `0`) deterministisch
+    // gemeldet werden kann. Das eigentliche HTTP-Serving läuft in einem
+    // eigenen OS-Thread mit eigener Current-Thread-Tokio-Runtime – der
+    // 30-Hz-Game-Loop unten wird davon nie blockiert.
+    // v0.3.1 (Prompt 3.2): Ein fehlgeschlagener Admin-Bind ist nicht mehr
+    // fatal — der Server braucht für den Client-Start primär UDP; ein
+    // belegter Admin-Port (z. B. 8080 von einer anderen App) erzeugt nur
+    // ein Warn, der Game-Loop läuft trotzdem.
     let admin_state = admin::new_shared_state();
     let admin_handle = match cfg.admin_bind_addr {
-        Some(bind_addr) => Some(admin::spawn(
+        Some(bind_addr) => match admin::spawn(
             bind_addr,
             Arc::clone(&admin_state),
             cfg.shutdown_flag.clone(),
             cfg.bound_admin_addr_tx.clone(),
-        )?),
+        ) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                warn!(
+                    %err,
+                    bind = %bind_addr,
+                    "Admin-Web-Backend nicht gestartet – Game-Loop läuft ohne HTTP-API weiter"
+                );
+                None
+            }
+        },
         None => None,
     };
 
@@ -484,5 +500,31 @@ mod tests {
             initial_ship: test_ship_template(),
         };
         assert!(run(cfg).is_err(), "Bind auf belegten Port muss fehlschlagen");
+    }
+
+    #[test]
+    fn belegter_admin_port_ist_nicht_fatal() {
+        // v0.3.1: Einen TCP-Port belegen, damit der Admin-Bind in `run`
+        // scheitert. Der Server muss trotzdem sauber 1 Tick schaffen und
+        // `Ok` liefern — nur ein `warn!`, kein fataler Fehler.
+        let blocker =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("Blocker-Port muss binden");
+        let admin_addr = blocker.local_addr().expect("local_addr des Blockers");
+        // `blocker` bleibt bis zum Ende der Test-Funktion gebunden.
+        let cfg = ServerRunConfig {
+            bind_addr: "127.0.0.1:0".parse().expect("Test-Bind-Adresse muss gültig sein"),
+            max_clients: 4,
+            max_ticks: Some(1),
+            shutdown_flag: None,
+            bound_addr_tx: None,
+            admin_bind_addr: Some(admin_addr),
+            bound_admin_addr_tx: None,
+            initial_ship: test_ship_template(),
+        };
+        let result = run(cfg);
+        assert!(
+            result.is_ok(),
+            "Belegter Admin-Port darf den Server nicht stoppen, bekam: {result:?}"
+        );
     }
 }

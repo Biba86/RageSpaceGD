@@ -18,6 +18,12 @@ glam = "0.29"
 # NetworkNode. api-4-7 ist das Maximum von gdext 0.5; Godot 4.8 laedt die
 # Library via compatibility_minimum = 4.2 (siehe godot/ragespace.gdextension).
 godot = { version = "0.5", features = ["api-4-7"] }
+# Log-Fassade (Prompt 3.2, v0.3.1): renet/renet_netcode/renetcode melden
+# Fehler und Paket-Eingahe ausschliesslich ueber `log::` — die GDExtension
+# installiert sonst keinen Subscriber und alle Meldungen (z. B. "Discarded
+# packet from unknown server", "Failed to decode packet") giengen in Godot
+# verloren. Diagnose-Adapter: godot_bridge.rs::install_log_subscriber.
+log = "0.4"
 
 [lib]
 # cdylib = die von Godot geladene .so/.dll/.dylib;

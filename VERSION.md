@@ -1,5 +1,105 @@
 # VERSION.md — RageSpace
 
+## v0.3.0a — 21.12.2026 (Patch: „Handshake unabhängig von der Framerate" — `NetworkNode::process` nutzt Wall-Clock-Delta)
+
+**Status: ✅ Abgeschlossen** — `cargo build --workspace`: EXIT 0, 0 Errors,
+0 Warnings. `cargo test --workspace --no-fail-fast`: EXIT 0, **33 passed,
+0 failed** (inkl. des Integrationstests `handshake_gegen_echtes_server_binary`
+gegen das echte Server-Binary → „Client verbunden"). Runtime-Smoke-Test
+(`godot --headless --fixed-fps 60` gegen den Dedikations-Server): **bestanden**
+(Handshake erfolgreich, durchlaufende 30-Hz-World-Snapshots; siehe unten).
+`target/debug/libragespace_client.so` (cdylib) neu gebaut.
+
+### Symptom
+
+Der Godot-Client (`NetworkNode`) baute den renet-/renetcode-UDP-Handshake zum
+Dedikations-Server (`127.0.0.1:5000`) **nicht zuverlässig** auf. Unter
+`godot --headless --fixed-fps 60` (Busy-Loop, kein echtes Frame-Pacing) ließ
+`main.gd` nach 15 Verbindungsversuchen `WARNING: Verbindung nach 15 Versuchen
+fehlgeschlagen.` laufen — der Handshake kam nicht zustande.
+
+### Ursache
+
+`INode::process(delta)` gab Godots Frame-`delta` direkt an `NetClient::update()`
+(Typ `Duration`) weiter. renet/renetcode zählen das übergebene `delta` in ihre
+**interne Zeit** hoch (bereits in v0.1.2 unter „Pacing" dokumentiert). Taktet
+der Frame-Loop nicht in Echtzeit (Headless-Busy-Loop, `--fixed-fps`,
+Fast-Forward), ließ Godots `delta` renets interne Zeit **deutlich schneller
+laufen als die Echtzeit**: renets Timeout- und Retry-Logik (Handshake-
+Challenge/Response sowie `ConnectionRequest`-Wiederholungen) griff
+**vorzeitig** zusammen, bevor die nötigen echten Round-Trips zum Server
+abgeschlossen werden konnten.
+
+### Fix
+
+`godot_bridge.rs::process()` ignoriert Godots `delta` (der Parameter ist
+bewusst als `_delta` geführt) und speist `NetClient::update()` stattdessen mit
+der **tatsächlich vergangenen Wanduhr-Zeit**:
+
+- `let now = Instant::now();`
+- `let real_delta = now.duration_since(self.last_update);`
+- `self.last_update = now;`
+- dann `client.update(real_delta)` statt `client.update(delta)`.
+
+Dafür gibt es das neue Feld `last_update: Instant`, das in `init()` gesetzt und
+in `connect_to_server()` auf `Instant::now()` zurückgesetzt wird (der erste
+`update` nach dem Connect sieht so ein kleines Delta). Damit zählt renets
+interne Zeit wieder **echt** — der Handshake ist unabhängig vom Godot-Frametempo.
+
+### Verifikation (Framerate-Unabhängigkeit empirisch belegt)
+
+- **Lauf:** `godot --headless --fixed-fps 60` (Busy-Loop) gegen den
+  Dedikations-Server.
+- **Ergebnis:** `main.gd`'s 15-Versuche-Zähler meldet zwar noch
+  `WARNING: Verbindung nach 15 Versuchen fehlgeschlagen.`, **danach** aber
+  `RageSpace: verbunden mit dem Server.` und durchlaufende World-Snapshots
+  (30 Hz). Der 15-Versuche-Code in `main.gd` ist damit **kosmetisch, nicht
+  funktional**: renets eigener Handshake-Retry — jetzt echtzeitgetrieben —
+  vollendet den Handshake, auch wenn `main.gd` schon aufgegeben hat.
+- **Suite:** `cargo test --workspace --no-fail-fast` → **33 passed, 0 failed**
+  (client lib 2, `handshake_binary` 1, server lib 3, server bin 1, admin_api 1,
+  ping_pong 1, world_snapshot 1, shared 23). Build und Tests **warnungsfrei**;
+  die `.so` wurde neu gebaut (mtime 23:40:27 → 23:54:01).
+
+### Begleit-Änderungen (Repo-Polish im selben Zug)
+
+- `crates/ragespace_client/tests/handshake_binary.rs`: veralteter Kommentar
+  `pkill -x ragespace_server` durch den korrekten `pkill -x ragespace_serve`
+  ersetzt — inkl. Hinweis, dass Linux `comm` auf 15 Zeichen begrenzt, daher
+  `pkill`/`pgrep -x ragespace_server` **nie** matcht (ursprüngliche Ursache
+  eines `Address already in use (os error 98)` auf :5000 durch eine verwaiste
+  Server-Prozess).
+- `godot/scripts/server_launcher.gd`: Cleanup-Grenze dokumentiert —
+  `stop_server()` läuft nur bei normalem Beenden (Fenster schließen /
+  `_exit_tree`); ein **externes SIGKILL** (z. B. `timeout godot …` in
+  Headless-Tests) lässt keinen Shutdown-Hook laufen, der Server überlebt als
+  Waise und hält Port 5000 belegt (Abhilfe: `pkill -x ragespace_serve`).
+- `crates/ragespace_client/src/godot_bridge.rs`: zwei echte Umlaute in
+  Kommentaren auf die Datei-Konvention (ASCII `ue/ae/oe`) normalisiert.
+
+### Bewusste Limits / Offene Punkte
+
+- `godot/scenes/main.gd` wurde **nicht** angefasst: Sein 15-Versuche-Retry
+  (`CONNECT_MAX_ATTEMPTS = 15`) ist nachweislich unschädlich (kosmetische
+  Warnung vor erfolgreichem Handshake). Ein Umbau auf eine Echtzeit-Zeitbasis
+  wäre möglich, aber nicht nötig.
+- `godot_bridge.rs` enthält weiter zwei `TEMPORAER`-Marker (`StderrLogAdapter`
+  + sein `install_log_subscriber()`-Aufruf in `init`): bewusst drin, damit
+  renet-/renetcode-Logs unter Godot sichtbar bleiben (renet meldet über die
+  `log`-Facade; ohne Subscriber verpuffen diese Meldungen). **Vor dem nächsten
+  Commit neu entscheiden:** entfernen oder fest integrieren.
+- Verwaiste Server nach externem SIGKILL werden nicht automatisch aufgeräumt
+  (siehe `server_launcher.gd`-Doku); ein serverseitiger Parent-Prozess-Monitor
+  wäre die robuste Lösung (außerhalb des Client-Scopes).
+- `v0.3.1` bleibt weiterhin für Roadmap-Schritt 3.2 (Server-Auto-Start)
+  reserviert — dieser Patch ändert daran nichts.
+
+### Nächster Schritt
+
+- Roadmap Prompt 3.2 (`v0.3.1`): Auto-Start des lokalen Server-Binaries via
+  `OS.create_process` (wie in v0.3.0 angekündigt); dabei auch die Entscheidung
+  über die zwei `TEMPORAER`-Log-Adapter-Marker fallen.
+
 ## v0.3.0 — 21.12.2026 (Roadmap Schritt 3.1: „Godot GDExtension & NetworkNode")
 
 **Status: ✅ Abgeschlossen** — `cargo check --workspace`: EXIT 0, 0 Errors,
