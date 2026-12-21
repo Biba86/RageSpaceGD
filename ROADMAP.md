@@ -65,7 +65,7 @@
 ## Stufe 3: Die Godot-Brücke (Erste Grafik)
 *Ziel: Godot startet den lokalen Server im Hintergrund und zeigt dein Schiff als 3D-Modell an.*
 
-- [ ] **Prompt 3.1: GDExtension Setup (`v0.3.0`)**
+- [x] **Prompt 3.1: GDExtension Setup (`v0.3.0`)**
   - **Aufgabe:** `godot` (`gdext`) in `ragespace_client` einbinden. Einen `NetworkNode` für Godot erstellen, der sich mit `127.0.0.1:5000` verbindet, Inputs annimmt und Server-Snapshots an GDScript weitergibt.
   - **Auto-Check & Debug:** KI baut die Library (`cargo build -p ragespace_client`), prüft die `.gdextension`-Konfiguration und behebt Linker-/Binding-Fehler.
   - **Historie & Report:** `VERSION.md` (`v0.3.0`) um `NetworkNode`-API und Signale ergänzen + Report senden.

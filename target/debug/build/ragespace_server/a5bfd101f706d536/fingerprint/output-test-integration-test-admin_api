@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["axum","ragespace_client","ragespace_shared","renet","renet_netcode","serde","tokio","tracing","tracing_subscriber"]}

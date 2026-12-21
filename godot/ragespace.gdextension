@@ -1,0 +1,26 @@
+; GDExtension-Konfiguration (Schritt 3.1, v0.3.0).
+; entry_symbol: "gdext_rust_init" ist der von #[gdextension] (godot-macros
+; 0.5.6, gdextension.rs) erzeugte Standard-Symbolname — per `nm -D` in der
+; gebauten .so verifiziert. Libraries zeigen direkt auf die Cargo-Ausgabe-
+; verzeichnisse des Workspaces (res:// = dieses godot/-Verzeichnis,
+; ../target = Workspace-Root/target).
+; compatibility_minimum = 4.2: die von gdext 0.5 generierten Bindings
+; (api-4-7) laufen on Godot 4.2 bis 4.8+.
+
+[configuration]
+
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = "4.2"
+
+[libraries]
+
+linux.debug.x86_64 = "res://../target/debug/libragespace_client.so"
+linux.release.x86_64 = "res://../target/release/libragespace_client.so"
+linux.debug.arm64 = "res://../target/debug/libragespace_client.so"
+linux.release.arm64 = "res://../target/release/libragespace_client.so"
+windows.debug.x86_64 = "res://../target/debug/ragespace_client.dll"
+windows.release.x86_64 = "res://../target/release/ragespace_client.dll"
+macos.debug = "res://../target/debug/libragespace_client.dylib"
+macos.release = "res://../target/release/libragespace_client.dylib"
+macos.debug.arm64 = "res://../target/debug/libragespace_client.dylib"
+macos.release.arm64 = "res://../target/release/libragespace_client.dylib"

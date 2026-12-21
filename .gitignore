@@ -1,0 +1,5 @@
+# Rust-Build-Artefakte (cdylib/rlib/Binaries inkl. libragespace_client.so)
+/target/
+
+# Godot-Import-Cache (wird per `godot --headless --import` in godot/ erzeugt)
+godot/.godot/

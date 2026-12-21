@@ -1,0 +1,11 @@
+; Engine-Konfiguration fuer das RageSpace-Testprojekt (Schritt 3.1, v0.3.0).
+; Die GDExtension-Klasse NetworkNode wird ueber ragespace.gdextension
+; (Cargo-Target unter ../target) geladen.
+
+config_version=5
+
+[application]
+
+config/name="RageSpace"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.8")

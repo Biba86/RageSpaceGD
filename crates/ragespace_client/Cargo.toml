@@ -1,8 +1,8 @@
 [package]
 name = "ragespace_client"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
-description = "RageSpace Client-Bibliothek. v0.1.2: NetClient (renet/netcode UDP) mit Ping/Pong-Roundtrip; v0.2.2: FlightInput-Versand und World-Snapshot-Empfang; GDExtension (gdext) folgt in Schritt 3.1."
+description = "RageSpace Client: NetClient (renet/netcode UDP) + Godot-4-GDExtension (gdext 0.5) mit NetworkNode (Signale, Input-Weiterleitung, Snapshot-Payloads an GDScript)."
 
 [dependencies]
 ragespace_shared = { path = "../ragespace_shared" }
@@ -14,3 +14,12 @@ renet_netcode = "2.0"
 # Welt-Koordinaten der empfangenen World-Snapshots (gleiche Version wie in
 # ragespace_shared -> kein Typ-Konflikt).
 glam = "0.29"
+# Godot-Binding (Schritt 3.1, v0.3.0): GDExtension mit der Klasse
+# NetworkNode. api-4-7 ist das Maximum von gdext 0.5; Godot 4.8 laedt die
+# Library via compatibility_minimum = 4.2 (siehe godot/ragespace.gdextension).
+godot = { version = "0.5", features = ["api-4-7"] }
+
+[lib]
+# cdylib = die von Godot geladene .so/.dll/.dylib;
+# rlib   = bleibt als Rust-Library testbar (cargo test --workspace).
+crate-type = ["cdylib", "rlib"]

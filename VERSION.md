@@ -1,5 +1,138 @@
 # VERSION.md — RageSpace
 
+## v0.3.0 — 21.12.2026 (Roadmap Schritt 3.1: „Godot GDExtension & NetworkNode")
+
+**Status: ✅ Abgeschlossen** — `cargo check --workspace`: EXIT 0, 0 Errors,
+0 Warnings. `cargo test --workspace`: EXIT 0, **30 passed, 0 failed**.
+`target/debug/libragespace_client.so` (cdylib) gebaut. Runtime-Smoke-Test
+(Godot-Client ↔ Dedikations-Server, End-to-End): **bestanden** (siehe unten).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **GDExtension-Brücke** — neues Modul `godot_bridge.rs` in `ragespace_client`
+  (Dependency `godot = "0.5"` [gdext 0.5.6], Feature `api-4-7`):
+  - `RageSpaceExtension` + `#[gdextension]` → Init-Symbol
+    `gdext_rust_init` (gdext-0.5-Default, wenn kein `entry_symbol` gesetzt
+    ist). **Falle:** Die `.gdextension` muss denselben Namen unter
+    `entry_symbol` tragen — passt Godot nicht daran, laedt es die `.so`
+    zwar, findet den Einstiegspunkt aber nicht (`NetworkNode` bleibt
+    unregistriert; Symptom in GDScript: `Could not find type
+    "NetworkNode"`).
+  - **Godot-Klasse `NetworkNode`** (Basis: `Node`) kapselt einen lazy
+    initialisierten `NetClient` (Server-Autorität unverändert: die Node leitet
+    nur Input weiter und gibt Snapshots zurück, sie berechnet keine Spiellogik):
+  - **Signale:**
+    - `connected()` / `disconnected()` — genau einmal pro Transition
+      (Zustandsverfolgung über `was_connected`),
+    - `world_snapshot_received(snapshot: Dictionary)` — untypisierter
+      `VarDictionary`/`VarArray`-Payload (keine Custom-Type-Registrierung in
+      GDScript nötig).
+  - **Methoden (`#[func]`):**
+    - `connect_to_server()` — nicht-blockierender UDP-Verbindungsaufbau nach
+      `127.0.0.1:5000` (Konstante `SERVER_ADDR`),
+    - `disconnect_from_server()` — sauberer Disconnect + Freigabe des Clients,
+    - `send_flight_input(thrust: Vector3, rotation: Vector3)` — glam↔Godot 1:1
+      (`FlightInput`, unzuverlässiger Channel),
+    - `is_server_connected() -> bool`.
+  - **Frame-Loop:** `INode::init` + `INode::process(delta: f64)` treiben
+    `NetClient::update(Duration)` und leeren pro Frame
+    `recv_world_snapshot()`/`recv_messages()`; Konvertierung über
+    `snapshot_dictionary(&[ShipSnapshot]) -> VarDictionary` mit
+    `{ship_count, ships[{entity_id, ship_template_id, position, rotation,
+    velocity}]}`. Transportfehler verwerfen den Client (Zustands-Reset für
+    manuellen Reconnect).
+  - **gdext-0.5-Befund (ByRef-Pass):** `Dictionary`/`VarArray` implementieren
+    `ToGodot<Pass = ByRef>` → `AsArg<T>` nur via `&T`. Alle Sammel-Operationen
+    (Signal-`emit`, `Array::push`, `Dictionary::set`) müssen per Referenz
+    übergeben werden (sonst Compiler-Fehler E0271). `INode` ist nicht im
+    `godot::prelude::*` (expliziter Import nötig).
+- **Client-Crate** (`crates/ragespace_client`): Version 0.3.0,
+  `crate-type = ["cdylib", "rlib"]` (cdylib = die von Godot geladene Library;
+  rlib hält das Crate mit `cargo test --workspace` testbar); `lib.rs`
+  re-exportiert `godot_bridge::NetworkNode`.
+- **Godot-Testprojekt** (`godot/` im Workspace-Root, kein Workspace-Mitglied):
+  - `project.godot` — Config 4.8, Haupt-Szene `res://scenes/main.tscn`.
+  - `ragespace.gdextension` — `entry_symbol = "gdext_rust_init"`,
+    `compatibility_minimum = "4.2"`; Library-Pfade zeigen direkt auf
+    `res://../target/{debug,release}` (linux/windows/macos, x86_64/arm64) —
+    der Godot-Editor lädt den Cargo-Build ohne Kopierschritt.
+  - `scenes/main.tscn` — `Node3D` „Main" mit `NetworkNode`-Kind „Network".
+  - `scenes/main.gd` — Smoke-Test: verbindet alle drei Signale, ENTER toggelt
+    die Verbindung zu `127.0.0.1:5000`, gibt Schiffanzahl + Position des
+    ersten Schiffs aus dem Snapshot-Dictionary aus.
+- **`.gitignore` (neu im Workspace-Root):** schließt `/target/`
+  (Rust-Build-Artefakte) und `godot/.godot/` (Godot-Import-Cache) aus.
+
+### Tests
+
+- `cargo check --workspace`: EXIT 0, 0 Errors, 0 Warnings.
+- `cargo test --workspace`: EXIT 0, 30 passed, 0 failed (client 2,
+  server lib 2, admin_api 1, ping_pong 1, world_snapshot 1, shared 23).
+- Build-Check: `libragespace_client.so` im `target/debug/` verifiziert.
+
+### Runtime-Smoke-Test (durchgeführt, 21.12.2026)
+
+**Erster Start zwingend:** In `godot/` einmal `godot --headless --import`
+ausführen. Godot erzeugt dabei `.godot/` (u. a. `extension_list.cfg` →
+`res://ragespace.gdextension`); **ohne diesen Import-Cache wird die
+`.gdextension` beim Start nicht geladen** — still, ohne Fehlermeldung
+(Symptom in GDScript: `Could not find type "NetworkNode"`). Hinweis: Der
+Import-Lauf endet mit SIGABRT in `loading_editor_layout`; der Cache wird
+dennoch vollständig geschrieben (harmlos, betrifft nur Editor-Layout).
+
+**Durchführung (headless):** Server + Godot-Client in isolierter
+Network-Namespace (`unshare -Urn`), weil auf der Maschine ein externer
+Dienst TCP `8080` (Admin-Port) auf `0.0.0.0` besetzt — derselbe Befund
+bereits in v0.1.4 dokumentiert. `main.gd` fuehrte dafuer einen
+temporaeren Auto-Connect-Patch (nach dem Lauf wieder entfernt; im Editor
+genuegt ENTER).
+
+**Ergebnis — End-to-End bestaetigt:**
+
+- Server-Log: `RageSpace-Server lauscht auf UDP bind=127.0.0.1:5000
+  protocol_id=1 tick_hz=30 max_clients=64`, `Admin-Web-Backend lauscht
+  auf HTTP addr=127.0.0.1:8080`, `Client verbunden client_id=1797883223325
+  ship=frigate_01`.
+- Godot-Log (4.8 headless, `--quit-after 300`): `Initialize godot-rust
+  (API v4.7.stable.official, runtime v4.8.stable.arch_linux, safeguards
+  strict)`, `connect_to_server() -> true`, `verbunden mit dem Server.`,
+  60+ `Snapshot mit 1 Schiff(en)`-Zeilen (30 Hz).
+- **Closed-Loop:** Das temporaer gesendete `send_flight_input` (Schub +Z)
+  veränderte die Simulation serverseitig: Der Snapshot wanderte von
+  `@ (0.0, 0.0, 0.0)` ueber `(0.0, 0.0, 0.1)`/`(0.0, 0.0, 0.2)` zu
+  `(0.0, 0.0, 0.3)`. Der Weg GDScript → GDExtension → UDP →
+  Server-Physik → Snapshot → GDScript funktioniert vollstaendig.
+  Die kleine Gesamtverschiebung (≈ 0,3 m) ist **kein Bug**, sondern folgt
+  dem v0.2.1-Design: Der Server verbraucht jedes `FlightInput` genau
+  einmal pro Tick — der 2-Hz-Test-Timer beschleunigt daher nur ~1/30 s je
+  0,5 s (kontinuierliche Volllast ergaebe ≈ −3,8 m/1,5 s, wie im
+  `world_snapshot`-Integrationstest). Kein einziger `send_flight_input()`-
+  Aufruf gab `false` zurueck.
+- Kosmetische Kleinigkeit: Der erste Snapshot-Print erscheint im Log
+  _vor_ dem `connected()`-Print (Signal-Reihenfolge im ersten Frame);
+  keine Funktionsauswirkung.
+- Die `res://../target/...`-Library-Pfade der `.gdextension` loesen zur
+  Laufzeit korrekt auf (verifiziert) — kein Kopierschritt noetig.
+
+Manuelle Variante (mit Display): `cargo build -p ragespace_client` →
+Projekt in Godot 4.8 öffnen → F5 → `cargo run -p ragespace_server` in
+zweitem Terminal → ENTER im Spielfenster.
+
+### Bewusste Limits (Scope von v0.3.0)
+
+- Server-Adresse fest auf `127.0.0.1:5000` (noch keine Export-Konfiguration);
+  Auto-Start des Server-Binaries folgt mit Schritt 3.2 (v0.3.1)
+- Kein Auto-Reconnect: Transportfehler verwerfen den Client; Reconnect
+  manuell via `connect_to_server()`
+- Keine Interpolation/Visualisierung — Snapshots sind rohe Dictionary-Daten
+  (3D-Szene + weiche Interpolation folgen mit Schritt 3.3, v0.3.2)
+
+### Nächster Schritt
+
+- Roadmap Prompt 3.2 (`v0.3.1`): Auto-Start für lokalen Server — Godot-Skript
+  startet die kompilierte `ragespace_server` via `OS.create_process` im
+  Hintergrund und schließt sie beim Beenden sauber.
+
 ## v0.2.2 — 21.12.2026 (Roadmap Schritt 2.3: „World-Snapshot & Delta-Sync")
 
 **Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,
