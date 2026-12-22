@@ -1,0 +1,18 @@
+// economy.ron – Ökonomie-Konfiguration des Servers (v0.5.2 / Prompt 5.3).
+//
+// Format: RON; geladen über ragespace_shared::templates::EconomyConfig bzw.
+// GameCatalog::load_from_dir (assets_data/economy.ron, fail-fast).
+// Die Werte steuern den Markt-Abchluss (execute_sell_order: Broker-Gebühr
+// auf das Brutto, Umsatzsteuer auf das Brutto nach Broker-Gebühr) und das
+// Startguthaben neuer Spielerkonten. Zur Laufzeit per Admin-API änderbar
+// (nicht persistent – Quelle der Wahrheit bleibt diese Datei).
+(
+    // Broker-Gebühr in Prozent vom Bruttoumsatz einer Markt-Order
+    // (0.0 ..= 100.0).
+    broker_fee_percent: 1.5,
+    // Umsatzsteuer in Prozent auf den Brutto-Umsatz nach Broker-Gebühr
+    // (0.0 ..= 100.0).
+    sales_tax_percent: 2.0,
+    // Startguthaben (Credits) jedes neuen Spielerkontos (>= 0).
+    starting_credits: 10000,
+)
