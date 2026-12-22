@@ -119,6 +119,15 @@
   - **Aufgabe:** Admin-Backend um Live-Steuerungs-Endpunkte (`GET /api/players`, `GET /api/sectors`, `POST /api/players/{id}/kick`, `POST /api/broadcast`) und eine eingebettete Web-Oberfläche (`GET /` auf `127.0.0.1:8080`) für Server-Monitoring, Spieler-Verwaltung und Markt-Einsicht erweitern.
   - **Auto-Check & Debug:** KI testet die Admin-Endpunkte (inkl. Spieler-Kick und Broadcast) automatisiert und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.2`) aktualisieren + Report senden.
+  
+- [ ] **Prompt 5.4: Modding-Unterstützung & Overlay-System (`v0.5.3`)**
+  - **Ziel:** Plug-and-Play-Modding für Daten (`.ron`) und 3D-Assets (`.pck`) ohne Überschreiben des Basisspiels.
+  - **Umsetzung:**
+  - `GameCatalog` lädt nach `assets_data/` automatisch alle Unterordner aus `mods/<mod_id>/` (inkl. `mod.ron`-Manifest mit Name, Version und Ladereihenfolge; gleiche IDs überschreiben Basiswerte, neue IDs erweitern den Katalog).
+  - Godot lädt beim Start automatisch `.pck`-Pakete aus `mods/` über `ProjectSettings.load_resource_pack(...)` nach, sodass Modder eigene 3D-Schiffsmodelle (`.glb`), Shader und Icons einbinden können.
+  - Admin-API (`:8080`) und Handshake-Check zeigen aktive Mods an, damit Client und Server auf gemoddeten Servern synchron laufen.
+  - **Auto-Check:** Ein Beispiel-Mod unter `mods/example_mod/` fügt ein neues Schiff/Modul hinzu, das automatisch im Server-Katalog und im Godot-Fitting-Fenster erscheint.
+
 
 ---
 
