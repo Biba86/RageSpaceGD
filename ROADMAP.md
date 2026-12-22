@@ -120,13 +120,14 @@
   - **Auto-Check & Debug:** KI testet die Admin-Endpunkte (inkl. Spieler-Kick und Broadcast) automatisiert und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.2`) aktualisieren + Report senden.
   
-- [ ] **Prompt 5.4: Modding-Unterstützung & Overlay-System (`v0.5.3`)**
+- [x] **Prompt 5.4: Modding-Unterstützung & Overlay-System (`v0.5.3`)**
   - **Ziel:** Plug-and-Play-Modding für Daten (`.ron`) und 3D-Assets (`.pck`) ohne Überschreiben des Basisspiels.
   - **Umsetzung:**
   - `GameCatalog` lädt nach `assets_data/` automatisch alle Unterordner aus `mods/<mod_id>/` (inkl. `mod.ron`-Manifest mit Name, Version und Ladereihenfolge; gleiche IDs überschreiben Basiswerte, neue IDs erweitern den Katalog).
   - Godot lädt beim Start automatisch `.pck`-Pakete aus `mods/` über `ProjectSettings.load_resource_pack(...)` nach, sodass Modder eigene 3D-Schiffsmodelle (`.glb`), Shader und Icons einbinden können.
   - Admin-API (`:8080`) und Handshake-Check zeigen aktive Mods an, damit Client und Server auf gemoddeten Servern synchron laufen.
   - **Auto-Check:** Ein Beispiel-Mod unter `mods/example_mod/` fügt ein neues Schiff/Modul hinzu, das automatisch im Server-Katalog und im Godot-Fitting-Fenster erscheint.
+  - **Historie & Report:** `VERSION.md` (`v0.5.3`) aktualisiert + Report senden.
 
 - [ ] **Prompt 5.5: Mouse-&-Orbit-Steuerung (`v0.5.4`)**
   - **Aufgabe:** Godot-Steuerung um eine Maus-Orbit-Kamera um das eigene Schiff (Rechtsklick-Drag = Orbit, Mausrad = Zoom) sowie Maus-Zielerfassung (Linksklick auf ein Schiff/einen Asteroiden im 3D-View = `lock_target`) erweitern; die Tastatur-Locks (`T`/`Y`) bleiben als Alternative bestehen.

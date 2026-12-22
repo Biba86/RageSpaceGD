@@ -4,6 +4,15 @@
 //! Verbindungs-Handshake von renet/netcode (Transport-Layer). Server und
 //! Client müssen denselben Wert verwenden, sonst verweigert der
 //! Transport die Verbindung.
+//!
+//! v0.5.3 (Prompt 5.4): Modding ist bewusst datengetrieben umgesetzt
+//! (RON-Overlays über `GameCatalog::load_from_dir_with_mods` auf
+//! Server-/Client-Seite + optionale `.pck`-Packs im Godot-Client) und
+//! ändert das Wire-Format **nicht** — `PROTOCOL_ID` bleibt `1`. Ein
+//! etwaiger `ServerMessage::ServerInfo` (Mod-Liste direkt im Handshake,
+//! statt beiderseitigem Laden derselben Repo-`mods/`) ist als bewusste
+//! Follow-up-Aufgabe dokumentiert (VERSION.md/ROADMAP.md, Prompt 5.5+);
+//! seine Einführung würde eine Erhöhung von `PROTOCOL_ID` erfordern.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///

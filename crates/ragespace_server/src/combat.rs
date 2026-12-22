@@ -231,8 +231,14 @@ impl fmt::Display for CombatError {
             ),
             Self::NoWeapons => write!(f, "Keine Waffen-Module montiert"),
             Self::NoMiningLasers => write!(f, "Kein Bergbau-Laser montiert"),
-            Self::OutOfRange { distance_m, range_m } => {
-                write!(f, "Ziel außer Reichweite ({distance_m:.0} m > {range_m:.0} m)")
+            Self::OutOfRange {
+                distance_m,
+                range_m,
+            } => {
+                write!(
+                    f,
+                    "Ziel außer Reichweite ({distance_m:.0} m > {range_m:.0} m)"
+                )
             }
             Self::CapacitorEmpty {
                 needed_gj,
@@ -250,7 +256,10 @@ impl fmt::Display for CombatError {
                 "Zone {zone_id} liegt in einem anderen System — Systemwechsel nur per Sprungtor"
             ),
             Self::UnknownGate { gate_id } => {
-                write!(f, "Sprungtor {gate_id} existiert nicht im Sternsystem-Katalog")
+                write!(
+                    f,
+                    "Sprungtor {gate_id} existiert nicht im Sternsystem-Katalog"
+                )
             }
             Self::GateNotInCurrentZone { gate_id } => {
                 write!(f, "Sprungtor {gate_id} liegt nicht in der aktuellen Zone")
@@ -650,10 +659,7 @@ impl CombatWorld {
             });
         }
         let total_damage: f32 = firing.iter().map(|module| module.damage).sum();
-        let capacitor_cost_gj: f32 = firing
-            .iter()
-            .map(|module| module.capacitor_cost_gj)
-            .sum();
+        let capacitor_cost_gj: f32 = firing.iter().map(|module| module.capacitor_cost_gj).sum();
         // 6) Capacitor-Restladung (einmalige Abbuchung pro Aktivierung).
         let ship = self
             .ships
@@ -769,10 +775,7 @@ impl CombatWorld {
         }
         // 6) Capacitor: einmalige Aktivierungs-Kosten (Summe der
         //    capacitor_cost_gj aller Bergbau-Laser).
-        let activation_cost_gj: f32 = lasers
-            .iter()
-            .map(|module| module.capacitor_cost_gj)
-            .sum();
+        let activation_cost_gj: f32 = lasers.iter().map(|module| module.capacitor_cost_gj).sum();
         let ship = self
             .ships
             .get_mut(&shooter)
@@ -837,7 +840,9 @@ impl CombatWorld {
             .ok_or(CombatError::UnknownShip { entity_id })?;
         let target_zone = catalog
             .zone(zone_id)
-            .ok_or_else(|| CombatError::UnknownZone { zone_id: zone_id.to_string() })?;
+            .ok_or_else(|| CombatError::UnknownZone {
+                zone_id: zone_id.to_string(),
+            })?;
         if target_zone.system_id != ship.zone.system_id {
             return Err(CombatError::ZoneInOtherSystem {
                 zone_id: zone_id.to_string(),
@@ -884,7 +889,9 @@ impl CombatWorld {
             .ok_or(CombatError::UnknownShip { entity_id })?;
         let gate = catalog
             .stargate(gate_id)
-            .ok_or_else(|| CombatError::UnknownGate { gate_id: gate_id.to_string() })?;
+            .ok_or_else(|| CombatError::UnknownGate {
+                gate_id: gate_id.to_string(),
+            })?;
         if gate.zone_id != ship.zone.zone_id {
             return Err(CombatError::GateNotInCurrentZone {
                 gate_id: gate_id.to_string(),
@@ -935,8 +942,8 @@ impl CombatWorld {
 
         // 1) Capacitor-Aufladung aller Schiffe (gedeckelt).
         for ship in self.ships.values_mut() {
-            ship.capacitor_gj = (ship.capacitor_gj + CAPACITOR_RECHARGE_GJ_PER_S * dt)
-                .min(ship.capacitor_max_gj);
+            ship.capacitor_gj =
+                (ship.capacitor_gj + CAPACITOR_RECHARGE_GJ_PER_S * dt).min(ship.capacitor_max_gj);
         }
 
         // 2a) Abbau-Plan deterministisch sammeln (Miner aufsteigend
@@ -1215,11 +1222,8 @@ mod tests {
     /// mining_laser_01) — CWD-unabhängig, gleicher Pfad wie in
     /// `crate::net`.
     fn test_catalog() -> GameCatalog {
-        GameCatalog::load_from_dir(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets_data"
-        ))
-        .expect("assets_data/ muss parsebar sein")
+        GameCatalog::load_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"))
+            .expect("assets_data/ muss parsebar sein")
     }
 
     /// Fitting mit drei Lasern (`laser_01`: 25 Schaden, 3000 m,
@@ -1336,10 +1340,7 @@ mod tests {
     fn schiff_zerstoerung_spawnt_wrack_mit_modul_loot() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([
-            (SCHUTZE, Vec3::ZERO),
-            (ZIEL, Vec3::new(100.0, 0.0, 0.0)),
-        ]);
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(100.0, 0.0, 0.0))]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
@@ -1378,10 +1379,7 @@ mod tests {
         let wrecks = world.wreck_snapshots();
         assert_eq!(wrecks.len(), 1);
         assert_eq!(wrecks[0].position, Vec3::new(100.0, 0.0, 0.0));
-        assert_eq!(
-            wrecks[0].contents,
-            vec!["laser_01".to_string(); 3]
-        );
+        assert_eq!(wrecks[0].contents, vec!["laser_01".to_string(); 3]);
 
         // Zerstörtes Schiff verlässt die Kampfschaden-Welt …
         assert_eq!(world.ship_count(), 1); // nur noch der Schütze
@@ -1401,15 +1399,14 @@ mod tests {
     fn schadens_kaskade_schild_panzerung_rumpf() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([
-            (SCHUTZE, Vec3::ZERO),
-            (ZIEL, Vec3::new(50.0, 0.0, 0.0)),
-        ]);
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(50.0, 0.0, 0.0))]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         world.set_fitting(SCHUTZE, drei_laser());
-        world.lock_target(SCHUTZE, ZIEL).expect("Lock muss gelingen");
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
 
         let report = world
             .fire_weapons(SCHUTZE, &positions, &catalog)
@@ -1440,7 +1437,9 @@ mod tests {
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         world.set_fitting(SCHUTZE, drei_laser());
-        world.lock_target(SCHUTZE, ZIEL).expect("Lock muss gelingen");
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
         {
             let ziel = world.ships.get_mut(&ZIEL).expect("Ziel muss existieren");
             ziel.damage.shield_hp = 0.0;
@@ -1490,10 +1489,7 @@ mod tests {
             Err(CombatError::TargetNotShip)
         );
         // Ziel außer Reichweite (5000 m > 3000 m).
-        let positions = HashMap::from([
-            (SCHUTZE, Vec3::ZERO),
-            (ZIEL, Vec3::new(5000.0, 0.0, 0.0)),
-        ]);
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(5000.0, 0.0, 0.0))]);
         world
             .lock_target(SCHUTZE, ZIEL)
             .expect("Schiff-Lock muss gelingen");
@@ -1505,10 +1501,7 @@ mod tests {
             })
         );
         // Im Reichweite, aber Capacitor leer.
-        let positions = HashMap::from([
-            (SCHUTZE, Vec3::ZERO),
-            (ZIEL, Vec3::new(100.0, 0.0, 0.0)),
-        ]);
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(100.0, 0.0, 0.0))]);
         world
             .ships
             .get_mut(&SCHUTZE)
@@ -1748,10 +1741,7 @@ mod tests {
         let mut world = CombatWorld::with_default_asteroid_field();
         world.ensure_ship(SCHUTZE, &template);
         // Neue Schiffe landen in der Server-Startzone …
-        assert_eq!(
-            world.ship_zone(SCHUTZE),
-            Some(&ZoneLocation::start_zone())
-        );
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
         // … und das gesamte Startfeld (alle Asteroiden) ebenfalls.
         let start = ZoneLocation::start_zone();
         assert_eq!(
@@ -1809,10 +1799,7 @@ mod tests {
                 zone_id: "tau_ceti_belt".to_string()
             })
         );
-        assert_eq!(
-            world.ship_zone(SCHUTZE),
-            Some(&ZoneLocation::start_zone())
-        );
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
         assert_eq!(world.ships[&SCHUTZE].target, Some(asteroid_id));
         assert!(world.ships[&SCHUTZE].mining);
         // Erfolg: sol_alpha hat nur DIESE Zone — der Warp in die
@@ -1821,11 +1808,7 @@ mod tests {
             world.warp_to_zone(SCHUTZE, DEFAULT_ZONE_ID, &catalog),
             Ok(ZoneLocation::start_zone())
         );
-        assert_eq!(
-            world.ships[&SCHUTZE].target,
-            None,
-            "Warp hebt den Lock auf"
-        );
+        assert_eq!(world.ships[&SCHUTZE].target, None, "Warp hebt den Lock auf");
         assert!(!world.ships[&SCHUTZE].mining, "Warp stoppt den Bergbau");
     }
 
@@ -1912,13 +1895,11 @@ mod tests {
             .activate_stargate(ZIEL, "sol_alpha_gate_tau_ceti", &catalog)
             .expect("Sprungtor muss aktivierbar sein");
         // Ab jetzt zeigt der Startzone-Snapshot nur noch SCHUTZE …
-        let start_snapshots =
-            world.build_ship_snapshots_in_zone(&ship_states, &template, &start);
+        let start_snapshots = world.build_ship_snapshots_in_zone(&ship_states, &template, &start);
         assert_eq!(start_snapshots.len(), 1);
         assert_eq!(start_snapshots[0].entity_id, SCHUTZE);
         // … der tau_ceti-Snapshot nur noch ZIEL.
-        let tau_snapshots =
-            world.build_ship_snapshots_in_zone(&ship_states, &template, &tau_ceti);
+        let tau_snapshots = world.build_ship_snapshots_in_zone(&ship_states, &template, &tau_ceti);
         assert_eq!(tau_snapshots.len(), 1);
         assert_eq!(tau_snapshots[0].entity_id, ZIEL);
         // Das Asteroidenfeld wandelt nicht mit (v1: Startfeld bleibt
@@ -1928,10 +1909,7 @@ mod tests {
             DEFAULT_ASTEROID_COUNT
         );
         assert!(world.asteroid_snapshots_in_zone(&tau_ceti).is_empty());
-        assert_eq!(
-            world.build_ship_snapshots(&ship_states, &template).len(),
-            2
-        );
+        assert_eq!(world.build_ship_snapshots(&ship_states, &template).len(), 2);
     }
 
     /// v0.5.0 (Prompt 5.1): Das Erz-Wrack erbt die Zone des

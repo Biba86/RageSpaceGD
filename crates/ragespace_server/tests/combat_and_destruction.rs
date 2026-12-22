@@ -47,7 +47,7 @@ use ragespace_client::NetClient;
 use ragespace_server::combat::{DEFAULT_ASTEROID_COUNT, DEFAULT_ASTEROID_HP};
 use ragespace_server::net::{run, ServerRunConfig};
 use ragespace_shared::{
-    AsteroidSnapshot, EntityId, GameCatalog, ServerMessage, ShipFitting, ShipSnapshot, ShipSlots,
+    AsteroidSnapshot, EntityId, GameCatalog, ServerMessage, ShipFitting, ShipSlots, ShipSnapshot,
     ShipTemplate, WreckSnapshot,
 };
 
@@ -246,11 +246,7 @@ fn send_and_wait_combat(
 fn recv_snapshot_matching(
     client: &mut NetClient,
     predicate: impl Fn(&[ShipSnapshot], &[AsteroidSnapshot], &[WreckSnapshot]) -> bool,
-) -> (
-    Vec<ShipSnapshot>,
-    Vec<AsteroidSnapshot>,
-    Vec<WreckSnapshot>,
-) {
+) -> (Vec<ShipSnapshot>, Vec<AsteroidSnapshot>, Vec<WreckSnapshot>) {
     let start = Instant::now();
     loop {
         client
@@ -321,19 +317,18 @@ fn zerstoerungskette_ueber_den_wire() {
     wait_connected(&mut client_b);
     let id_a = client_a.client_id();
     let id_b = client_b.client_id();
-    assert_ne!(id_a, id_b, "Beide Clients müssen unterschiedliche IDs haben");
+    assert_ne!(
+        id_a, id_b,
+        "Beide Clients müssen unterschiedliche IDs haben"
+    );
 
     // 3) Ersten Snapshot mit beiden Schiffen abwarten: volle HP-Kaskade
     //    aus der Vorlage (10/10/10), deterministisches Asteroidenfeld,
     //    keine Wracks. Beide Schiffe starten im Nullort (Ruhezustand).
-    let (ships, asteroids, wrecks) = recv_snapshot_matching(
-        &mut client_a,
-        |ships, asteroids, wrecks| {
-            ships.len() == 2
-                && asteroids.len() == DEFAULT_ASTEROID_COUNT
-                && wrecks.is_empty()
-        },
-    );
+    let (ships, asteroids, wrecks) =
+        recv_snapshot_matching(&mut client_a, |ships, asteroids, wrecks| {
+            ships.len() == 2 && asteroids.len() == DEFAULT_ASTEROID_COUNT && wrecks.is_empty()
+        });
     assert_eq!(asteroids.len(), DEFAULT_ASTEROID_COUNT);
     assert!(wrecks.is_empty());
     for ship in &ships {
@@ -400,11 +395,17 @@ fn zerstoerungskette_ueber_den_wire() {
     //    Das Prädikat toleriert Zwischen-Snapshots (Zustand vor der
     //    Salve) — der Server broadcastet fortlaufend mit 30 Hz.
     match send_and_wait_combat(&mut client_a, |c| c.send_lock_target(id_b)) {
-        ServerMessage::CombatResult { ok: true, error: None } => {}
+        ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        } => {}
         other => panic!("Lock auf B muss akzeptiert werden, bekommen: {other:?}"),
     }
     match send_and_wait_combat(&mut client_a, |c| c.send_fire_weapons()) {
-        ServerMessage::CombatResult { ok: true, error: None } => {}
+        ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        } => {}
         other => panic!("Salve 1 muss ausgeführt werden, bekommen: {other:?}"),
     }
     let (ships, _, _) = recv_snapshot_matching(&mut client_a, |ships, _, _| {
@@ -422,7 +423,10 @@ fn zerstoerungskette_ueber_den_wire() {
     //    Snapshot; ein Wrack steht an der Zerstörungsposition (Nullort,
     //    B flog nie) und trägt die geborgene Modul-ID als Beute.
     match send_and_wait_combat(&mut client_a, |c| c.send_fire_weapons()) {
-        ServerMessage::CombatResult { ok: true, error: None } => {}
+        ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        } => {}
         other => panic!("Salve 2 muss ausgeführt werden, bekommen: {other:?}"),
     }
     let (ships_a, _, wrecks_a) = recv_snapshot_matching(&mut client_a, |ships, _, wrecks| {
@@ -480,9 +484,7 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
         NetClient::connect(server_addr).expect("Client muss Socket + Transport erzeugen");
     wait_connected(&mut client);
     let (ships, asteroids, _) = recv_snapshot_matching(&mut client, |ships, asteroids, wrecks| {
-        ships.len() == 1
-            && asteroids.len() == DEFAULT_ASTEROID_COUNT
-            && wrecks.is_empty()
+        ships.len() == 1 && asteroids.len() == DEFAULT_ASTEROID_COUNT && wrecks.is_empty()
     });
     assert_eq!(ships.len(), 1);
 
@@ -504,7 +506,10 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
     // 4) Asteroid sperren (zulässig: Schiffe ODER Asteroiden), dann
     //    Salve feuern — Waffen treffen nur Schiffe (`TargetNotShip`).
     match send_and_wait_combat(&mut client, |c| c.send_lock_target(asteroid_id)) {
-        ServerMessage::CombatResult { ok: true, error: None } => {}
+        ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        } => {}
         other => panic!("Asteroid-Lock muss akzeptiert werden, bekommen: {other:?}"),
     }
     match send_and_wait_combat(&mut client, |c| c.send_fire_weapons()) {
@@ -524,7 +529,10 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
     //    6 s bis zur Erschöpfung). Nach rund einer Sekunde muss der
     //    Snapshot sichtbar weniger HP zeigen (Prädikat: hp ≤ 50).
     match send_and_wait_combat(&mut client, |c| c.send_start_mining()) {
-        ServerMessage::CombatResult { ok: true, error: None } => {}
+        ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        } => {}
         other => panic!("StartMining muss akzeptiert werden, bekommen: {other:?}"),
     }
     let (_, asteroids, _) = recv_snapshot_matching(&mut client, |_, asteroids, _| {
@@ -547,7 +555,10 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
     //    mit `ok: true` beantwortet (der Lock bleibt bestehen).
     for _ in 0..2 {
         match send_and_wait_combat(&mut client, |c| c.send_stop_mining()) {
-            ServerMessage::CombatResult { ok: true, error: None } => {}
+            ServerMessage::CombatResult {
+                ok: true,
+                error: None,
+            } => {}
             other => panic!("StopMining muss akzeptiert werden, bekommen: {other:?}"),
         }
     }
@@ -573,7 +584,10 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
         .find(|a| a.entity_id == asteroid_id)
         .expect("Asteroid muss existieren")
         .hp;
-    assert_eq!(hp_1, hp_2, "Nach StopMining darf der Asteroid nicht weiter abbauen");
+    assert_eq!(
+        hp_1, hp_2,
+        "Nach StopMining darf der Asteroid nicht weiter abbauen"
+    );
 
     // 8) Sauberer Abbau: Client trennen, Server-Loop über das
     //    Shutdown-Flag beenden und den Thread-Fehlerstatus prüfen.

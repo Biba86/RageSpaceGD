@@ -231,8 +231,7 @@ impl NetClient {
         rotation: Vec3,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bytes = encode(&ClientMessage::FlightInput { thrust, rotation })?;
-        self.client
-            .send_message(DefaultChannel::Unreliable, bytes);
+        self.client.send_message(DefaultChannel::Unreliable, bytes);
         Ok(())
     }
 
@@ -250,7 +249,9 @@ impl NetClient {
         &mut self,
         fitting: &ShipFitting,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = encode(&ClientMessage::UpdateFitting { fitting: fitting.clone() })?;
+        let bytes = encode(&ClientMessage::UpdateFitting {
+            fitting: fitting.clone(),
+        })?;
         self.client
             .send_message(DefaultChannel::ReliableOrdered, bytes);
         Ok(())
@@ -328,10 +329,7 @@ impl NetClient {
     /// „umplatziert\") und antwortet mit [`ServerMessage::WarpResult`].
     /// Ein Warp ist zustandsbehaftet und darf nicht verloren gehen, daher
     /// zuverlässiger Channel (anders als `FlightInput`).
-    pub fn send_warp_to_zone(
-        &mut self,
-        zone_id: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn send_warp_to_zone(&mut self, zone_id: &str) -> Result<(), Box<dyn std::error::Error>> {
         let bytes = encode(&ClientMessage::WarpToZone {
             zone_id: zone_id.to_string(),
         })?;

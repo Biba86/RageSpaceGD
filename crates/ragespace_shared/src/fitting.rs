@@ -126,17 +126,29 @@ fn slot_name(slot: SlotType) -> &'static str {
 impl std::fmt::Display for FittingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownModule { slot, index, module_id } => write!(
+            Self::UnknownModule {
+                slot,
+                index,
+                module_id,
+            } => write!(
                 f,
                 "Unbekanntes Modul '{module_id}' in {}-Slot #{index} — nicht im Katalog gefunden",
                 slot_name(*slot),
             ),
-            Self::SlotOutOfBounds { slot, index, available } => write!(
+            Self::SlotOutOfBounds {
+                slot,
+                index,
+                available,
+            } => write!(
                 f,
                 "{}-Slot #{index} existiert nicht — die Vorlage bietet nur {available} Slots",
                 slot_name(*slot),
             ),
-            Self::InvalidSlotType { module_id, found, required } => write!(
+            Self::InvalidSlotType {
+                module_id,
+                found,
+                required,
+            } => write!(
                 f,
                 "Modul '{module_id}' passt nicht in den {}-Slot (gehört zu {}-Slots)",
                 slot_name(*required),
@@ -242,11 +254,13 @@ pub fn validate_fitting(
             let Some(module_id) = module_id else {
                 continue; // Slot bleibt frei.
             };
-            let module = catalog.module(module_id).ok_or_else(|| FittingError::UnknownModule {
-                slot: slot_type,
-                index,
-                module_id: module_id.clone(),
-            })?;
+            let module = catalog
+                .module(module_id)
+                .ok_or_else(|| FittingError::UnknownModule {
+                    slot: slot_type,
+                    index,
+                    module_id: module_id.clone(),
+                })?;
             if module.slot_type != slot_type {
                 return Err(FittingError::InvalidSlotType {
                     module_id: module_id.clone(),
@@ -348,8 +362,8 @@ mod tests {
     #[test]
     fn gueltiges_fitting_mit_drei_lasern() {
         let fitting = drei_laser();
-        let stats = validate_fitting(&frigate(), &fitting, &katalog())
-            .expect("3 Laser müssen passen");
+        let stats =
+            validate_fitting(&frigate(), &fitting, &katalog()).expect("3 Laser müssen passen");
         assert_eq!(stats.ship_id, "frigate_01");
         assert_eq!(stats.high_used, 3);
         assert_eq!(stats.mid_used, 0);
@@ -403,7 +417,11 @@ mod tests {
             ..Default::default()
         };
         match validate_fitting(&frigate(), &fitting, &katalog()) {
-            Err(FittingError::InvalidSlotType { module_id, found, required }) => {
+            Err(FittingError::InvalidSlotType {
+                module_id,
+                found,
+                required,
+            }) => {
                 assert_eq!(module_id, "laser_01");
                 assert_eq!(found, SlotType::High);
                 assert_eq!(required, SlotType::Mid);
@@ -426,7 +444,11 @@ mod tests {
             ..Default::default()
         };
         match validate_fitting(&frigate(), &fitting, &katalog()) {
-            Err(FittingError::SlotOutOfBounds { slot, index, available }) => {
+            Err(FittingError::SlotOutOfBounds {
+                slot,
+                index,
+                available,
+            }) => {
                 assert_eq!(slot, SlotType::High);
                 assert_eq!(index, 3);
                 assert_eq!(available, 3);
@@ -441,7 +463,11 @@ mod tests {
             ..Default::default()
         };
         match validate_fitting(&frigate(), &fitting, &katalog()) {
-            Err(FittingError::UnknownModule { slot, index, module_id }) => {
+            Err(FittingError::UnknownModule {
+                slot,
+                index,
+                module_id,
+            }) => {
                 assert_eq!(slot, SlotType::High);
                 assert_eq!(index, 0);
                 assert_eq!(module_id, "gibt_es_nicht");
@@ -469,7 +495,11 @@ mod tests {
             max_shield_hp: 100.0,
             max_armor_hp: 200.0,
             max_hull_hp: 300.0,
-            slots: ShipSlots { high: 3, mid: 0, low: 0 },
+            slots: ShipSlots {
+                high: 3,
+                mid: 0,
+                low: 0,
+            },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
             Err(FittingError::InsufficientPowerGrid { used_mw, max_mw }) => {
@@ -499,7 +529,11 @@ mod tests {
             max_shield_hp: 100.0,
             max_armor_hp: 200.0,
             max_hull_hp: 300.0,
-            slots: ShipSlots { high: 3, mid: 0, low: 0 },
+            slots: ShipSlots {
+                high: 3,
+                mid: 0,
+                low: 0,
+            },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
             Err(FittingError::InsufficientCpu { used_tf, max_tf }) => {
@@ -529,7 +563,11 @@ mod tests {
             max_shield_hp: 100.0,
             max_armor_hp: 200.0,
             max_hull_hp: 300.0,
-            slots: ShipSlots { high: 3, mid: 0, low: 0 },
+            slots: ShipSlots {
+                high: 3,
+                mid: 0,
+                low: 0,
+            },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
             Err(FittingError::InsufficientCapacitor { used_gj, max_gj }) => {
@@ -577,8 +615,14 @@ mod tests {
             module_id: "gibt_es_nicht".to_string(),
         };
         let text = err.to_string();
-        assert!(text.contains("gibt_es_nicht"), "Display nennt die Modul-ID: {text}");
-        assert!(text.contains("High"), "Display nennt die Slot-Kategorie: {text}");
+        assert!(
+            text.contains("gibt_es_nicht"),
+            "Display nennt die Modul-ID: {text}"
+        );
+        assert!(
+            text.contains("High"),
+            "Display nennt die Slot-Kategorie: {text}"
+        );
         let boxed: Box<dyn std::error::Error> = Box::new(err);
         assert!(boxed.to_string().contains("gibt_es_nicht"));
     }
@@ -592,8 +636,8 @@ mod tests {
         let decoded: ShipFitting = decode(&bytes).expect("decode muss klappen");
         assert_eq!(fitting, decoded);
 
-        let stats = validate_fitting(&frigate(), &fitting, &katalog())
-            .expect("3 Laser müssen passen");
+        let stats =
+            validate_fitting(&frigate(), &fitting, &katalog()).expect("3 Laser müssen passen");
         let bytes = encode(&stats).expect("encode muss klappen");
         let decoded: EffectiveShipStats = decode(&bytes).expect("decode muss klappen");
         assert_eq!(stats, decoded);

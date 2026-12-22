@@ -58,7 +58,9 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
-        ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
+        ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {
+            timestamp: *timestamp,
+        }),
         ClientMessage::FlightInput { .. } => None,
         ClientMessage::UpdateFitting { .. } => None,
         ClientMessage::LockTarget { .. } => None,

@@ -233,7 +233,9 @@ impl Store {
         path: impl AsRef<Path>,
         economy: EconomyConfig,
     ) -> Result<Self, StoreError> {
-        economy.validate().map_err(|err| StoreError::InvalidEconomy(err.to_string()))?;
+        economy
+            .validate()
+            .map_err(|err| StoreError::InvalidEconomy(err.to_string()))?;
         let path = path.as_ref();
         if path != std::path::Path::new(":memory:") {
             if let Some(parent) = path.parent() {
@@ -264,7 +266,9 @@ impl Store {
     /// persistent** (übersteht keinen Server-Neustart — Quelle der
     /// Wahrheit bleibt `assets_data/economy.ron`).
     pub fn set_economy(&self, economy: EconomyConfig) -> Result<(), StoreError> {
-        economy.validate().map_err(|err| StoreError::InvalidEconomy(err.to_string()))?;
+        economy
+            .validate()
+            .map_err(|err| StoreError::InvalidEconomy(err.to_string()))?;
         *self.economy.write().expect("Economy-RwLock nie vergiftet") = economy;
         Ok(())
     }
@@ -751,8 +755,7 @@ impl Store {
         //   Credits      = Brutto - Gebühr - Steuer (defensive Clamp >= 0)
         let economy = self.economy();
         let gross = price * quantity;
-        let broker_fee =
-            ((gross as f64) * economy.broker_fee_percent / 100.0).round() as i64;
+        let broker_fee = ((gross as f64) * economy.broker_fee_percent / 100.0).round() as i64;
         let taxable = gross - broker_fee;
         let sales_tax = ((taxable as f64) * economy.sales_tax_percent / 100.0).round() as i64;
         let credits = (gross - broker_fee - sales_tax).max(0);
@@ -1087,7 +1090,10 @@ mod tests {
         // Neutraler Default (Store::open): 0 % Gebühren, STARTING_CREDITS.
         let neutral = test_store();
         assert_eq!(neutral.economy(), EconomyConfig::new_default());
-        assert_eq!(STARTING_CREDITS, EconomyConfig::new_default().starting_credits);
+        assert_eq!(
+            STARTING_CREDITS,
+            EconomyConfig::new_default().starting_credits
+        );
         assert_eq!(
             neutral.ensure_player(2).expect("ensure2").credits,
             STARTING_CREDITS

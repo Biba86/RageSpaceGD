@@ -1,0 +1,25 @@
+// example_mod – Beispiel-Mod für das Plug-and-play-Modding (v0.5.3, Prompt 5.4).
+//
+// Jeder Unterordner in mods/ mit einer mod.ron gilt als Mod. Das Manifest
+// wird von GameCatalog::load_from_dir_with_mods gelesen (defekte Dateien
+// sind fail-fast) und in GameCatalog::loaded_mods registriert (Anzeige:
+// GET /api/mods + Dashboard). Die Overlay-Unterordner sind optional:
+//   ships/*.ron, modules/*.ron, systems/*.ron, economy.ron
+// Einträge mit gleicher ID überschreiben den Basiskatalog ("Letzte gewinnt"
+// nach (load_order, id)), neue IDs werden ergänzt.
+(
+    // Eindeutige technische ID (Registry-Schlüssel; keine Leerzeichen).
+    id: "example_mod",
+    // Anzeigename für UI und Logging.
+    name: "Beispiel-Mod",
+    // Mod-Version (freies Format; Serde-Default: "0.1.0").
+    version: "0.1.0",
+    // Autor/Ersteller (optional; Serde-Default: leerer String).
+    author: "RageSpace Team",
+    // Ladereihenfolge: kleinere Werte werden zuerst angewendet; Gleichstand
+    // wird nach id sortiert (Serde-Default: 0).
+    load_order: 10,
+    // false = nur registrieren (Anzeige), Inhalt nicht anwenden
+    // (Serde-Default: true).
+    enabled: true,
+)

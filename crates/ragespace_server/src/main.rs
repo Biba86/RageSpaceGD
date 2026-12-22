@@ -58,6 +58,13 @@
 //! Exit 1. Zur Laufzeit lässt sie sich per `PUT /api/world/economy`
 //! der Admin-API ändern (nicht persistent — Quelle der Wahrheit bleibt
 //! die RON-Datei).
+//!
+//! v0.5.3 (Prompt 5.4): Das Binary lädt Mods automatisch aus dem
+//! `mods/`-Verzeichnis (gleiche Pfad-Auflösung wie `assets_data/`,
+//! siehe [`resolve_mods_dir`]): aktivierte Mods werden von
+//! [`GameCatalog::load_from_dir_with_mods`] als Overlay auf den
+//! Basiskatalog angewendet und einzeln geloggt. Ein fehlendes `mods/`
+//! ist kein Fehler — das Basisspiel läuft "Plug-and-play" ohne Mods.
 //
 //! ## CLI
 //
@@ -93,12 +100,16 @@ fn main() {
     // v0.2.1: Der Katalog wird zusätzlich für die Startschiff-Auswahl
     // gebraucht, daher wird er hier schon gebaut.
     let assets_dir = resolve_assets_dir();
-    let catalog = match GameCatalog::load_from_dir(&assets_dir) {
+    // v0.5.3 (Prompt 5.4): Mods aus mods/ als Overlay auf den
+    // Basiskatalog anwenden (fehlendes mods/ = Basiskatalog unverändert).
+    let mods_dir = resolve_mods_dir();
+    let catalog = match GameCatalog::load_from_dir_with_mods(&assets_dir, &mods_dir) {
         Ok(catalog) => catalog,
         Err(err) => {
             error!(
-                "Spieldaten-Katalog '{}' konnte nicht geladen werden: {err}",
-                assets_dir.display()
+                "Spieldaten-Katalog '{}' (inkl. Mods '{}) konnte nicht geladen werden: {err}",
+                assets_dir.display(),
+                mods_dir.display()
             );
             std::process::exit(1);
         }
@@ -109,6 +120,20 @@ fn main() {
         modules = catalog.module_count(),
         "Spieldaten-Katalog geladen"
     );
+    // v0.5.3 (Prompt 5.4): Geladene Mods einzeln loggen (deterministisch:
+    // loaded_mods ist nach (load_order, id) sortiert; Deaktivierte werden
+    // mitgeloggt, aber nicht angewendet).
+    for manifest in &catalog.loaded_mods {
+        info!(
+            id = %manifest.id,
+            name = %manifest.name,
+            version = %manifest.version,
+            author = %manifest.author,
+            load_order = manifest.load_order,
+            enabled = manifest.enabled,
+            "Mod geladen"
+        );
+    }
     for (id, ship) in &catalog.ships {
         info!(
             id = %id,
@@ -145,11 +170,7 @@ fn main() {
     // eine Detailzeile pro System/Zone/Tor (deterministisch, da
     // `systems`/`zones`/`stargates` BTreeMap sind).
     let zone_count: usize = catalog.systems.values().map(|s| s.zones.len()).sum();
-    let stargate_count: usize = catalog
-        .systems
-        .values()
-        .map(|s| s.stargates.len())
-        .sum();
+    let stargate_count: usize = catalog.systems.values().map(|s| s.stargates.len()).sum();
     info!(
         systems = catalog.system_count(),
         zones = zone_count,
@@ -218,6 +239,22 @@ fn resolve_assets_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets_data")
 }
 
+/// Löst das Mods-Verzeichnis auf (v0.5.3, Prompt 5.4).
+//
+/// Gleiche Reihenfolge wie [`resolve_assets_dir`]: `./mods` relativ zum
+/// Arbeitsverzeichnis, sonst Fallback über `CARGO_MANIFEST_DIR`
+/// (Workspace-Root). Ein fehlendes Verzeichnis ist **kein** Fehler —
+/// [`GameCatalog::load_from_dir_with_mods`] behandelt es wie "keine
+/// Mods" (Plug-and-play); beide Server und Client-Brücke laden so
+/// immer dasselbe Repo-`mods/`.
+fn resolve_mods_dir() -> PathBuf {
+    let from_cwd = Path::new("mods");
+    if from_cwd.is_dir() {
+        return from_cwd.to_path_buf();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods")
+}
+
 /// Baut die Laufzeit-Konfiguration aus CLI-Args, Env-Var und GameCatalog
 /// zusammen.
 //
@@ -281,15 +318,12 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
         bound_admin_addr_tx: None,
         // v0.2.1: Startschiff für jede neue Client-Verbindung; fehlt die
         // Vorlage im Katalog, verweigert der Server den Start (Fail-fast).
-        initial_ship: catalog
-            .ship(DEFAULT_SHIP_ID)
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "Startschiff '{DEFAULT_SHIP_ID}' fehlt im GameCatalog \
+        initial_ship: catalog.ship(DEFAULT_SHIP_ID).cloned().ok_or_else(|| {
+            format!(
+                "Startschiff '{DEFAULT_SHIP_ID}' fehlt im GameCatalog \
                      (assets_data/ships/{DEFAULT_SHIP_ID}.ron)"
-                )
-            })?,
+            )
+        })?,
         // v0.4.0 (Prompt 4.1): Modul-Katalog für die serverautoritative
         // Fitting-Validierung (`validate_fitting`) — geklont, damit `run`
         // unabhängig vom Katalog in `main` lebt.
@@ -333,10 +367,9 @@ fn parse_admin_addr() -> Result<String, String> {
     let mut from_cli: Option<String> = None;
     while let Some(arg) = args.next() {
         if arg == "--admin-addr" {
-            from_cli = Some(
-                args.next()
-                    .ok_or_else(|| "--admin-addr erwartet einen Wert im Format host:port".to_string())?,
-            );
+            from_cli = Some(args.next().ok_or_else(|| {
+                "--admin-addr erwartet einen Wert im Format host:port".to_string()
+            })?);
         }
     }
     let from_env = std::env::var("RAGESPACE_ADMIN_ADDR").ok();
@@ -348,7 +381,8 @@ fn parse_admin_addr() -> Result<String, String> {
 /// Bewusst als reine Funktion (ohne Prozess-Globals) gebaut, damit die
 /// Rangfolge unit-getestet werden kann.
 fn pick_admin_addr(cli: Option<String>, env: Option<String>) -> String {
-    cli.or(env).unwrap_or_else(|| DEFAULT_ADMIN_BIND_ADDR.to_string())
+    cli.or(env)
+        .unwrap_or_else(|| DEFAULT_ADMIN_BIND_ADDR.to_string())
 }
 
 #[cfg(test)]
@@ -363,7 +397,10 @@ mod tests {
             "127.0.0.1:9090"
         );
         // Env hat Vorrang vor dem Default.
-        assert_eq!(pick_admin_addr(None, Some("127.0.0.1:8081".into())), "127.0.0.1:8081");
+        assert_eq!(
+            pick_admin_addr(None, Some("127.0.0.1:8081".into())),
+            "127.0.0.1:8081"
+        );
         // Ohne CLI und Env greift der Default.
         assert_eq!(pick_admin_addr(None, None), DEFAULT_ADMIN_BIND_ADDR);
     }

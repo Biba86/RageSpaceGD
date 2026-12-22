@@ -1,5 +1,118 @@
 # VERSION.md — RageSpace
 
+## v0.5.3 — 22.12.2026 (Roadmap Prompt 5.4: „Modding-Unterstützung & Overlay-System")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **125 passed,
+0 failed** (client lib 6, `handshake_binary` 1, server lib 34, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2, `ping_pong` 1,
+`sector_aoi` 1, `world_persistence` 2, `world_snapshot` 1, shared 73).
+`cargo clippy --workspace --all-targets`: **0 Warnungen** (EXIT 0). Delta zu
+v0.5.2 (120 Tests): **+5**, alle in `ragespace_shared/templates.rs` (68 → 73).
+Der Godot-UI-Smoke-Test (headless, `RAGESPACE_UI_SMOKE=1`) läuft vollständig
+durch: Server loggt `Mod geladen id=example_mod …`, der Katalog meldet
+`ships=2 modules=3`, der Client-Handshake-Check loggt
+`Mod 'example_mod' v0.1.0 (Beispiel-Mod, Ladereihenfolge 10) — aktiv`,
+`[UI-SMOKE] heavy_plasma_01 (Beispiel-Mod) im Fitting-Katalog: true`,
+`FittingResult ok=true`, `CombatResult ok=true`, `[UI-SMOKE] Abgeschlossen` —
+Exit-Code 0, kein `SCRIPT ERROR`; `godot --check-only`: Exit-Code 0.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Mod-Manifest (`ModManifest`):** `mods/<mod_id>/mod.ron` mit `id`, `name`,
+  `version`, `author` sowie optional `load_order` (Default `0`) und `enabled`
+  (Default `true`); Parsing über `from_ron_str`/`load_from_file`, Prüfung über
+  `validate` — defekte oder widersprüchliche Manifeste scheitern fail-fast.
+- **Katalog-Overlay (`GameCatalog::load_from_dir_with_mods`):** Nach
+  `assets_data/` wird jeder Unterordner von `mods/` in deterministischer
+  Reihenfolge nach `(load_order, id)` geladen; `ships/`, `modules/`,
+  `systems/` und ein optionales `economy.ron` werden als Overlay über den
+  Basiskatalog gelegt (gleiche ID → Überschreiben, neue ID → Erweitern). Die
+  Querverweise (System ↔ Zone ↔ Sprungtor) werden nach dem Overlay erneut
+  validiert.
+  `enabled: false` registriert das Mod nur zur Anzeige (Inhalt wird nicht
+  angewendet); `loaded_mods` ist sortiert und enthält Deaktivierte. Ein
+  fehlendes `mods/` oder fehlende Unterordner sind **kein** Fehler — der
+  Basiskatalog bleibt unverändert (Plug-and-play).
+- **Server:** `resolve_mods_dir()` (`./mods` relativ zum Arbeitsverzeichnis,
+  Fallback auf den Workspace-Root über `CARGO_MANIFEST_DIR`) und
+  `load_from_dir_with_mods` beim Start; ein Fehler beendet das Binary sauber
+  mit Exit 1 (fail-fast wie beim Basiskatalog). Jedes Manifest wird einzeln
+  geloggt (`Mod geladen id=… name=… version=… author=… load_order=…
+  enabled=…`).
+- **Admin-API & Dashboard:** Neuer Endpunkt `GET /api/mods` (Liste aller beim
+  Start geladenen Mods inkl. deaktivierter); die Dashboard-Seite bekommt eine
+  „Mods"-Tabelle, die `refreshMods()` in jedem Aktualisierungszyklus mitfüllt.
+  `SERVER_VERSION` → `v0.5.3`.
+- **Godot-Bridge:** `get_loaded_mods()` stellt die Mod-Liste als `VarArray`
+  aus Dictionaries (`id`, `name`, `version`, `author`, `load_order`,
+  `enabled`) für GDScript bereit; `module_catalog()` lädt jetzt ebenfalls
+  `mods/` — Client und Server lesen dieselbe Quelle.
+- **Godot-Integration (`main.gd`):** `_load_mod_packs()` mountet beim Start
+  `.pck`-Pakete (Kandidaten: `.pck`-Dateien direkt in `mods/` und eine Ebene
+  tiefer `mods/<mod_id>/*.pck`; alphabetisch sortiert = deterministisch;
+  `embed_pck=false`), Fehler sind nicht fatal (`push_warning`).
+  `_log_loaded_mods()` loggt die aktiven Mods nach dem Verbinden
+  (Client-seitiger Handshake-Check gegen `GET /api/mods`).
+- **Beispiel-Mod (`mods/example_mod/`):** `mod.ron` (id `example_mod`,
+  „Beispiel-Mod", v0.1.0, Autor „RageSpace Team", `load_order` 10),
+  `modules/heavy_plasma_01.ron` (High-Slot-Waffe: 45 Schaden statt 25 bei
+  `laser_01`, 2500 m Reichweite statt 3000 m, 4800 kg Masse, 6.0 MW / 1.2 TF /
+  3.5 GJ — als Balance-Beispiel) und `ships/heavy_interceptor_01.ron`
+  (leichter Späher mit neuer ID: 60 t, 320 m/s, Slots 2/1/2, bewusst ohne
+  Frachtraum). Alle Dateien sind auf Deutsch kommentiert.
+- **`.gitignore`:** `/mods/**/*.pck` — Mod-Quellen (`.ron`) werden versioniert,
+  kompilierte Asset-Pakete nicht.
+- **Formatierung:** `cargo fmt --all` über das gesamte Repo; der Großteil des
+  Diff ist Whitespace-Reflow, die funktionalen Änderungen sind die oben
+  aufgeführten.
+
+### Tests
+
+- `cargo test --workspace`: **125 passed / 0 failed**, EXIT 0. Fünf neue
+  Shared-Unit-Tests: `mod_manifest_parst_mit_defaults_und_validiert`,
+  `example_mod_wird_aus_repo_mods_ordner_geladen` (automatische Erkennung des
+  Beispiel-Mods aus dem Repo-`mods/`), `defekte_mod_ron_liefert_fail_fast`,
+  `mods_overlayt_katalog_nach_ladereihenfolge` (Overlay-Reihenfolge nach
+  `(load_order, id)`, gleiche ID überschreibt) und
+  `ohne_mods_ordner_bleibt_der_basis_katalog_unaenderlich`.
+- `crates/ragespace_server/tests/admin_api.rs` erweitert: `GET /api/mods`
+  liefert `example_mod` mit allen Manifest-Feldern; `SERVER_VERSION` ist
+  `v0.5.3`.
+- `cargo clippy --workspace --all-targets`: **0 Warnungen** (EXIT 0).
+- Godot-UI-Smoke-Test (headless): Server → Mod-Laden → Handshake →
+  Fitting-Fenster (Mod-Modul sichtbar und zuweisbar) → Ziel-Lock + Feuer →
+  `[UI-SMOKE] Abgeschlossen`, Exit-Code 0, kein `SCRIPT ERROR`;
+  `godot --check-only` Exit-Code 0.
+- Manuelle Kontrolle: Server starten, dann `curl -s 127.0.0.1:8080/api/mods`
+  listet `example_mod`; das Dashboard (`http://127.0.0.1:8080/`) zeigt die
+  „Mods"-Tabelle.
+
+### Design-Entscheidungen
+
+- **Keine Wire-Protokoll-Änderung:** Mods werden von Server und
+  Client-Bridge aus demselben `mods/`-Verzeichnis in deterministischer
+  `(load_order, id)`-Reihenfolge gelesen, dadurch bleiben die Kataloge ohne
+  `PROTOCOL_ID`-Bump synchron. Die Überlieferung der aktiven Mod-Liste per
+  Handshake/`ServerInfo` ist als Folgeschritt dokumentiert (erfordert einen
+  Protokoll-Bump) — der Client-Bridge erledigt den Check vorerst lokal.
+- **„Letzter gewinnt" per `(load_order, id)`-Sortierung:** deterministisch und
+  unabhängig von der Dateisystem-Reihenfolge; ein höheres `load_order`
+  überschreibt.
+- **Fail-fast bei Datenfehlern:** defektes `mod.ron`, ungültiges Manifest oder
+  kaputte Overlay-Dateien (inkl. `economy.ron`) verhindern den Serverstart —
+  konsistent zur Behandlung der Basis-Vorlagen; stilles Fehlverhalten wird
+  vermieden.
+- **`.pck`-Pakete sind in Godot optional und nicht fatal:** Das Mounten von
+  Assets erweitert das Spiel nur (`push_warning` bei Fehlschlag); die
+  Autorität für Spielinformationen bleibt der Rust-Katalog (fail-fast).
+  Dokumentierte Limitierung: Per `preload` gebundene Ressourcen (z. B.
+  `SHIP_SCENE`) werden **nicht** durch Packs ersetzt — Mod-Scenes müssen zur
+  Laufzeit über Pfade geladen werden.
+- **Godot-4.8-API:** `ProjectSettings.load_resource_pack()` gibt ein `bool`
+  zurück (kein `Error`-Enum) — der initiale Vergleich mit `OK` verursachte
+  einen Parse-Fehler; behoben mit `if not …` und per `--check-only`
+  verifiziert (Exit-Code 0).
+
 ## v0.5.2 — 22.12.2026 (Roadmap Prompt 5.3: „Admin-Web-Dashboard & Live-Administration")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **120 passed,

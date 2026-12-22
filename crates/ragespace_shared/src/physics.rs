@@ -110,7 +110,10 @@ pub fn step_ship_physics(
     input: &FlightInput,
     dt: f32,
 ) {
-    debug_assert!(dt > 0.0, "dt muss positiv sein (Server: fester Tick-Schritt)");
+    debug_assert!(
+        dt > 0.0,
+        "dt muss positiv sein (Server: fester Tick-Schritt)"
+    );
 
     // 1) Input absichern: beikomponentenweise auf [-1, 1] klemmen.
     let thrust = input.thrust.map(|axis| axis.clamp(-1.0, 1.0));
@@ -124,8 +127,8 @@ pub fn step_ship_physics(
     //    (semi-implizit) -> Dämpfung -> Quaternion-Integration.
     state.angular_velocity += rotation * template.angular_accel_rad_s2 * dt;
     state.angular_velocity *= damping;
-    state.rotation = (state.rotation * Quat::from_scaled_axis(state.angular_velocity * dt))
-        .normalize();
+    state.rotation =
+        (state.rotation * Quat::from_scaled_axis(state.angular_velocity * dt)).normalize();
 
     // 3) Translation: Schub im lokalen Raum in die Weltrichtung drehen,
     //    a = F / m, Geschwindigkeit semi-implizit integrating.

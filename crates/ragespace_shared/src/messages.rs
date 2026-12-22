@@ -382,8 +382,7 @@ mod tests {
             thrust: Vec3::new(0.25, -1.0, 0.75),
             rotation: Vec3::new(-0.5, 0.125, 1.0),
         };
-        let bytes =
-            bincode::serialize(&msg).expect("Serialisierung von FlightInput muss klappen");
+        let bytes = bincode::serialize(&msg).expect("Serialisierung von FlightInput muss klappen");
         let decoded: ClientMessage =
             bincode::deserialize(&bytes).expect("Deserialisierung von FlightInput muss klappen");
         assert_eq!(msg, decoded);
@@ -564,7 +563,9 @@ mod tests {
         // ANGEHÄNGT. `UpdateFitting` ist damit Varianten-Index 2 (nach
         // Ping=0, FlightInput=1); Payload = drei Vec-Listen (je u64-
         // Länge + Elemente) — leer => 4 + 3*8 = 28 Bytes.
-        let msg = ClientMessage::UpdateFitting { fitting: ShipFitting::default() };
+        let msg = ClientMessage::UpdateFitting {
+            fitting: ShipFitting::default(),
+        };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &2u32.to_le_bytes()); // Varianten-Index 2
         assert_eq!(bytes.len(), 28);
@@ -575,7 +576,11 @@ mod tests {
         // `FittingResult` ist Varianten-Index 2 (nach Pong=0,
         // WorldSnapshot=1); Payload: ok-Flag (bincode 1.3: bool =
         // 1 Byte), danach je Option eine Disciminante.
-        let msg = ServerMessage::FittingResult { ok: true, error: None, stats: None };
+        let msg = ServerMessage::FittingResult {
+            ok: true,
+            error: None,
+            stats: None,
+        };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &2u32.to_le_bytes()); // Varianten-Index 2
         assert_eq!(bytes[4], 1); // ok = true
@@ -586,7 +591,9 @@ mod tests {
         // v0.4.1 (Prompt 4.2): Anhängeregel — `LockTarget` ist
         // Varianten-Index 3 (nach Ping=0, FlightInput=1,
         // UpdateFitting=2); Payload = u64-EntityId little-endian.
-        let msg = ClientMessage::LockTarget { target: 1_700_000_000_123 };
+        let msg = ClientMessage::LockTarget {
+            target: 1_700_000_000_123,
+        };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &3u32.to_le_bytes()); // Varianten-Index 3
         assert_eq!(&bytes[4..12], &1_700_000_000_123u64.to_le_bytes());
@@ -606,7 +613,11 @@ mod tests {
         ];
         for (msg, index) in cases {
             let bytes = bincode::serialize(&msg).unwrap();
-            assert_eq!(&bytes[0..4], &index.to_le_bytes(), "Varianten-Index {index}");
+            assert_eq!(
+                &bytes[0..4],
+                &index.to_le_bytes(),
+                "Varianten-Index {index}"
+            );
             assert_eq!(bytes.len(), 4, "Variante ohne Payload (Index {index})");
             let decoded: ClientMessage =
                 bincode::deserialize(&bytes).expect("muss symmetrisch dekodieren");
@@ -618,7 +629,10 @@ mod tests {
     fn combat_result_uebersteht_roundtrip_und_index_drei() {
         // v0.4.1 (Prompt 4.2): `CombatResult` ist Varianten-Index 3
         // (nach Pong=0, WorldSnapshot=1, FittingResult=2).
-        let ok_msg = ServerMessage::CombatResult { ok: true, error: None };
+        let ok_msg = ServerMessage::CombatResult {
+            ok: true,
+            error: None,
+        };
         let bytes = bincode::serialize(&ok_msg).unwrap();
         assert_eq!(&bytes[0..4], &3u32.to_le_bytes()); // Varianten-Index 3
         assert_eq!(bytes[4], 1); // ok = true (bincode 1.3: bool = 1 Byte)
@@ -647,9 +661,10 @@ mod tests {
             hp: 59.5,
             max_hp: 60.0,
         };
-        let bytes =
-            bincode::serialize(&asteroid).expect("Serialisierung von AsteroidSnapshot muss klappen");
-        let decoded: AsteroidSnapshot = bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+        let bytes = bincode::serialize(&asteroid)
+            .expect("Serialisierung von AsteroidSnapshot muss klappen");
+        let decoded: AsteroidSnapshot =
+            bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
         assert_eq!(asteroid, decoded);
 
         let wreck = WreckSnapshot {
@@ -659,7 +674,8 @@ mod tests {
         };
         let bytes =
             bincode::serialize(&wreck).expect("Serialisierung von WreckSnapshot muss klappen");
-        let decoded: WreckSnapshot = bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+        let decoded: WreckSnapshot =
+            bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
         assert_eq!(wreck, decoded);
     }
 
@@ -691,8 +707,8 @@ mod tests {
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &8u32.to_le_bytes()); // Varianten-Index 8
         assert_eq!(bytes.len(), 4 + 8 + "sol_alpha_gate_tau_ceti".len());
-        let decoded: ClientMessage = bincode::deserialize(&bytes)
-            .expect("ActivateStargate muss symmetrisch dekodieren");
+        let decoded: ClientMessage =
+            bincode::deserialize(&bytes).expect("ActivateStargate muss symmetrisch dekodieren");
         assert_eq!(msg, decoded);
     }
 

@@ -1,0 +1,39 @@
+// heavy_interceptor_01 – Schiffsvorlage des Beispiel-Mods (v0.5.3, Prompt 5.4).
+//
+// Overlay-Datei: liegt unter mods/example_mod/ships/ und wird von
+// GameCatalog::load_from_dir_with_mods nach assets_data/ships/ geladen
+// (neue ID = Erweiterung des Basiskatalogs; eine gleiche ID würde den
+// Basiseintrag überschreiben — hier bewusst eine neue ID).
+// Die Werte sind balanciert als schneller, leichterer Späher im
+// Gegensatz zur Basis-Fregatte frigate_01 (120 t / 250 m/s).
+(
+    // Eindeutige technische ID (Verweis in Fittings und Snapshots).
+    id: "heavy_interceptor_01",
+    // Anzeigename für UI und Logging.
+    name: "Heavy Interceptor",
+    // Leermasse in kg (~60 t: leichter Späher).
+    mass_kg: 60000.0,
+    // Maximaler Hauptschub in N: 420 kN ergeben a = F/m = 7 m/s² bei Vollast.
+    max_thrust_n: 420000.0,
+    // Maximale Rotationsbeschleunigung in rad/s² (Pitch/Yaw/Roll).
+    angular_accel_rad_s2: 2.0,
+    // Höchstgeschwindigkeit des Trägheitsdämpfers in m/s.
+    max_speed_m_s: 320.0,
+    // Trägheitsdämpfung als Faktor 0..1.
+    inertia_damping: 0.88,
+    // Powergrid-Erzeugung in MW.
+    powergrid_mw: 16.0,
+    // CPU-Leistung in TeraFLOPS.
+    cpu_tf: 4.0,
+    // Capacitor-Puffer in GJ.
+    capacitor_gj: 30.0,
+    // v0.4.1 (Prompt 4.2): drei Kampfschichten (Schild -> Panzerung -> Rumpf).
+    max_shield_hp: 250.0,
+    max_armor_hp: 350.0,
+    max_hull_hp: 450.0,
+    // cargo_capacity_kg bewusst weggelassen (Serde-Default 0.0): der
+    // Interceptor hat keinen Frachtraum — optionale Felder dürfen Mods
+    // auch weglassen (Rückwärtskompatibilität).
+    // Fitting-Slots: 2 Hardpoints (Waffen), 1 Mittel, 2 Innenhülle.
+    slots: (high: 2, mid: 1, low: 2),
+)

@@ -246,7 +246,10 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
         .send_activate_stargate(GATE_THERE)
         .expect("ActivateStargate muss in die Sende-Queue");
     let (ok, error) = wait_warp_result(&mut client_a, &mut client_b);
-    assert!(ok, "Sprungtor-Sprung muss angenommen werden (error: {error:?})");
+    assert!(
+        ok,
+        "Sprungtor-Sprung muss angenommen werden (error: {error:?})"
+    );
     assert!(error.is_none(), "Bei Erfolg muss das Fehlerfeld leer sein");
 
     // 6) Zonen-gefilterter Snapshot fuer A: nur A in `tau_ceti_belt` —
@@ -281,10 +284,7 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
     drain_snapshots(&mut client_b);
     let (system_id, zone_id, ships) =
         wait_zone_snapshot(&mut client_b, &mut client_a, START_ZONE, 1);
-    assert_eq!(
-        system_id, "sol_alpha",
-        "B muss im System sol_alpha bleiben"
-    );
+    assert_eq!(system_id, "sol_alpha", "B muss im System sol_alpha bleiben");
     assert_eq!(zone_id, START_ZONE, "B muss in der Startzone bleiben");
     assert_eq!(
         ships[0].entity_id,

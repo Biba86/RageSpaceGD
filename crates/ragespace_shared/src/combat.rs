@@ -50,7 +50,11 @@ impl ShipCombatState {
     /// [`ShipTemplate`] (Prompt 4.2: `max_shield_hp`/`max_armor_hp`/
     /// `max_hull_hp`).
     pub fn from_template(template: &crate::templates::ShipTemplate) -> Self {
-        Self::new(template.max_shield_hp, template.max_armor_hp, template.max_hull_hp)
+        Self::new(
+            template.max_shield_hp,
+            template.max_armor_hp,
+            template.max_hull_hp,
+        )
     }
 
     /// `true`, wenn der Rumpf keine Trefferpunkte mehr hat — das Schiff
@@ -187,7 +191,11 @@ mod tests {
                 DamageOutcome::default(),
                 "amount {amount} darf den Zustand nicht mutieren"
             );
-            assert_eq!(state, state_10_20_30(), "amount {amount} hat den Zustand verändert");
+            assert_eq!(
+                state,
+                state_10_20_30(),
+                "amount {amount} hat den Zustand verändert"
+            );
         }
     }
 
@@ -210,7 +218,11 @@ mod tests {
             max_hull_hp: 300.0,
             // v0.5.2 (Prompt 5.3): Kampftest ohne Frachtraum.
             cargo_capacity_kg: 0.0,
-            slots: ShipSlots { high: 1, mid: 1, low: 1 },
+            slots: ShipSlots {
+                high: 1,
+                mid: 1,
+                low: 1,
+            },
         };
         let state = ShipCombatState::from_template(&template);
         assert_eq!(state, ShipCombatState::new(100.0, 200.0, 300.0));

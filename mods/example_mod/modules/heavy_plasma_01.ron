@@ -1,0 +1,28 @@
+// heavy_plasma_01 – Heavy-Plasma-Waffe für das Beispiel-Mod (v0.5.3, Prompt 5.4).
+//
+// Overlay-Modul: wird von GameCatalog::load_from_dir_with_mods unter
+// mods/example_mod/modules/*.ron gefunden und in den Katalog ergänzt
+// (neue ID → erscheint automatisch auch im Fitting-UI des Clients).
+// Bewusst stärker als assets_data/modules/laser_01 (25 Schaden), dafür
+// kostenintensiver (Powergrid/CPU/Capacitor/Masse) — als Balance-Beispiel.
+(
+    // Eindeutige technische ID.
+    id: "heavy_plasma_01",
+    // Anzeigename für UI und Logging.
+    name: "Heavy Plasma I",
+    // Slot-Kategorie: High-Slot-Waffe (wie laser_01).
+    slot_type: High,
+    // Powergrid-Verbrauch in MW (höher als laser_01: 2.0 MW).
+    powergrid_usage_mw: 6.0,
+    // CPU-Belegung in TeraFLOPS (höher als laser_01: 0.5 TF).
+    cpu_usage_tf: 1.2,
+    // Energiekosten pro Aktivierung in GJ (höher als laser_01: 1.0 GJ).
+    capacitor_cost_gj: 3.5,
+    // Masse in kg (fließt in die Effective-Masse ein; laser_01: 2500 kg).
+    mass_kg: 4800.0,
+    // Kampf-Funktionsdaten (wie laser_01: Weapon) — 45 Schaden pro Schuss
+    // (laser_01: 25), dafür kürzere Reichweite (2500 m vs. 3000 m).
+    module_kind: Weapon,
+    damage: 45.0,
+    range_m: 2500.0,
+)

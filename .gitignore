@@ -11,3 +11,8 @@ godot/.godot/
 ragespace_world.db
 *.db-wal
 *.db-shm
+
+# Gebaute Godot-Mod-Packs (v0.5.3, Prompt 5.4): .pck-Dateien sind
+# Build-Artefakte der Mods; die Mod-Quellen (mod.ron + RON-Overlays
+# unter /mods/) bleiben versionskontrolliert.
+/mods/**/*.pck

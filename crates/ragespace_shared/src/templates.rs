@@ -27,6 +27,13 @@
 //! `assets_data/economy.ron`; [`ZoneKind::Station`] markiert andockbare
 //! Raumstationen (Hangar-Transfers); [`ShipTemplate::cargo_capacity_kg`]
 //! begrenzt den Frachtraum eines Schiffstyps.
+//!
+//! v0.5.3 (Prompt 5.4): [`ModManifest`] (`mod.ron`) beschreibt Mods
+//! unter `mods/<ordner>/`; [`GameCatalog::load_from_dir_with_mods`]
+//! overlayt aktivierte Mods nach `(load_order, id)` auf den Basiskatalog
+//! (`ships/`, `modules/`, `systems/` + optionales `economy.ron`;
+//! gleiche ID = Überschreiben, neue ID = Erweitern) und führt sie in
+//! [`GameCatalog::loaded_mods`] zusammen.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -288,6 +295,90 @@ impl Default for EconomyConfig {
     }
 }
 
+/// Mod-Manifest (v0.5.3, Prompt 5.4): Metadaten eines Mod-Ordners
+/// `mods/<ordner>/mod.ron`.
+//
+/// Diene als "Ausweis" eines Mods: [`GameCatalog::load_from_dir_with_mods`]
+/// durchsucht die Unterordner von `mods/`, liest pro Ordner dieses
+/// Manifest (defekte Dateien sind fail-fast) und wendet aktivierte Mods
+/// als Overlay auf den Basiskatalog an — sortiert nach `load_order`
+/// (Gleichstand: `id`; gleiche ID = Überschreiben, neue ID = Erweitern).
+/// Das Manifest selbst wird unabhängig davon in
+/// [`GameCatalog::loaded_mods`] registriert (Anzeige via `GET /api/mods`
+/// und Dashboard); Mods mit `enabled: false` werden nur registriert,
+/// nicht angewendet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModManifest {
+    /// Eindeutige technische ID (z. B. `"example_mod"`; darf nicht leer
+    /// sein und keine Leerzeichen enthalten — wird als Registry-Schlüssel
+    /// geführt).
+    pub id: String,
+    /// Anzeigename für UI und Logging (darf nicht leer sein).
+    pub name: String,
+    /// Mod-Version (freies Format; Serde-Default `"0.1.0"`).
+    #[serde(default = "default_mod_version")]
+    pub version: String,
+    /// Autor/Ersteller (optional; Serde-Default: leerer String).
+    #[serde(default)]
+    pub author: String,
+    /// Ladereihenfolge: Kleinere Werte werden zuerst angewendet;
+    /// Gleichstände sortiert nach `id` (Serde-Default `0`). Spätere
+    /// Overlays überschreiben Einträge mit gleicher ID ("Letzte gewinnt").
+    #[serde(default)]
+    pub load_order: i32,
+    /// `false` = Mod wird nur in [`GameCatalog::loaded_mods`] registriert
+    /// (z. B. für die Dashboard-Anzeige), aber nicht angewendet
+    /// (Serde-Default: `true`).
+    #[serde(default = "default_mod_enabled")]
+    pub enabled: bool,
+}
+
+/// Serde-Default für [`ModManifest::version`] (`"0.1.0"`).
+fn default_mod_version() -> String {
+    "0.1.0".to_string()
+}
+
+/// Serde-Default für [`ModManifest::enabled`] (`true`).
+fn default_mod_enabled() -> bool {
+    true
+}
+
+impl ModManifest {
+    /// Parst ein [`ModManifest`] aus einem RON-String.
+    pub fn from_ron_str(text: &str) -> Result<Self, TemplateError> {
+        Ok(ron::from_str(text)?)
+    }
+
+    /// Lädt ein [`ModManifest`] aus einer RON-Datei.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_ron_str(&text)
+    }
+
+    /// Fail-fast-Validierung (v0.5.3): `id` und `name` dürfen nicht leer
+    /// sein; `id` darf keine Leerzeichen enthalten (technischer Schlüssel).
+    pub fn validate(&self) -> Result<(), TemplateError> {
+        if self.id.trim().is_empty() {
+            return Err(TemplateError::Validation(
+                "Mod-Manifest: id darf nicht leer sein".to_string(),
+            ));
+        }
+        if self.name.trim().is_empty() {
+            return Err(TemplateError::Validation(format!(
+                "Mod-Manifest `{}`: name darf nicht leer sein",
+                self.id
+            )));
+        }
+        if self.id.chars().any(char::is_whitespace) {
+            return Err(TemplateError::Validation(format!(
+                "Mod-Manifest `{}`: id darf keine Leerzeichen enthalten",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Zonen-Art innerhalb eines Sternsystems (Prompt 5.1, v0.5.0).
 //
 /// Steuert die serverseitige Welt-Generierung:
@@ -491,6 +582,13 @@ pub struct GameCatalog {
     /// `economy` rückwärtskompatibel (neutrale Konfiguration).
     #[serde(default)]
     pub economy: EconomyConfig,
+    /// Mod-Manifeste (v0.5.3, Prompt 5.4): alle unter `mods/*/mod.ron`
+    /// gefundenen Mods, sortiert nach `(load_order, id)` — inklusive
+    /// deaktivierter Mods (`enabled: false`) für die Anzeige (Dashboard
+    /// und `GET /api/mods`). Ein per [`GameCatalog::load_from_dir`]
+    /// geladener Katalog hat eine leere Liste.
+    #[serde(default)]
+    pub loaded_mods: Vec<ModManifest>,
 }
 
 impl GameCatalog {
@@ -689,6 +787,97 @@ impl GameCatalog {
         catalog.validate_systems()?;
         Ok(catalog)
     }
+
+    /// Lädt den Basiskatalog aus `assets_dir` und overlayt die Mods aus
+    /// `mods_dir` darauf (v0.5.3, Prompt 5.4).
+    //
+    /// Ein fehlendes `mods_dir` ist kein Fehler — das Basisspiel läuft
+    /// "Plug-and-play" ohne Mods; das Ergebnis ist dann identisch zu
+    /// [`GameCatalog::load_from_dir`]. Jeder Unterordner von `mods_dir`
+    /// mit einer `mod.ron` ([`ModManifest`]) gilt als Mod; Unterordner
+    /// ohne Manifest werden übersprungen. Defekte `mod.ron`-Dateien oder
+    /// Overlay-Dateien scheitern fail-fast.
+    ///
+    /// Overlay-Regeln: `ships/*.ron`, `modules/*.ron`, `systems/*.ron`
+    /// und (optional) `economy.ron` werden in Reihenfolge von
+    /// `(load_order, id)` angewendet — Einträge mit gleicher ID werden
+    /// überschreiben ("Letzte gewinnt"), neue IDs ergänzt. Mods mit
+    /// `enabled: false` werden in [`GameCatalog::loaded_mods`] registriert
+    /// (Anzeige), aber nicht angewendet. Alle Overlay-Unterordner sind
+    /// optional. Abschließend werden die Querverweise erneut validiert
+    /// ([`GameCatalog::validate_systems`]), damit Mods keine verwaisten
+    /// Zonen-/Tor-Referenzen hinterlassen können.
+    pub fn load_from_dir_with_mods(
+        assets_dir: impl AsRef<Path>,
+        mods_dir: impl AsRef<Path>,
+    ) -> Result<Self, TemplateError> {
+        let mut catalog = Self::load_from_dir(assets_dir)?;
+
+        // mods/-Ordner durchsuchen (deterministisch: alphabetisch nach
+        // Ordnername); nur Unterordner mit mod.ron sind Mods.
+        let mod_entries = match std::fs::read_dir(mods_dir.as_ref()) {
+            Ok(entries) => entries,
+            // Kein mods/-Ordner: Basiskatalog unverändert (Mods optional).
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(catalog),
+            Err(err) => return Err(TemplateError::Io(err)),
+        };
+        let mut mod_dirs: Vec<PathBuf> = Vec::new();
+        for entry in mod_entries {
+            let path = entry?.path();
+            if path.is_dir() && path.join("mod.ron").is_file() {
+                mod_dirs.push(path);
+            }
+        }
+        mod_dirs.sort();
+
+        // Manifeste lesen + validieren (fail-fast); deaktiverte Mods werden
+        // mitregistriert (Anzeige), aber nicht angewendet.
+        let mut mods: Vec<(ModManifest, PathBuf)> = Vec::new();
+        for dir in &mod_dirs {
+            let manifest = ModManifest::load_from_file(dir.join("mod.ron"))?;
+            manifest.validate()?;
+            mods.push((manifest, dir.clone()));
+        }
+        // Anwendungs-Reihenfolge: (load_order, id) — deterministisch und
+        // unabhängig von der Ordner-Namens-Sortierung.
+        mods.sort_by(|(a, _), (b, _)| (a.load_order, &a.id).cmp(&(b.load_order, &b.id)));
+        catalog.loaded_mods = mods.iter().map(|(manifest, _)| manifest.clone()).collect();
+
+        // Overlays in Ladereihenfolge anwenden (gleiche ID = Überschreiben,
+        // neue ID = Erweitern).
+        for (manifest, dir) in &mods {
+            if !manifest.enabled {
+                continue; // Nur registriert, kein Inhalt angewendet.
+            }
+            // Schiffe: ships/*.ron (wie im Basiskatalog, aber optional).
+            for path in list_ron_files_optional(&dir.join("ships"))? {
+                catalog.insert_ship(ShipTemplate::load_from_file(&path)?);
+            }
+            // Module: modules/*.ron.
+            for path in list_ron_files_optional(&dir.join("modules"))? {
+                catalog.insert_module(ModuleTemplate::load_from_file(&path)?);
+            }
+            // Sternsysteme: systems/*.ron.
+            for path in list_ron_files_optional(&dir.join("systems"))? {
+                catalog.insert_system(StarSystemTemplate::load_from_file(&path)?);
+            }
+            // Ökonomie: optionales economy.ron ersetzt die Basis-Konfiguration
+            // (z. B. für ökonomie-fokussierte Mods); ungültige Werte sind
+            // fail-fast (wie in assets_data/economy.ron).
+            let economy_path = dir.join("economy.ron");
+            if economy_path.is_file() {
+                let economy = EconomyConfig::load_from_file(&economy_path)?;
+                economy.validate()?;
+                catalog.economy = economy;
+            }
+        }
+
+        // Querverweise erneut validieren: Mods können Zonen, Tore und
+        // Systeme hinzufügen/überschreiben (fail-fast bei verwaisten
+        // Referenzen).
+        catalog.validate_systems()?;
+        Ok(catalog)
+    }
 }
 
 /// Listet alle `*.ron`-Dateien eines Verzeichnisses (alphabetisch sortiert,
@@ -704,6 +893,29 @@ fn list_ron_files(dir: &Path) -> Result<Vec<PathBuf>, TemplateError> {
     }
     files.sort();
     Ok(files)
+}
+
+/// Listet die `*.ron`-Dateien eines optionalen Mod-Unterordners
+/// (v0.5.3, Prompt 5.4): Im Gegensatz zu [`list_ron_files`] ist ein
+/// fehlender Ordner kein Fehler — Mod-Overlay-Verzeichnisse sind
+/// optional (`NotFound` → leere Liste).
+fn list_ron_files_optional(dir: &Path) -> Result<Vec<PathBuf>, TemplateError> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut files = Vec::new();
+            for entry in entries {
+                let path = entry?.path();
+                let is_ron = path.extension().and_then(|ext| ext.to_str()) == Some("ron");
+                if is_ron && path.is_file() {
+                    files.push(path);
+                }
+            }
+            files.sort();
+            Ok(files)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(TemplateError::Io(err)),
+    }
 }
 
 #[cfg(test)]
@@ -749,7 +961,14 @@ mod tests {
         assert_eq!(tpl.max_shield_hp, 100.0);
         assert_eq!(tpl.max_armor_hp, 200.0);
         assert_eq!(tpl.max_hull_hp, 300.0);
-        assert_eq!(tpl.slots, ShipSlots { high: 1, mid: 2, low: 3 });
+        assert_eq!(
+            tpl.slots,
+            ShipSlots {
+                high: 1,
+                mid: 2,
+                low: 3
+            }
+        );
     }
 
     #[test]
@@ -796,7 +1015,14 @@ mod tests {
         assert!(tpl.max_shield_hp > 0.0);
         assert!(tpl.max_armor_hp > 0.0);
         assert!(tpl.max_hull_hp > 0.0);
-        assert_eq!(tpl.slots, ShipSlots { high: 3, mid: 2, low: 4 });
+        assert_eq!(
+            tpl.slots,
+            ShipSlots {
+                high: 3,
+                mid: 2,
+                low: 4
+            }
+        );
     }
 
     #[test]
@@ -830,17 +1056,26 @@ mod tests {
         // v0.4.1 (Prompt 4.2): laser_01 + mining_laser_01.
         assert_eq!(catalog.module_count(), 2);
         assert_eq!(
-            catalog.ship("frigate_01").expect("frigate_01 muss im Katalog sein").name,
+            catalog
+                .ship("frigate_01")
+                .expect("frigate_01 muss im Katalog sein")
+                .name,
             "Light Frigate Mk I"
         );
         assert_eq!(
-            catalog.module("laser_01").expect("laser_01 muss im Katalog sein").slot_type,
+            catalog
+                .module("laser_01")
+                .expect("laser_01 muss im Katalog sein")
+                .slot_type,
             SlotType::High
         );
         let mining = catalog
             .module("mining_laser_01")
             .expect("mining_laser_01 muss im Katalog sein");
-        assert!(mining.is_mining(), "mining_laser_01 muss ModuleKind::Mining sein");
+        assert!(
+            mining.is_mining(),
+            "mining_laser_01 muss ModuleKind::Mining sein"
+        );
         assert!(mining.damage > 0.0, "mining_laser_01 muss damage > 0 haben");
         assert!(catalog.ship("gibt_es_nicht").is_none());
         assert!(catalog.module("gibt_es_nicht").is_none());
@@ -1080,47 +1315,61 @@ mod tests {
         // 5) Zonen-Schlüssel weicht von der Zonen-id ab.
         let mut catalog = GameCatalog::new();
         let mut alpha = system("alpha", vec![zone("ok", "alpha")], vec![]);
-        alpha.zones.insert("schluessel".to_string(), zone("id_anders", "alpha"));
+        alpha
+            .zones
+            .insert("schluessel".to_string(), zone("id_anders", "alpha"));
         catalog.insert_system(alpha);
         assert!(catalog.validate_systems().is_err());
 
         // 6) Sprungtor in unbekannter Zone.
         let mut catalog = GameCatalog::new();
-        catalog.insert_system(
-            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "gibt_nicht", "alpha", "z")]),
-        );
+        catalog.insert_system(system(
+            "alpha",
+            vec![zone("z", "alpha")],
+            vec![gate("g", "gibt_nicht", "alpha", "z")],
+        ));
         assert!(catalog.validate_systems().is_err());
 
         // 7) Sprungtor-id katalogweit doppelt.
         let mut catalog = GameCatalog::new();
-        catalog.insert_system(
-            system("alpha", vec![zone("z1", "alpha")], vec![gate("g", "z1", "alpha", "z1")]),
-        );
-        catalog.insert_system(
-            system("beta", vec![zone("z2", "beta")], vec![gate("g", "z2", "beta", "z2")]),
-        );
+        catalog.insert_system(system(
+            "alpha",
+            vec![zone("z1", "alpha")],
+            vec![gate("g", "z1", "alpha", "z1")],
+        ));
+        catalog.insert_system(system(
+            "beta",
+            vec![zone("z2", "beta")],
+            vec![gate("g", "z2", "beta", "z2")],
+        ));
         assert!(catalog.validate_systems().is_err());
 
         // 8) Unbekanntes Zielsystem.
         let mut catalog = GameCatalog::new();
-        catalog.insert_system(
-            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "z", "gibt_nicht", "z")]),
-        );
+        catalog.insert_system(system(
+            "alpha",
+            vec![zone("z", "alpha")],
+            vec![gate("g", "z", "gibt_nicht", "z")],
+        ));
         assert!(catalog.validate_systems().is_err());
 
         // 9) Unbekannte Zielzone.
         let mut catalog = GameCatalog::new();
-        catalog.insert_system(
-            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "z", "beta", "gibt_nicht")]),
-        );
+        catalog.insert_system(system(
+            "alpha",
+            vec![zone("z", "alpha")],
+            vec![gate("g", "z", "beta", "gibt_nicht")],
+        ));
         assert!(catalog.validate_systems().is_err());
 
         // Kontroll-Fall: konsistenter Katalog (dateiübergreifender Verweis)
         // besteht die Validierung.
         let mut catalog = GameCatalog::new();
-        catalog.insert_system(
-            system("alpha", vec![zone("z1", "alpha")], vec![gate("g", "z1", "beta", "z2")]),
-        );
+        catalog.insert_system(system(
+            "alpha",
+            vec![zone("z1", "alpha")],
+            vec![gate("g", "z1", "beta", "z2")],
+        ));
         catalog.insert_system(system("beta", vec![zone("z2", "beta")], vec![]));
         assert!(catalog.validate_systems().is_ok());
     }
@@ -1150,28 +1399,42 @@ mod tests {
 
         // Ungültige Werte: Gebühren außerhalb 0.0..=100.0 (inkl. NaN)
         // und negatives Startguthaben schlagen fehl.
-        let gebuehr_zu_hoch =
-            EconomyConfig { broker_fee_percent: 100.5, ..default };
+        let gebuehr_zu_hoch = EconomyConfig {
+            broker_fee_percent: 100.5,
+            ..default
+        };
         assert!(matches!(
             gebuehr_zu_hoch.validate(),
             Err(TemplateError::Validation(_))
         ));
-        let gebuehr_negativ = EconomyConfig { broker_fee_percent: -1.0, ..default };
+        let gebuehr_negativ = EconomyConfig {
+            broker_fee_percent: -1.0,
+            ..default
+        };
         assert!(matches!(
             gebuehr_negativ.validate(),
             Err(TemplateError::Validation(_))
         ));
-        let steuer_zu_hoch = EconomyConfig { sales_tax_percent: 101.0, ..default };
+        let steuer_zu_hoch = EconomyConfig {
+            sales_tax_percent: 101.0,
+            ..default
+        };
         assert!(matches!(
             steuer_zu_hoch.validate(),
             Err(TemplateError::Validation(_))
         ));
-        let credits_negativ = EconomyConfig { starting_credits: -5, ..default };
+        let credits_negativ = EconomyConfig {
+            starting_credits: -5,
+            ..default
+        };
         assert!(matches!(
             credits_negativ.validate(),
             Err(TemplateError::Validation(_))
         ));
-        let nan = EconomyConfig { broker_fee_percent: f64::NAN, ..default };
+        let nan = EconomyConfig {
+            broker_fee_percent: f64::NAN,
+            ..default
+        };
         assert!(nan.validate().is_err(), "NaN muss abgelehnt werden");
         // Grenzwerte 0.0/100.0 und 0 Credits sind gültig.
         let grenzen = EconomyConfig {
@@ -1238,10 +1501,9 @@ mod tests {
         .expect("RON ohne cargo_capacity_kg muss parsen");
         assert_eq!(ohne.cargo_capacity_kg, 0.0);
 
-        let fregatte = ShipTemplate::load_from_file(
-            Path::new(ASSETS_DIR).join("ships/frigate_01.ron"),
-        )
-        .expect("frigate_01.ron muss parsebar sein");
+        let fregatte =
+            ShipTemplate::load_from_file(Path::new(ASSETS_DIR).join("ships/frigate_01.ron"))
+                .expect("frigate_01.ron muss parsebar sein");
         assert!(
             (fregatte.cargo_capacity_kg - 5000.0).abs() < 1e-3,
             "frigate_01 muss cargo_capacity_kg: 5000.0 tragen"
@@ -1264,5 +1526,440 @@ mod tests {
             .zone("sol_alpha_belt")
             .expect("Startzone sol_alpha_belt muss im Katalog sein");
         assert_eq!(belt.kind, ZoneKind::AsteroidBelt { asteroid_count: 6 });
+    }
+
+    // ---------------------------------------------------------------
+    // v0.5.3 (Prompt 5.4): Modding & Overlay-System.
+    // ---------------------------------------------------------------
+
+    /// Eindeutiger temporärer Ordner für Overlay-Tests (PID + Nanosekunden
+    /// + Tag); der Aufrufer räumt am Ende mit `std::fs::remove_dir_all` auf.
+    fn temp_mod_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ragespace_mod_test_{}_{}_{nanos}",
+            std::process::id(),
+            tag
+        ));
+        std::fs::create_dir_all(&dir).expect("temp-ordner muss anlegbar sein");
+        dir
+    }
+
+    /// Schreibt eine Test-Datei (inkl. Parent-Ordner) unter `root/rel`.
+    fn write_test_file(root: &Path, rel: &str, content: &str) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("parent-ordner muss anlegbar sein");
+        }
+        std::fs::write(&path, content).expect("test-datei muss schreibbar sein");
+    }
+
+    #[test]
+    fn mod_manifest_parst_mit_defaults_und_validiert() {
+        // v0.5.3 (Prompt 5.4): vollständiges Manifest — alle Felder explizit.
+        let full = ModManifest::from_ron_str(
+            r#"(
+                id: "test_mod",
+                name: "Test-Mod",
+                version: "1.2.3",
+                author: "RageSpace Team",
+                load_order: 42,
+                enabled: false,
+            )"#,
+        )
+        .expect("vollständiges Manifest muss parsen");
+        assert_eq!(full.id, "test_mod");
+        assert_eq!(full.name, "Test-Mod");
+        assert_eq!(full.version, "1.2.3");
+        assert_eq!(full.author, "RageSpace Team");
+        assert_eq!(full.load_order, 42);
+        assert!(!full.enabled);
+        assert!(full.validate().is_ok());
+
+        // Minimales Manifest: Serde-Defaults (version "0.1.0", leerer Autor,
+        // load_order 0, enabled true).
+        let minimal = ModManifest::from_ron_str(r#"(id: "mini", name: "Mini")"#)
+            .expect("minimales Manifest muss parsen");
+        assert_eq!(minimal.version, "0.1.0");
+        assert_eq!(minimal.author, "");
+        assert_eq!(minimal.load_order, 0);
+        assert!(minimal.enabled);
+        assert!(minimal.validate().is_ok());
+
+        // Defektes RON ist fail-fast (TemplateError::Ron).
+        assert!(matches!(
+            ModManifest::from_ron_str("(id: )"),
+            Err(TemplateError::Ron(_))
+        ));
+
+        // Validierung: leere id/name und Whitespace in der id schlagen fehl.
+        assert!(matches!(
+            ModManifest {
+                id: String::new(),
+                ..minimal.clone()
+            }
+            .validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        assert!(matches!(
+            ModManifest {
+                name: "   ".to_string(),
+                ..minimal.clone()
+            }
+            .validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        assert!(matches!(
+            ModManifest {
+                id: "bad id".to_string(),
+                ..minimal
+            }
+            .validate(),
+            Err(TemplateError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn ohne_mods_ordner_bleibt_der_basis_katalog_unaenderlich() {
+        // v0.5.3 (Prompt 5.4): fehlendes mods/ ist kein Fehler — das
+        // Basisspiel läuft "Plug-and-play" ohne Mods; das Ergebnis ist
+        // identisch zu load_from_dir.
+        let missing =
+            std::env::temp_dir().join(format!("ragespace_mod_test_fehlt_{}_0", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing); // sicherstellen: existiert nicht
+        let mit = GameCatalog::load_from_dir_with_mods(ASSETS_DIR, &missing)
+            .expect("fehlender mods-ordner darf nicht scheitern");
+        let ohne = GameCatalog::load_from_dir(ASSETS_DIR).expect("basis muss laden");
+        assert!(mit.loaded_mods.is_empty());
+        assert_eq!(mit.ship_count(), ohne.ship_count());
+        assert_eq!(mit.module_count(), ohne.module_count());
+        assert_eq!(mit.system_count(), ohne.system_count());
+        assert_eq!(mit.economy, ohne.economy);
+    }
+
+    #[test]
+    fn defekte_mod_ron_liefert_fail_fast() {
+        // v0.5.3 (Prompt 5.4): defektes mod.ron (RON-Fehler) und ungültiges
+        // Manifest (leere id) scheitern fail-fast — wie bei allen anderen
+        // Vorlagendateien auch (Server startet nicht mit kaputten Mods).
+        let broken = temp_mod_dir("broken");
+        write_test_file(&broken, "kaputt/mod.ron", "(id: )");
+        assert!(matches!(
+            GameCatalog::load_from_dir_with_mods(ASSETS_DIR, &broken),
+            Err(TemplateError::Ron(_))
+        ));
+
+        let invalid = temp_mod_dir("invalid");
+        write_test_file(&invalid, "leer/mod.ron", r#"(id: "", name: "Leer")"#);
+        assert!(matches!(
+            GameCatalog::load_from_dir_with_mods(ASSETS_DIR, &invalid),
+            Err(TemplateError::Validation(_))
+        ));
+
+        std::fs::remove_dir_all(&broken).ok();
+        std::fs::remove_dir_all(&invalid).ok();
+    }
+
+    #[test]
+    fn example_mod_wird_aus_repo_mods_ordner_geladen() {
+        // v0.5.3 (Prompt 5.4): Das mitgelieferte Beispiel-Mod muss über den
+        // echten Repo-Ordner mods/ laden (Auto-Check aus dem Roadmap-Prompt
+        // 5.4) und den Basiskatalog unverändert lassen.
+        let mods_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+        let catalog = GameCatalog::load_from_dir_with_mods(ASSETS_DIR, mods_dir)
+            .expect("assets_data/ + mods/example_mod muss ladbar sein");
+
+        // Neues Modul des Beispiel-Mods: High-Slot-Waffe, stärker als laser_01.
+        let heavy = catalog
+            .module("heavy_plasma_01")
+            .expect("heavy_plasma_01 muss im Katalog sein");
+        assert!(heavy.is_weapon());
+        assert_eq!(heavy.slot_type, SlotType::High);
+        let laser = catalog.module("laser_01").expect("Basis-Modul laser_01");
+        assert!(
+            heavy.damage > laser.damage,
+            "heavy_plasma_01 muss stärker sein als laser_01"
+        );
+
+        // Neues Schiff des Beispiel-Mods (Auto-Check: "neues Schiff/Modul"):
+        // leichter, schnellerer Späher gegenüber der Basis-Fregatte.
+        let interceptor = catalog
+            .ship("heavy_interceptor_01")
+            .expect("heavy_interceptor_01 muss im Katalog sein");
+        let frigate = catalog.ship("frigate_01").expect("Basis-Schiff frigate_01");
+        assert!(
+            interceptor.mass_kg < frigate.mass_kg,
+            "heavy_interceptor_01 muss leichter sein als frigate_01"
+        );
+        assert!(
+            interceptor.max_speed_m_s > frigate.max_speed_m_s,
+            "heavy_interceptor_01 muss schneller sein als frigate_01"
+        );
+
+        // Manifest registriert.
+        let ids: Vec<&str> = catalog.loaded_mods.iter().map(|m| m.id.as_str()).collect();
+        assert!(
+            ids.contains(&"example_mod"),
+            "example_mod muss in loaded_mods stehen"
+        );
+    }
+
+    #[test]
+    fn mods_overlayt_katalog_nach_ladereihenfolge() {
+        // v0.5.3 (Prompt 5.4): Overlay-Regeln — gleiche ID = Überschreiben
+        // (nach (load_order, id)), neue ID = Erweitern, deaktivierter Mod =
+        // registriert aber nicht angewendet, Ordner ohne mod.ron werden
+        // übersprungen, optionale economy.ron ersetzt die Basis-Konfiguration.
+        let root = temp_mod_dir("overlay");
+
+        // Minimale Basis: 1 Schiff, 1 Modul, 1 System (Zone, ohne Tore).
+        write_test_file(
+            &root,
+            "base/ships/base_fighter.ron",
+            r#"(
+            id: "base_fighter",
+            name: "Basis-Jäger",
+            mass_kg: 1000.0,
+            max_thrust_n: 100.0,
+            angular_accel_rad_s2: 1.0,
+            max_speed_m_s: 100.0,
+            inertia_damping: 0.9,
+            powergrid_mw: 10.0,
+            cpu_tf: 1.0,
+            capacitor_gj: 10.0,
+            max_shield_hp: 100.0,
+            max_armor_hp: 100.0,
+            max_hull_hp: 100.0,
+            slots: (high: 1, mid: 1, low: 1),
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "base/modules/base_laser.ron",
+            r#"(
+            id: "base_laser",
+            name: "Basis-Laser",
+            slot_type: High,
+            powergrid_usage_mw: 5.0,
+            cpu_usage_tf: 0.5,
+            capacitor_cost_gj: 0.5,
+            module_kind: Weapon,
+            damage: 10.0,
+            range_m: 1000.0,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "base/systems/base_system.ron",
+            r#"(
+            id: "base_system",
+            name: "Basis-System",
+            zones: {
+                "base_zone_belt": (
+                    id: "base_zone_belt",
+                    name: "Basis - Gürtel",
+                    system_id: "base_system",
+                    kind: AsteroidBelt(asteroid_count: 3),
+                ),
+            },
+            stargates: {},
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "base/economy.ron",
+            r#"(
+            broker_fee_percent: 1.0,
+            sales_tax_percent: 0.0,
+            starting_credits: 1000,
+        )"#,
+        );
+
+        // Mod A (load_order 10): überschreibt base_laser (damage 20) und
+        // fügt Modul + Schiff + System + economy.ron hinzu.
+        write_test_file(
+            &root,
+            "mods/mod_a/mod.ron",
+            r#"(
+            id: "mod_a",
+            name: "Mod A",
+            load_order: 10,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_a/modules/base_laser.ron",
+            r#"(
+            id: "base_laser",
+            name: "Basis-Laser (Mod A)",
+            slot_type: High,
+            powergrid_usage_mw: 5.0,
+            cpu_usage_tf: 0.5,
+            capacitor_cost_gj: 0.5,
+            module_kind: Weapon,
+            damage: 20.0,
+            range_m: 1000.0,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_a/modules/mod_a_extra.ron",
+            r#"(
+            id: "mod_a_extra",
+            name: "Mod-A-Extra",
+            slot_type: Mid,
+            powergrid_usage_mw: 1.0,
+            cpu_usage_tf: 0.1,
+            capacitor_cost_gj: 0.1,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_a/ships/mod_a_ship.ron",
+            r#"(
+            id: "mod_a_ship",
+            name: "Mod-A-Schiff",
+            mass_kg: 2000.0,
+            max_thrust_n: 200.0,
+            angular_accel_rad_s2: 1.0,
+            max_speed_m_s: 200.0,
+            inertia_damping: 0.9,
+            powergrid_mw: 20.0,
+            cpu_tf: 2.0,
+            capacitor_gj: 20.0,
+            max_shield_hp: 200.0,
+            max_armor_hp: 200.0,
+            max_hull_hp: 200.0,
+            slots: (high: 2, mid: 2, low: 2),
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_a/systems/mod_a_system.ron",
+            r#"(
+            id: "mod_a_system",
+            name: "Mod-A-System",
+            zones: {
+                "mod_a_zone": (
+                    id: "mod_a_zone",
+                    name: "Mod A - Zone",
+                    system_id: "mod_a_system",
+                    kind: OpenSpace,
+                ),
+            },
+            stargates: {
+                "mod_a_gate": (
+                    id: "mod_a_gate",
+                    name: "Mod-A-Tor zur Basis",
+                    zone_id: "mod_a_zone",
+                    target_system_id: "base_system",
+                    target_zone_id: "base_zone_belt",
+                ),
+            },
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_a/economy.ron",
+            r#"(
+            broker_fee_percent: 5.0,
+            sales_tax_percent: 2.5,
+            starting_credits: 5000,
+        )"#,
+        );
+
+        // Mod B (load_order 20): überschreibt base_laser erneut
+        // (damage 30) — "Letzte gewinnt".
+        write_test_file(
+            &root,
+            "mods/mod_b/mod.ron",
+            r#"(
+            id: "mod_b",
+            name: "Mod B",
+            load_order: 20,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_b/modules/base_laser.ron",
+            r#"(
+            id: "base_laser",
+            name: "Basis-Laser (Mod B)",
+            slot_type: High,
+            powergrid_usage_mw: 5.0,
+            cpu_usage_tf: 0.5,
+            capacitor_cost_gj: 0.5,
+            module_kind: Weapon,
+            damage: 30.0,
+            range_m: 1000.0,
+        )"#,
+        );
+
+        // Mod C: deaktiviert — wird registriert, aber nicht angewendet.
+        write_test_file(
+            &root,
+            "mods/mod_c/mod.ron",
+            r#"(
+            id: "mod_c",
+            name: "Mod C",
+            enabled: false,
+        )"#,
+        );
+        write_test_file(
+            &root,
+            "mods/mod_c/modules/versteckt.ron",
+            r#"(
+            id: "versteckt",
+            name: "Darf nicht erscheinen",
+            slot_type: High,
+            powergrid_usage_mw: 1.0,
+            cpu_usage_tf: 0.1,
+            capacitor_cost_gj: 0.1,
+        )"#,
+        );
+
+        // Kein Mod: Ordner ohne mod.ron wird übersprungen.
+        write_test_file(&root, "mods/kein_mod/dummy.ron", r#"(id: "dummy")"#);
+
+        let catalog = GameCatalog::load_from_dir_with_mods(root.join("base"), root.join("mods"))
+            .expect("Basis + Overlays müssen laden (inkl. Re-Validierung)");
+
+        // Überschreiben nach Ladereihenfolge: B (20) > A (10) > Basis (10).
+        let laser = catalog
+            .module("base_laser")
+            .expect("base_laser muss existieren");
+        assert!(
+            (laser.damage - 30.0).abs() < 1e-3,
+            "Mod B (höheres load_order) muss den letzten Schlag haben, bekam damage {}",
+            laser.damage
+        );
+
+        // Neue IDs werden ergänzt; Basis-Inhalte bleiben erhalten.
+        assert!(catalog.module("mod_a_extra").is_some());
+        assert!(catalog.ship("mod_a_ship").is_some());
+        assert!(catalog.system("mod_a_system").is_some());
+        assert!(catalog.zone("mod_a_zone").is_some());
+        assert!(catalog.stargate("mod_a_gate").is_some());
+        assert!(catalog.ship("base_fighter").is_some());
+        assert_eq!(catalog.system_count(), 2);
+
+        // Deaktivierter Mod: registriert, aber sein Inhalt fehlt.
+        assert!(catalog.module("versteckt").is_none());
+        let manifest_ids: Vec<&str> = catalog.loaded_mods.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            manifest_ids,
+            ["mod_c", "mod_a", "mod_b"],
+            "Registry sortiert nach (load_order, id)"
+        );
+
+        // economy.ron-Overlay ersetzt die Basis-Konfiguration.
+        assert!((catalog.economy.broker_fee_percent - 5.0).abs() < 1e-9);
+        assert!((catalog.economy.sales_tax_percent - 2.5).abs() < 1e-9);
+        assert_eq!(catalog.economy.starting_credits, 5000);
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }

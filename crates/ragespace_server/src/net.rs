@@ -316,7 +316,12 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         systems = cfg.catalog.system_count(),
         // Zonen-/Sprungtor-Gesamtzahl über die System-Maps summiert
         // (der Katalog führt keine separaten Count-Zugriffe).
-        zones = cfg.catalog.systems.values().map(|s| s.zones.len()).sum::<usize>(),
+        zones = cfg
+            .catalog
+            .systems
+            .values()
+            .map(|s| s.zones.len())
+            .sum::<usize>(),
         stargates = cfg
             .catalog
             .systems
@@ -343,7 +348,10 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         while let Ok(command) = admin_command_rx.try_recv() {
             match command {
                 admin::AdminCommand::Kick { client_id } => {
-                    info!(client_id, "Kick über Admin-API ausgeführt – Client getrennt");
+                    info!(
+                        client_id,
+                        "Kick über Admin-API ausgeführt – Client getrennt"
+                    );
                     server.disconnect(client_id);
                 }
                 admin::AdminCommand::Broadcast { message } => {
@@ -506,7 +514,9 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .collect();
 
-            let mut state = admin_state.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = admin_state
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.total_ticks = tick;
             state.actual_tick_hz = actual_tick_hz;
             state.connected_clients = server.clients_id().len();
@@ -811,7 +821,8 @@ fn handle_raw_message(
             // v0.2.1: Letzter Wert gewinnt für den nächsten Physik-Schritt
             // (auf dem unzuverlässigen Channel sind Duplikate und
             // Reihenvertauschungen möglich).
-            ctx.pending_flight_inputs.insert(client_id, FlightInput { thrust, rotation });
+            ctx.pending_flight_inputs
+                .insert(client_id, FlightInput { thrust, rotation });
             debug!(client_id, "FlightInput angenommen");
         }
         Ok(ClientMessage::UpdateFitting { fitting }) => {
@@ -1003,7 +1014,10 @@ fn handle_raw_message(
             // Tor muss in der aktuellen Zone des Schiffes liegen.
             // Wie beim Warp wird die Physik an den Zonen-Ursprung
             // des Ziels zurückgesetzt.
-            let result = match ctx.combat.activate_stargate(client_id, &gate_id, ctx.catalog) {
+            let result = match ctx
+                .combat
+                .activate_stargate(client_id, &gate_id, ctx.catalog)
+            {
                 Ok(zone) => {
                     if let Some(state) = ctx.ship_states.get_mut(&client_id) {
                         *state = ShipPhysicsState::new();
@@ -1126,7 +1140,10 @@ fn handle_hangar_transfer(
             }
         }
     } else {
-        match ctx.world_store.hangar_inventory(player_id, &station_zone_id) {
+        match ctx
+            .world_store
+            .hangar_inventory(player_id, &station_zone_id)
+        {
             Ok(items) => items
                 .iter()
                 .find(|item| item.item_id == item_id)
@@ -1148,7 +1165,9 @@ fn handle_hangar_transfer(
         let capacity = ctx
             .ship_templates
             .get(&client_id)
-            .map_or(ctx.base_ship.cargo_capacity_kg, |template| template.cargo_capacity_kg);
+            .map_or(ctx.base_ship.cargo_capacity_kg, |template| {
+                template.cargo_capacity_kg
+            });
         let cargo_mass: f32 = match ctx.world_store.player(player_id) {
             Ok(record) => record
                 .inventory
@@ -1175,12 +1194,8 @@ fn handle_hangar_transfer(
         ctx.world_store
             .adjust_inventory(player_id, item_id, -quantity)
     } else {
-        ctx.world_store.adjust_hangar_inventory(
-            player_id,
-            &station_zone_id,
-            item_id,
-            -quantity,
-        )
+        ctx.world_store
+            .adjust_hangar_inventory(player_id, &station_zone_id, item_id, -quantity)
     };
     let source_after = match source_after {
         Ok(value) => value,
@@ -1190,14 +1205,11 @@ fn handle_hangar_transfer(
         }
     };
     let target_after = if to_hangar {
-        ctx.world_store.adjust_hangar_inventory(
-            player_id,
-            &station_zone_id,
-            item_id,
-            quantity,
-        )
+        ctx.world_store
+            .adjust_hangar_inventory(player_id, &station_zone_id, item_id, quantity)
     } else {
-        ctx.world_store.adjust_inventory(player_id, item_id, quantity)
+        ctx.world_store
+            .adjust_inventory(player_id, item_id, quantity)
     };
     let target_after = match target_after {
         Ok(value) => value,
@@ -1209,12 +1221,7 @@ fn handle_hangar_transfer(
 
     debug!(
         client_id,
-        item_id,
-        quantity,
-        to_hangar,
-        source_after,
-        target_after,
-        "Hangar-Transfer abgeschlossen"
+        item_id, quantity, to_hangar, source_after, target_after, "Hangar-Transfer abgeschlossen"
     );
     ServerMessage::HangarResult {
         ok: true,
@@ -1353,11 +1360,8 @@ mod tests {
     /// (frigate_01 + laser_01) — CWD-unabhängig über `CARGO_MANIFEST_DIR`,
     /// gleicher Pfad wie `test_ship_template`.
     fn test_catalog() -> GameCatalog {
-        GameCatalog::load_from_dir(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets_data"
-        ))
-        .expect("assets_data/ muss parsebar sein")
+        GameCatalog::load_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"))
+            .expect("assets_data/ muss parsebar sein")
     }
 
     #[test]
@@ -1365,7 +1369,9 @@ mod tests {
         // Port 0 -> das OS vergibt einen freien ephemeren Port
         // (parallel-test-safe). 3 Ticks à 30 Hz ≈ 100 ms Laufzeit.
         let cfg = ServerRunConfig {
-            bind_addr: "127.0.0.1:0".parse().expect("Test-Bind-Adresse muss gültig sein"),
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("Test-Bind-Adresse muss gültig sein"),
             max_clients: 4,
             max_ticks: Some(3),
             shutdown_flag: None,
@@ -1403,7 +1409,10 @@ mod tests {
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
         };
-        assert!(run(cfg).is_err(), "Bind auf belegten Port muss fehlschlagen");
+        assert!(
+            run(cfg).is_err(),
+            "Bind auf belegten Port muss fehlschlagen"
+        );
     }
 
     #[test]
@@ -1411,12 +1420,13 @@ mod tests {
         // v0.3.1: Einen TCP-Port belegen, damit der Admin-Bind in `run`
         // scheitert. Der Server muss trotzdem sauber 1 Tick schaffen und
         // `Ok` liefern — nur ein `warn!`, kein fataler Fehler.
-        let blocker =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("Blocker-Port muss binden");
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").expect("Blocker-Port muss binden");
         let admin_addr = blocker.local_addr().expect("local_addr des Blockers");
         // `blocker` bleibt bis zum Ende der Test-Funktion gebunden.
         let cfg = ServerRunConfig {
-            bind_addr: "127.0.0.1:0".parse().expect("Test-Bind-Adresse muss gültig sein"),
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("Test-Bind-Adresse muss gültig sein"),
             max_clients: 4,
             max_ticks: Some(1),
             shutdown_flag: None,

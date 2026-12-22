@@ -4,6 +4,9 @@
 //! Ports (`127.0.0.1:0`), fragt `GET /api/health` und `GET /api/stats` per
 //! Roh-TCP/HTTP/1.1 ab (bewusst ohne HTTP-Client-Crate) und fährt den Server
 //! anschließend über `POST /api/control/shutdown` sauber herunter.
+//! v0.5.3 (Prompt 5.4): Der Test-Katalog wird mit
+//! `load_from_dir_with_mods` geladen — `GET /api/mods` muss das
+//! Beispiel-Mod aus `mods/example_mod/` des Repos liefern.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -68,13 +71,17 @@ fn admin_api_health_stats_und_shutdown() {
 
     let server = thread::spawn(move || {
         let cfg = ServerRunConfig {
-            bind_addr: "127.0.0.1:0".parse().expect("Test-Bind-Adresse muss gültig sein"),
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("Test-Bind-Adresse muss gültig sein"),
             max_clients: 4,
             max_ticks: None,
             shutdown_flag: Some(server_shutdown),
             bound_addr_tx: Some(udp_tx),
             admin_bind_addr: Some(
-                "127.0.0.1:0".parse().expect("Admin-Bind-Adresse muss gültig sein"),
+                "127.0.0.1:0"
+                    .parse()
+                    .expect("Admin-Bind-Adresse muss gültig sein"),
             ),
             bound_admin_addr_tx: Some(admin_tx),
             // v0.2.1: Echtes Startschiff (CWD-unabhängig über
@@ -87,11 +94,13 @@ fn admin_api_health_stats_und_shutdown() {
             // v0.4.0 (Prompt 4.1): Echter Katalog für die
             // serverautoritative Fitting-Validierung (gleicher Pfad wie
             // das Startschiff).
-            catalog: GameCatalog::load_from_dir(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets_data"
-            ))
-            .expect("assets_data/ muss parsebar sein"),
+            // v0.5.3 (Prompt 5.4): Zusätzliches Mod-Overlay aus mods/ —
+            // damit GET /api/mods den Beispiel-Mod des Repos liefert.
+            catalog: GameCatalog::load_from_dir_with_mods(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+            )
+            .expect("assets_data/ + mods/ muss parsebar sein"),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB (parallel-
             // test-sicher, keine DB-Dateien im Repo).
             world_store: Arc::new(
@@ -112,10 +121,16 @@ fn admin_api_health_stats_und_shutdown() {
 
     // 2) GET /api/health — 200, status/version/uptime prüfen.
     let (status, body) = http_request(admin_addr, "GET /api/health HTTP/1.1", "");
-    assert_eq!(status, 200, "GET /api/health muss 200 liefern, Body: {body}");
+    assert_eq!(
+        status, 200,
+        "GET /api/health muss 200 liefern, Body: {body}"
+    );
     let health: Value = serde_json::from_str(&body).expect("Health-Antwort muss JSON sein");
     assert_eq!(health["status"], "ok");
-    assert_eq!(SERVER_VERSION, "v0.5.2", "SERVER_VERSION-Konstante stimmt nicht");
+    assert_eq!(
+        SERVER_VERSION, "v0.5.3",
+        "SERVER_VERSION-Konstante stimmt nicht"
+    );
     assert_eq!(health["version"], SERVER_VERSION);
     let uptime_secs = health["uptime_secs"]
         .as_f64()
@@ -177,18 +192,40 @@ fn admin_api_health_stats_und_shutdown() {
     let zones = sol["zones"].as_array().expect("sol_alpha braucht Zonen");
     assert_eq!(zones.len(), 2, "sol_alpha hat genau Belt + Station");
     assert!(
-        zones.iter().any(|zone| zone["zone_id"] == "sol_alpha_belt"
-            && zone["kind"] == "asteroid_belt"),
+        zones
+            .iter()
+            .any(|zone| zone["zone_id"] == "sol_alpha_belt" && zone["kind"] == "asteroid_belt"),
         "Asteroidengürtel fehlt: {zones:?}"
     );
     assert!(
-        zones.iter().any(|zone| zone["zone_id"] == "sol_alpha_station"
-            && zone["kind"] == "station"),
+        zones
+            .iter()
+            .any(|zone| zone["zone_id"] == "sol_alpha_station" && zone["kind"] == "station"),
         "Raumstation fehlt: {zones:?}"
     );
-    let gates = sol["stargates"].as_array().expect("sol_alpha braucht Stargates");
+    let gates = sol["stargates"]
+        .as_array()
+        .expect("sol_alpha braucht Stargates");
     assert_eq!(gates.len(), 1);
     assert_eq!(gates[0]["gate_id"], "sol_alpha_gate_tau_ceti");
+
+    // GET /api/mods — Mod-Manifeste (v0.5.3, Prompt 5.4): der
+    // Beispiel-Mod des Repos muss beim Start geladen und registriert
+    // sein (mods/example_mod/mod.ron).
+    let (status, body) = http_request(admin_addr, "GET /api/mods HTTP/1.1", "");
+    assert_eq!(status, 200, "GET /api/mods muss 200 liefern, Body: {body}");
+    let mods: Value = serde_json::from_str(&body).expect("Mods-Antwort muss JSON sein");
+    let example = mods
+        .as_array()
+        .expect("Mods müssen eine Liste sein")
+        .iter()
+        .find(|m| m["id"] == "example_mod")
+        .cloned()
+        .expect("example_mod muss in /api/mods stehen (mods/example_mod/mod.ron)");
+    assert_eq!(example["name"], "Beispiel-Mod");
+    assert_eq!(example["version"], "0.1.0");
+    assert_eq!(example["enabled"], true);
+    assert_eq!(example["load_order"], 10);
 
     // POST /api/players/{client_id}/kick — unbekannte ID: das Kommando
     // wird eingereiht; der Tick-Loop trennt ins Leere (renet 2.0:
@@ -215,10 +252,7 @@ fn admin_api_health_stats_und_shutdown() {
     let economy: Value = serde_json::from_str(&body).expect("Ökonomie-Antwort muss JSON sein");
     assert_eq!(economy["broker_fee_percent"].as_f64(), Some(0.0));
     assert_eq!(economy["sales_tax_percent"].as_f64(), Some(0.0));
-    assert_eq!(
-        economy["starting_credits"].as_i64(),
-        Some(STARTING_CREDITS)
-    );
+    assert_eq!(economy["starting_credits"].as_i64(), Some(STARTING_CREDITS));
 
     // PUT /api/world/economy — gültiger Wechsel: 200 + Echo, und der neue
     // Wert sitzt danach im Store (Laufzeit-Änderung, nicht persistent —
@@ -244,7 +278,8 @@ fn admin_api_health_stats_und_shutdown() {
 
     // PUT mit ungültiger Gebühr (> 100): 400 + Fehler-JSON, der Store
     // bleibt unverändert.
-    let invalid_body = r#"{"broker_fee_percent":101.0,"sales_tax_percent":1.0,"starting_credits":5000}"#;
+    let invalid_body =
+        r#"{"broker_fee_percent":101.0,"sales_tax_percent":1.0,"starting_credits":5000}"#;
     let (status, body) = http_request(admin_addr, "PUT /api/world/economy HTTP/1.1", invalid_body);
     assert_eq!(
         status, 400,

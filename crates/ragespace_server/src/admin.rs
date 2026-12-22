@@ -1,4 +1,4 @@
-//! # Admin-Web-Backend & Telemetrie (v0.5.2)
+//! # Admin-Web-Backend & Telemetrie (v0.5.3)
 //!
 //! Asynchrone `axum`-Verwaltungsschnittstelle (JSON-API) des Dedicated-Servers,
 //! standardmäßig auf `127.0.0.1:8080`. Der HTTP-Server läuft in einem
@@ -20,11 +20,12 @@
 //! | Methode | Pfad | Antwort |
 //! |---------|------|---------|
 //! | `GET` | `/` | Eingebettetes HTML-Dashboard (v0.5.2) |
-//! | `GET` | `/api/health` | `{"status":"ok","version":"v0.5.2","uptime_secs":<f64>}` |
+//! | `GET` | `/api/health` | `{"status":"ok","version":"v0.5.3","uptime_secs":<f64>}` |
 //! | `GET` | `/api/stats` | `{"tick_hz":30,"actual_tick_hz":<f64>,"total_ticks":<u64>,"connected_clients":<usize>}` |
 //! | `GET` | `/api/players` | Live-Client-Liste + Anzahl (v0.5.2) |
 //! | `POST` | `/api/players/{client_id}/kick` | Kick-Kommando in den Tick-Loop reihen (v0.5.2) |
 //! | `GET` | `/api/sectors` | Sternsysteme mit Zonen + Sprungtoren (statisch, v0.5.2) |
+//! | `GET` | `/api/mods` | Geladene Mod-Manifeste, inkl. deaktivierter (statisch, v0.5.3) |
 //! | `POST` | `/api/broadcast` | Server-Meldung an alle Clients (JSON-Body `{"message":<str>}`; v0.5.2) |
 //! | `GET` | `/api/world/economy` | Ökonomie-Konfiguration (v0.5.2) |
 //! | `PUT` | `/api/world/economy` | Ökonomie-Konfiguration ersetzen (JSON-Body; v0.5.2) |
@@ -47,6 +48,10 @@
 //! antworten beide mit `503` und `{"status":"server_shutting_down"}`.
 //! Ungültige Ökonomie-Werte (PUT) liefern `400`
 //! ([`StoreError::InvalidEconomy`]).
+//! v0.5.3 (Prompt 5.4): `GET /api/mods` liefert die beim Start aus
+//! `mods/*/mod.ron` geladenen Mod-Manifeste ([`GameCatalog::loaded_mods`],
+//! deterministisch nach `(load_order, id)`); das Dashboard zeigt sie als
+//! eigene Sektion.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,13 +69,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use ragespace_shared::{EconomyConfig, GameCatalog, ZoneKind};
+use ragespace_shared::{EconomyConfig, GameCatalog, ModManifest, ZoneKind};
 
 use crate::net::TICK_HZ;
 use crate::persistence::{HangarRecord, OrderRecord, PlayerRecord, SharedStore, StoreError};
 
 /// Server-Version, wie sie die Telemetrie-Endpunkte melden.
-pub const SERVER_VERSION: &str = "v0.5.2";
+pub const SERVER_VERSION: &str = "v0.5.3";
 
 /// Standard-Bind-Adresse des Admin-Web-Backends (Produktion, siehe `main.rs`).
 /// v0.3.1 (Prompt 3.2): per CLI `--admin-addr` oder Env-Var
@@ -173,6 +178,8 @@ pub struct AdminContext {
     pub world_store: SharedStore,
     /// v0.5.2 (Prompt 5.3): Statischer Spielkatalog (Sternsysteme/
     /// Zonen/Sprungtore) für die Sektor-Übersicht (`GET /api/sectors`).
+    /// v0.5.3 (Prompt 5.4): enthält zusätzlich die Mod-Manifeste
+    /// (`loaded_mods`) für `GET /api/mods`.
     pub catalog: Arc<GameCatalog>,
     /// v0.5.2 (Prompt 5.3): Kommandokanal zum Tick-Loop (Kick/
     /// Broadcast); geschlossen, sobald der Tick-Loop sein Ende
@@ -297,6 +304,8 @@ pub fn spawn(
                     .route("/api/players", get(players_live))
                     .route("/api/players/{client_id}/kick", post(players_kick))
                     .route("/api/sectors", get(sectors))
+                    // v0.5.3 (Prompt 5.4): Mod-Manifeste (statisch).
+                    .route("/api/mods", get(mods))
                     .route("/api/broadcast", post(broadcast))
                     .route("/api/control/shutdown", post(control_shutdown))
                     // v0.5.1 (Prompt 5.2): Welt-Endpunkte (SQLite-Store).
@@ -310,7 +319,10 @@ pub fn spawn(
                         post(world_execute_order),
                     )
                     // v0.5.2 (Prompt 5.3): Ökonomie + Hangar (Store).
-                    .route("/api/world/economy", get(world_economy).put(world_economy_set))
+                    .route(
+                        "/api/world/economy",
+                        get(world_economy).put(world_economy_set),
+                    )
                     .route("/api/world/hangar", get(world_hangar))
                     .with_state(ctx);
                 let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -389,6 +401,9 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
 <h2>Sektoren</h2>
 <pre id="sectors"></pre>
 
+<h2>Mods</h2>
+<table id="mods"><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Autor</th><th>Reihenfolge</th><th>Aktiv</th></tr></thead><tbody></tbody></table>
+
 <h2>Ökonomie</h2>
 <form id="econ"></form>
 <pre id="economy"></pre>
@@ -433,6 +448,12 @@ async function refreshSectors() {
     (s.stargates.length ? '\n' + s.stargates.map(g => '  gate ' + g.gate_id + ' -> ' + g.target_system_id + '/' + g.target_zone_id).join('\n') : '')
   ).join('\n\n');
 }
+async function refreshMods() {
+  const rows = await api('/api/mods');
+  document.querySelector('#mods tbody').innerHTML = rows.map(m =>
+    '<tr><td>' + esc(m.id) + '</td><td>' + esc(m.name) + '</td><td>' + esc(m.version) + '</td>' +
+    '<td>' + esc(m.author || '-') + '</td><td>' + m.load_order + '</td><td>' + (m.enabled ? 'ja' : 'nein') + '</td></tr>').join('');
+}
 async function refreshEconomy() {
   const e = await api('/api/world/economy');
   document.getElementById('economy').textContent = JSON.stringify(e, null, 2);
@@ -475,7 +496,7 @@ document.getElementById('econ').addEventListener('submit', async ev => {
   } catch (e) { alert(e.message); }
   refreshEconomy();
 });
-refreshHealth(); refreshPlayers(); refreshSectors(); refreshEconomy(); refreshHangar();
+refreshHealth(); refreshPlayers(); refreshSectors(); refreshEconomy(); refreshHangar(); refreshMods();
 setInterval(function () { refreshHealth(); refreshPlayers(); refreshHangar(); }, 2000);
 document.getElementById('status').textContent = '(auto-refresh 2s)';
 </script>
@@ -492,7 +513,10 @@ async fn dashboard() -> Html<&'static str> {
 async fn health(State(ctx): State<AdminContext>) -> Json<HealthResponse> {
     // Poisoning bewusst entsorgen: ein Paniker in einem anderen Handler darf
     // die Health-Anfrage nicht blockieren.
-    let state = ctx.state.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = ctx
+        .state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     Json(HealthResponse {
         status: "ok",
         version: state.version.clone(),
@@ -502,7 +526,10 @@ async fn health(State(ctx): State<AdminContext>) -> Json<HealthResponse> {
 
 /// `GET /api/stats` — Tick-Telemetrie (Soll/Ist-Rate, Count) und Client-Anzahl.
 async fn stats(State(ctx): State<AdminContext>) -> Json<StatsResponse> {
-    let state = ctx.state.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = ctx
+        .state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     Json(StatsResponse {
         tick_hz: state.tick_hz,
         actual_tick_hz: state.actual_tick_hz,
@@ -675,7 +702,10 @@ struct BroadcastRequest {
 /// `GET /api/players` — Live-Client-Liste (v0.5.2): pro Tick vom
 /// Tick-Loop gebauter [`LiveClientInfo`]-Snapshot.
 async fn players_live(State(ctx): State<AdminContext>) -> Json<PlayersResponse> {
-    let state = ctx.state.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = ctx
+        .state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     Json(PlayersResponse {
         connected_clients: state.connected_clients,
         clients: state.live_clients.clone(),
@@ -693,7 +723,12 @@ async fn players_kick(
     match ctx.admin_command_tx.send(AdminCommand::Kick { client_id }) {
         Ok(()) => {
             info!(client_id, "Kick über Admin-API eingereiht");
-            (StatusCode::OK, Json(StatusResponse { status: "kick_queued" }))
+            (
+                StatusCode::OK,
+                Json(StatusResponse {
+                    status: "kick_queued",
+                }),
+            )
         }
         Err(_) => {
             warn!(client_id, "Kick nicht möglich – Tick-Loop bereits beendet");
@@ -715,12 +750,9 @@ async fn broadcast(
     State(ctx): State<AdminContext>,
     Json(request): Json<BroadcastRequest>,
 ) -> (StatusCode, Json<StatusResponse>) {
-    match ctx
-        .admin_command_tx
-        .send(AdminCommand::Broadcast {
-            message: request.message,
-        })
-    {
+    match ctx.admin_command_tx.send(AdminCommand::Broadcast {
+        message: request.message,
+    }) {
         Ok(()) => {
             info!("Broadcast über Admin-API eingereiht");
             (
@@ -816,6 +848,15 @@ async fn sectors(State(ctx): State<AdminContext>) -> Json<Vec<SectorRow>> {
         })
         .collect();
     Json(rows)
+}
+
+/// `GET /api/mods` — Liste der beim Serverstart geladenen Mod-Manifeste
+/// (v0.5.3, Prompt 5.4): alle `mods/*/mod.ron` aus
+/// [`GameCatalog::loaded_mods`], deterministisch sortiert nach
+/// `(load_order, id)` — inklusive deaktivierter Mods (`enabled: false`,
+/// deren Inhalt **nicht** angewendet wurde).
+async fn mods(State(ctx): State<AdminContext>) -> Json<Vec<ModManifest>> {
+    Json(ctx.catalog.loaded_mods.clone())
 }
 
 /// `GET /api/world/economy` — aktuelle Ökonomie-Konfiguration

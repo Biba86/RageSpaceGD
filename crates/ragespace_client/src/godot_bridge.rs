@@ -35,6 +35,9 @@
 //!   v0.5.2 (Prompt 5.3): `send_hangar_transfer(item_id, quantity,
 //!   to_hangar)` (Hangar-Transfer andockbar, Antwort des Servers via
 //!   `hangar_result_received`).
+//!   v0.5.3 (Prompt 5.4): `get_loaded_mods()` (alle im Repo-`mods/`-
+//!   Overlay gefundenen Mods — client-seitiger Handshake-Check; dieselbe
+//!   Liste wie `GET /api/mods` des Servers).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -548,6 +551,31 @@ impl NetworkNode {
         }
         counts
     }
+
+    /// v0.5.3 (Prompt 5.4): Alle beim Katalog-Laden gefundenen Mods als
+    /// Array aus Dictionaries — client-seitiger „Handshake-Check":
+    /// `{ "id", "name", "version", "author", "load_order", "enabled" }`.
+    ///
+    /// Enthält bewusst auch deaktivierte Mods (`enabled == false`: nur
+    /// registriert, nicht angewendet). Client und Server lesen dasselbe
+    /// Repo-`mods/` (siehe [`module_catalog`]); dieselbe Liste zeigt auch
+    /// das Admin-Dashboard (`GET /api/mods`, v0.5.3). main.gd loggt sie
+    /// beim Verbinden.
+    #[func]
+    pub fn get_loaded_mods(&self) -> VarArray {
+        let mut entries = VarArray::new();
+        for manifest in &module_catalog().loaded_mods {
+            let mut entry = VarDictionary::new();
+            entry.set("id", manifest.id.as_str());
+            entry.set("name", manifest.name.as_str());
+            entry.set("version", manifest.version.as_str());
+            entry.set("author", manifest.author.as_str());
+            entry.set("load_order", manifest.load_order);
+            entry.set("enabled", manifest.enabled);
+            entries.push(&entry);
+        }
+        entries
+    }
 }
 
 #[godot_api]
@@ -588,7 +616,15 @@ impl INode for NetworkNode {
         // 1) Client antreiben und Snapshots abholen. Der Borrow auf
         //    `self.client` endet mit dem Block, damit `self.signals()`
         //    im Folgenden verwendet werden kann.
-        let (update_ok, now_connected, snapshots, fitting_results, combat_results, warp_results, hangar_results) = {
+        let (
+            update_ok,
+            now_connected,
+            snapshots,
+            fitting_results,
+            combat_results,
+            warp_results,
+            hangar_results,
+        ) = {
             let Some(client) = &mut self.client else {
                 return; // Noch kein Verbindungsversuch — nichts zu tun.
             };
@@ -886,15 +922,22 @@ fn snapshot_dictionary(
 /// das Ergebnis in einer [`OnceLock`]. Ein Ladefehler (fehlende Dateien/
 /// defektes RON) wird beim ersten Aufruf per `godot_error!` gemeldet;
 /// zurueckgegeben wird dann ein leerer Katalog.
+/// v0.5.3 (Prompt 5.4): Zusaetzlich wird `mods/` als Overlay angewendet
+/// (`load_from_dir_with_mods`) — Client und Server laden so immer
+/// dasselbe Repo-`mods/` und sehen denselben (modifizierten) Katalog.
+/// Ein fehlendes `mods/` ist kein Fehler (Plug-and-play); ein
+/// defektes Mod ist fail-fast wie der Basiskatalog (gleicher Fehlerweg
+/// mit `godot_error!` + leerer Katalog).
 fn module_catalog() -> &'static GameCatalog {
     static CATALOG: OnceLock<GameCatalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets_data");
-        match GameCatalog::load_from_dir(&assets_dir) {
+        let mods_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods");
+        match GameCatalog::load_from_dir_with_mods(&assets_dir, &mods_dir) {
             Ok(catalog) => catalog,
             Err(err) => {
                 godot_error!(
-                    "NetworkNode: Laden von assets_data fehlgeschlagen ({err}) — \
+                    "NetworkNode: Laden von assets_data/mods fehlgeschlagen ({err}) — \
                      leere Modul-Kataloge fuer die Fitting-UI."
                 );
                 GameCatalog::new()
@@ -935,7 +978,13 @@ fn build_fitting(high: &[String], mid: &[String], low: &[String]) -> ShipFitting
     fn slots(items: &[String]) -> Vec<Option<String>> {
         items
             .iter()
-            .map(|id| if id.is_empty() { None } else { Some(id.clone()) })
+            .map(|id| {
+                if id.is_empty() {
+                    None
+                } else {
+                    Some(id.clone())
+                }
+            })
             .collect()
     }
     ShipFitting {

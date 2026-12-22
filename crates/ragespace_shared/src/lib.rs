@@ -23,6 +23,9 @@
 //!   [`GameCatalog::systems`] und beim Laden fail-fast validiert.
 //!   v0.5.2 (Prompt 5.3): [`EconomyConfig`] (`assets_data/economy.ron`)
 //!   mit Broker-Gebühr, Umsatzsteuer und Startguthaben.
+//!   v0.5.3 (Prompt 5.4): [`ModManifest`] (`mods/<ordner>/mod.ron`) und
+//!   [`GameCatalog::load_from_dir_with_mods`] overlayt aktivierte Mods auf
+//!   den Basiskatalog (Registry: [`GameCatalog::loaded_mods`]).
 //! - [`physics`] (Schritt 2.2): deterministische 6-DOF-Flugphysik auf
 //!   Basis von `glam` (`Vec3`/`Quat`) — [`ShipPhysicsState`],
 //!   [`step_ship_physics`] und der Steuer-Input [`FlightInput`];
@@ -59,6 +62,6 @@ pub use messages::{
 pub use physics::{step_ship_physics, FlightInput, ShipPhysicsState};
 pub use protocol::PROTOCOL_ID;
 pub use templates::{
-    EconomyConfig, GameCatalog, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate, SlotType,
-    StarSystemTemplate, StargateTemplate, TemplateError, ZoneKind, ZoneTemplate,
+    EconomyConfig, GameCatalog, ModManifest, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate,
+    SlotType, StarSystemTemplate, StargateTemplate, TemplateError, ZoneKind, ZoneTemplate,
 };
