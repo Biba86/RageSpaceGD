@@ -16,7 +16,14 @@
 //! [`combat::CombatWorld`] — Schadens-Kaskade (Schild -> Panzerung -> Rumpf
 //! via [`apply_damage`](ragespace_shared::apply_damage)), Asteroiden-Startfeld,
 //! Bergbau pro Tick und Wrack-/Loot-Container-Spawn bei Zerstörung.
+//!
+//! v0.5.1 (Prompt 5.2): Das Modul [`persistence`] enthält den SQLite-Store
+//! der Server-Welt ([`persistence::Store`]) — Spielerkonten (Credits,
+//! Inventar, letztes gültiges Fitting) und Markt-Orders, alle
+//! Schreibvorgänge transaktional; [`net::ServerRunConfig::world_store`]
+//! teilt ihn mit dem Tick-Loop und den Admin-Handlern.
 
 pub mod admin;
 pub mod combat;
 pub mod net;
+pub mod persistence;

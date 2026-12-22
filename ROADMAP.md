@@ -110,7 +110,7 @@
   - **Auto-Check & Debug:** KI schreibt einen Multi-Client-Test (Sektorwechsel über Sprungtor) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.0`) aktualisieren + Report senden.
 
-- [ ] **Prompt 5.2: Dynamisches Markt-System & SQLite (`v0.5.1`)**
+- [x] **Prompt 5.2: Dynamisches Markt-System & SQLite (`v0.5.1`)**
   - **Aufgabe:** Buy-/Sell-Orders auf Raumstationen (EVE-Style) implementieren und Spieler-Inventare, Kontostände und Markt-Daten in SQLite (`rusqlite`) speichern.
   - **Auto-Check & Debug:** KI schreibt einen Datenbank-Handelstest (Spieler A verkauft an Spieler B -> DB-Check) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.1`) aktualisieren + Report senden.

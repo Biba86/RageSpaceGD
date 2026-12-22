@@ -1,5 +1,147 @@
 # VERSION.md — RageSpace
 
+## v0.5.1 — 22.12.2026 (Roadmap Prompt 5.2: „Dynamisches Markt-System & SQLite")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **107 passed,
+0 failed** (client lib 6, `handshake_binary` 1, server lib 29, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2, `ping_pong` 1,
+`sector_aoi` 1, `world_persistence` 2, `world_snapshot` 1, shared 60).
+`cargo clippy --workspace --all-targets`: **0 Warnungen** (EXIT 0). Neues
+Modul `persistence` mit SQLite-Store (`rusqlite`, Feature `bundled`):
+Spielerkonten (Credits-Wallet, Inventar, letztes gültiges Fitting) und
+Markt-Orders liegen transaktional in `ragespace_world.db`; der geteilte
+`Arc<Store>` fließt über `ServerRunConfig` in den Tick-Loop (Konto-Anlage +
+Fitting-Wiederherstellung beim Connect, Fitting-Persistenz bei gültigem
+`UpdateFitting`) und in die Admin-API (neue Welt-Endpunkte `/api/world/*`).
+Delta zu v0.5.0 (99) = +8: server lib +6 (Persistenz-Unit-Tests),
+`world_persistence` +2 (neue Datei). Die alten Integrationstests erhalten
+eine frische `:memory:`-Welt-DB und bestehen unverändert.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Neues `src/persistence.rs` (~800 Zeilen inkl. 6 Unit-Tests):** `Store`
+  kapselt **eine** SQLite-Verbindung hinter einer `Mutex<Connection>`
+  (geteilt als `SharedStore = Arc<Store>`), öffnet mit `PRAGMA
+  journal_mode=WAL` und migriert das Schema bei jedem Öffnen idempotent
+  (`CREATE TABLE IF NOT EXISTS`): `players(player_id, credits,
+  inventory_json, fitting_json)` und `orders(order_id AUTOINCREMENT, side,
+  owner_id, item_id, system_id, price_per_unit, quantity, created_at)` +
+  Index `idx_orders_item(item_id, system_id)`. Fitting und Inventar liegen
+  als JSON (Inventar deterministisch nach Item-ID sortiert, BTreeMap).
+  API: `ensure_player` (idempotent, `STARTING_CREDITS = 1000`), `player`,
+  `all_players`, `set_fitting`, `adjust_credits`/`adjust_inventory`
+  (transaktional; negativer Saldo/Bestand wird ruhig abgelehnt — alter
+  Stand zurückgegeben), `create_order` (validiert Seite/Preis/Menge →
+  `StoreError::InvalidOrder`), `orders_for` (sell aufsteigend / buy
+  absteigend nach Preis, dann Order-ID), `all_orders` und
+  `execute_sell_order` — der Markt-Kern: Inventar-Abzug, Order-Löschung und
+  Gutschrift laufen atomar in **einer** Transaktion; ruhige Ablehnung
+  (`Ok(None)`) bei unbekannter Order, buy-Seite, fremdem Ausführer oder
+  unzureichendem Inventar (kein Teil-Verkauf). `StoreError` (Sql /
+  InvalidOrder / FittingDecode / Io) mit manuellem `Display` (die Crate
+  nutzt kein `thiserror`).
+- **Tick-Loop (`net.rs`):** `ServerRunConfig` erhält das Feld
+  `world_store: SharedStore`. Beim `ClientConnected` legt die neue
+  `restore_player_account()` das Konto idempotent an und stellt das letzte
+  gültige Fitting wieder her — rückvalidiert gegen den Katalog (Effective-
+  Masse + `CombatWorld`); Persistenz-Fehler oder ein ungültiges gespeichertes
+  Fitting sind nicht fatal (nur `warn!`, das Startschiff bleibt aktiv).
+  Jedes gültige `UpdateFitting` wird vor der Übernahme auf dem Konto
+  gespeichert (`set_fitting`; ein DB-Fehler ist nicht fatal — das Fitting
+  gilt ab sofort trotzdem). Der Unit-Test-Harness (`WarpRig`) bekommt eine
+  frische `:memory:`-DB + `ensure_player(7)`.
+- **Server-Binary (`main.rs`):** `load_config` öffnet die Welt-DB
+  (`DEFAULT_WORLD_DB_FILE = "ragespace_world.db"`, relativ zum CWD) und
+  fail-fastet bei Fehlern mit Exit 1 (gleiches Muster wie Bind-Adresse und
+  Katalog); der Store geht in die Config und wird geloggt.
+- **Admin-API (`admin.rs`):** `AdminContext` erhält das Feld `world_store`
+  (`spawn()`-Signatur erweitert); vier neue Endpunkte: `GET
+  /api/world/players`, `GET /api/world/orders`, `POST /api/world/orders`
+  (JSON-Body) und `POST /api/world/orders/{order_id}/execute` (JSON-Body
+  `{"player_id":…}`). Fehler-Mapping: `InvalidOrder` → `400`, nicht
+  ausführbare Order → `409`, interne Fehler → `500`. Die Routen-Tabelle im
+  Modul-Doc ist entsprechend erweitert.
+- **Abhängigkeit (`Cargo.toml`):** `rusqlite = "0.44"` mit Feature
+  `bundled` (kompiliert SQLite in die Binaries — keine systemweite
+  Library nötig).
+- **Tests:** neu `tests/world_persistence.rs` (2 Tests, s. unten); die sechs
+  bestehenden Integrationstests erhalten eine frische `:memory:`-Welt-DB
+  (parallel-test-sicher, keine DB-Dateien im Repo).
+
+### Tests
+
+- **Rust (`cargo test --workspace`):** 107 passed / 0 failed, EXIT 0.
+  Neue Persistenz-Unit-Tests (6): idempotentes `ensure_player` +
+  Startguthaben, transaktionale Robustheit von Credits/Inventar (Ablehnung
+  negativer Bestände), Fitting-JSON-Roundtrip, Order-Einlegen/Lesen +
+  Validierung (Seite/Preis/Menge), atomarer `execute_sell_order`
+  (Gutschrift, Inventar-Abzug, Order-Löschung, Eigentümer-Prüfung, kein
+  Teil-Verkauf, buy-Seite nicht ausführbar), SQL-Fehler für unbekannte
+  Spieler.
+- **Neue Integrationstests `tests/world_persistence.rs` (2 Tests):**
+  (1) `udp_flow_legt_konto_an_und_persistiert_fitting` — echtes UDP:
+  Connect → das Konto taucht im geteilten Store mit `STARTING_CREDITS` auf;
+  gültiges `UpdateFitting` (3× `laser_01`) → `FittingResult ok=true` und
+  das Fitting liegt als JSON im Store (Roundtrip über `Store::player`).
+  (2) `admin_welt_endpunkte_verwalten_konten_und_markt_orders` — Admin-HTTP
+  über Roh-TCP/HTTP/1.1 (Muster wie `admin_api.rs`): Spielerliste (200;
+  Guthaben + Inventar), Order-Anlage (200) + ungültige Seite (400),
+  Orders-Liste, Execute als Eigentümer (200: `credits=100`,
+  `new_balance=STARTING_CREDITS+100`, Inventar 100→90), doppelter Vollzug
+  → 409, Order-Liste wieder leer.
+- **Clippy (`cargo clippy --workspace --all-targets`):** 0 Warnungen
+  (EXIT 0).
+- **Godot:** in diesem Schritt keine Skript-Änderungen — die Persistenz ist
+  rein serverseitig.
+
+### Design-Entscheidungen
+
+- **Account-Schlüssel = netcode-Client-ID (v0.5.1):** Konten existieren pro
+  Server-Instanz und Client-ID — kein Login, keine Cross-Server-Identität.
+  Die Client-ID wird aktuell aus der aktuellen Zeit abgeleitet (ms), ein
+  Reconnect erhält also eine neue ID; ein späteres Auth-/Session-System
+  ersetzt den Schlüssel ohne Schema-Änderung. Die Integrationstests
+  prüfen die Persistenz deshalb über den geteilten `Arc<Store>`-Handle
+  (den der Test-Thread direkt liest), nicht über einen Reconnect.
+- **Fitting-Wiederherstellung wird rückvalidiert:** das gespeicherte Fitting
+  wird nur aktiv, wenn `validate_fitting` gegen den aktuellen Katalog
+  besteht — ein Katalog-Wechsel kann keinen ungültigen Zustand auf das
+  Konto schmuggeln; das Startschiff bleibt als Fallback aktiv.
+- **Persistenz-Fehler sind nicht fatal:** ein DB-Fehler beim Connect/Fitting
+  wird nur geloggt (`warn!`/`error!`) — der Game-Loop läuft weiter (gleiche
+  Robustheits-Philosophie wie der belegte Admin-Port). Nur eine überhaupt
+  nicht öffnbare DB beendet das Binary fail-fast mit Exit 1.
+- **Markt-Kern transaktional:** `execute_sell_order` bündelt Inventar-Abzug,
+  Order-Löschung und Gutschrift in eine SQLite-Transaktion — keine
+  Teil-Verkäufe, keine Credits ohne Inventar. buy-Orders können angelegt und
+  gelistet werden; das eigentliche Matching mit Gegenpartei kommt mit der
+  v0.6-Ökonomie (Credit-Quellen/Senken, Stationsmärkte).
+- **`:memory:` in Tests:** alle Unit- und Integrationstests nutzen eine
+  frische In-Memory-DB — parallel-test-sicher und ohne DB-Dateien im Repo.
+
+### Bewusste Limits / Offene Punkte
+
+- Kein Order-Matching mit Gegenpartei: sell-Orders sind (vom Eigentümer)
+  ausführbar, buy-Orders werden nur gespeichert/gelistet — das
+  Buy/Sell-Matching folgt mit der v0.6-Ökonomie.
+- Kein Inventar-Einsammeln aus Wracks bisher (Wrack-Beute bleibt Modul-IDs
+  als Platzhalter, s. v0.4.1); `adjust_inventory` ist die API dafür.
+- Keine Credit-Quellen/Senken (Bergbau-/Missions-Belohnungen) — das
+  Startguthaben ist fix (`STARTING_CREDITS = 1000`).
+- Der Welt-DB-Pfad ist fest (`ragespace_world.db` relativ zum CWD); ein
+  `--world-db`-CLI-Flag folgt bei Bedarf. Die DB-Laufzeit-Artefakte
+  (`ragespace_world.db`, `*.db-wal`, `*.db-shm`) stehen in der
+  `.gitignore`.
+- Die Welt-Endpunkte haben keine Auth (wie die bestehende Admin-API —
+  per Default auf 127.0.0.1 gebunden).
+
+### Nächster Schritt
+
+- Roadmap Prompt 5.3 (`v0.5.2`): Admin-Web-Dashboard & Live-Administration
+  — Live-Steuerungs-Endpunkte (`GET /api/players`, `GET /api/sectors`,
+  `POST /api/players/{id}/kick`, `POST /api/broadcast`) und eine
+  eingebettete Web-Oberfläche (`GET /` auf `127.0.0.1:8080`).
+
 ## v0.5.0 — 22.12.2026 (Roadmap Prompt 5.1: „Sektoren & Area of Interest")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **99 passed,

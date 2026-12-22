@@ -3,3 +3,11 @@
 
 # Godot-Import-Cache (wird per `godot --headless --import` in godot/ erzeugt)
 godot/.godot/
+
+# Welt-DB des Dedikations-Servers (v0.5.1, Prompt 5.2): Laufzeit-Artefakt
+# (SQLite inkl. WAL-Nebendateien), nicht versionskontrollieren. Die DB
+# entsteht im CWD des Server-Prozesses — bei `cargo test` das Crate-Root
+# (Muster ohne Schrägstrich greift in jeder Tiefe).
+ragespace_world.db
+*.db-wal
+*.db-shm

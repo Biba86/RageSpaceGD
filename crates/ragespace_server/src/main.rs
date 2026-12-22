@@ -42,6 +42,14 @@
 //! `StopMining` beantwortet er mit `ServerMessage::CombatResult`. Das
 //! Vorlagen-Logging nennt zusätzlich die drei HP-Schichten pro Schiff
 //! sowie Kategorie/Schaden/Reichweite pro Modul.
+//!
+//! v0.5.1 (Prompt 5.2): Das Binary öffnet die Welt-DB
+//! (`ragespace_world.db`, siehe [`ragespace_server::persistence::Store`])
+//! und gibt sie als geteilten Store in die Server-Konfiguration über —
+//! Spielerkonten (Credits/Inventar/letztes gültiges Fitting) und
+//! Markt-Orders überleben Server-Neustarts; ein Start mit nicht
+//! öffnbarer DB endet sauber mit Exit 1 (Fail-fast wie bei Bind-Adresse
+//! und Katalog).
 //
 //! ## CLI
 //
@@ -60,6 +68,7 @@ use ragespace_server::admin::DEFAULT_ADMIN_BIND_ADDR;
 use ragespace_server::net::{
     run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS, DEFAULT_SHIP_ID,
 };
+use ragespace_server::persistence::{Store, DEFAULT_WORLD_DB_FILE};
 use ragespace_shared::templates::GameCatalog;
 
 fn main() {
@@ -211,6 +220,8 @@ fn resolve_assets_dir() -> PathBuf {
 /// ausgewählt und als `initial_ship` mitgegeben.
 /// v0.4.0: Der Katalog wird zusätzlich geklont in die Config übergeben
 /// (serverautoritative Fitting-Validierung, siehe `crate::net::run`).
+/// v0.5.1 (Prompt 5.2): Die Welt-DB (`DEFAULT_WORLD_DB_FILE`) wird hier
+/// geöffnet/migriert und als `world_store` mitgegeben.
 fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
@@ -225,6 +236,17 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     // v0.1.4: Das Binary besitzt das Shutdown-Flag; der Admin-Endpunkt
     // `POST /api/control/shutdown` setzt es, damit der Tick-Loop sauber endet.
     let shutdown_flag = Arc::new(AtomicBool::new(false));
+    // v0.5.1 (Prompt 5.2): Welt-DB (Spielerkonten + Markt-Orders) öffnen
+    // und idempotent migrieren — Fail-fast wie bei Bind-Adresse und
+    // Katalog: eine nicht öffnbare DB beendet den Start mit Exit 1.
+    let world_store = Arc::new(
+        Store::open(DEFAULT_WORLD_DB_FILE)
+            .map_err(|err| format!("Welt-DB '{DEFAULT_WORLD_DB_FILE}' nicht öffnbar: {err}"))?,
+    );
+    info!(
+        file = DEFAULT_WORLD_DB_FILE,
+        "Welt-DB geöffnet (Spielerkonten + Markt-Orders)"
+    );
     Ok(ServerRunConfig {
         bind_addr,
         max_clients: DEFAULT_MAX_CLIENTS,
@@ -250,6 +272,10 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
         // Fitting-Validierung (`validate_fitting`) — geklont, damit `run`
         // unabhängig vom Katalog in `main` lebt.
         catalog: catalog.clone(),
+        // v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt
+        // (Spielerkonten + Markt-Orders), geteilt mit Tick-Loop und
+        // Admin-Handlern.
+        world_store,
     })
 }
 

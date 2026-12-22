@@ -125,6 +125,12 @@ fn spawn_server(
             // v0.4.0 (Prompt 4.1): Katalog für die
             // serverautoritative Fitting-Validierung.
             catalog,
+            // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB (parallel-
+            // test-sicher, keine DB-Dateien im Repo).
+            world_store: Arc::new(
+                ragespace_server::persistence::Store::open(":memory:")
+                    .expect("In-Memory-Welt-DB muss öffnen"),
+            ),
         };
         run(cfg).map_err(|err| err.to_string())
     });

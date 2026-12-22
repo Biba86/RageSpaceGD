@@ -50,6 +50,15 @@
 //! [`ServerMessage::WorldSnapshot`] wird pro Empfänger-Client
 //! zone-gefiltert gebaut und trägt `system_id`/`zone_id` der
 //! abgebildeten Zone.
+//!
+//! v0.5.1 (Prompt 5.2): SQLite-Persistenz der Server-Welt —
+//! [`ServerRunConfig::world_store`] trägt den geteilten
+//! [`crate::persistence::Store`] (Spielerkonten: Credits/Inventar/
+//! letztes gültiges Fitting + Markt-Orders). Beim Client-Connect wird
+//! das Konto idempotent angelegt und das letzte gültige Fitting
+//! wiederhergestellt; jedes erfolgreiche `UpdateFitting` wird auf dem
+//! Konto gespeichert. Die Admin-API bekommt Welt-Endpunkte
+//! (`/api/world/*`, siehe [`crate::admin`]).
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -69,6 +78,7 @@ use ragespace_shared::{
 
 use crate::admin;
 use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
+use crate::persistence::SharedStore;
 
 /// Server-Tickrate in Hertz.
 pub const TICK_HZ: u32 = 30;
@@ -132,6 +142,14 @@ pub struct ServerRunConfig {
     /// Modul-ID hier nach (Masse, Slot-Typ, Powergrid/CPU/Capacitor).
     /// Eigener Besitz, damit [`run`] unabhängig von `main` lebt.
     pub catalog: GameCatalog,
+    /// v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt
+    /// (Spielerkonten: Credits/Inventar/letztes gültiges Fitting +
+    /// Markt-Orders; siehe [`crate::persistence`]). Wird mit dem
+    /// Tick-Loop geteilt (Connect: Konto anlegen + Fitting
+    /// wiederherstellen; gültiges `UpdateFitting`: speichern) und mit
+    /// den Admin-Handlern (Welt-Endpunkte in [`crate::admin`]).
+    /// Produktion: Dateisystem-DB; Integrationstests: `":memory:"`.
+    pub world_store: SharedStore,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -196,11 +214,16 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // fatal — der Server braucht für den Client-Start primär UDP; ein
     // belegter Admin-Port (z. B. 8080 von einer anderen App) erzeugt nur
     // ein Warn, der Game-Loop läuft trotzdem.
+    // v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt —
+    // wird mit dem Tick-Loop (Connect/UpdateFitting) und den
+    // Admin-Handlern (Welt-Endpunkte `/api/world/*`) geteilt.
+    let world_store = Arc::clone(&cfg.world_store);
     let admin_state = admin::new_shared_state();
     let admin_handle = match cfg.admin_bind_addr {
         Some(bind_addr) => match admin::spawn(
             bind_addr,
             Arc::clone(&admin_state),
+            Arc::clone(&world_store),
             cfg.shutdown_flag.clone(),
             cfg.bound_admin_addr_tx.clone(),
         ) {
@@ -313,6 +336,16 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     // Startschiff-Vorlage (Schild/Panzerung/Rumpf).
                     combat.ensure_ship(client_id, &cfg.initial_ship);
                     info!(client_id, ship = %cfg.initial_ship.id, "Client verbunden");
+                    // v0.5.1 (Prompt 5.2): Spielerkonto idempotent anlegen
+                    // und das letzte gültige Fitting wiederherstellen.
+                    restore_player_account(
+                        &world_store,
+                        client_id,
+                        &cfg.initial_ship,
+                        &cfg.catalog,
+                        &mut ship_templates,
+                        &mut combat,
+                    );
                 }
                 ServerEvent::ClientDisconnected { client_id, reason } => {
                     ship_states.remove(&client_id);
@@ -341,6 +374,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 base_ship: &cfg.initial_ship,
                 ship_templates: &mut ship_templates,
                 combat: &mut combat,
+                world_store: &world_store,
                 ship_states: &mut ship_states,
             };
             handle_client_messages(&mut server, &positions, &mut ctx);
@@ -451,6 +485,49 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// v0.5.1 (Prompt 5.2): Legt beim Client-Connect das Spielerkonto
+/// idempotent an und stellt das letzte gültige Fitting wieder her
+/// (Effective-Masse der Vorlage + Kampfschaden-Welt). Fehler der
+/// Persistenz-Schicht oder ein ungültiges gespeichertes Fitting sind
+/// nicht fatal: das Startschiff bleibt dann unverändert aktiv
+/// (nur `warn!`-/`error!`-Log).
+fn restore_player_account(
+    world_store: &SharedStore,
+    client_id: u64,
+    base_ship: &ShipTemplate,
+    catalog: &GameCatalog,
+    ship_templates: &mut HashMap<u64, ShipTemplate>,
+    combat: &mut CombatWorld,
+) {
+    let record = match world_store.ensure_player(client_id as i64) {
+        Ok(record) => record,
+        Err(err) => {
+            warn!(client_id, %err, "Spielerkonto konnte nicht angelegt werden");
+            return;
+        }
+    };
+    let Some(fitting) = record.fitting else {
+        // Nie ein gültiges Fitting gespeichert — Startschiff bleibt.
+        return;
+    };
+    match validate_fitting(base_ship, &fitting, catalog) {
+        Ok(stats) => {
+            if let Some(template) = ship_templates.get_mut(&client_id) {
+                template.mass_kg = stats.mass_kg;
+            }
+            combat.set_fitting(client_id, fitting);
+            info!(client_id, "Gespeichertes Fitting wiederhergestellt");
+        }
+        Err(err) => {
+            warn!(
+                client_id,
+                %err,
+                "Gespeichertes Fitting ist ungültig – Startschiff bleibt aktiv"
+            );
+        }
+    }
+}
+
 /// v0.4.1 (Prompt 4.2): Gebündelter mutabler Kontext für die
 /// Nachrichten-Verarbeitung.
 ///
@@ -479,6 +556,9 @@ struct MessageContext<'a> {
     /// v0.4.1: serverautoritative Kampfschaden-Welt (HP-Kaskade,
     /// Ziel-Locks, Bergbau, Wracks).
     combat: &'a mut CombatWorld,
+    /// v0.5.1 (Prompt 5.2): SQLite-Store der Server-Welt — jedes
+    /// gültige `UpdateFitting` wird auf dem Spielerkonto gespeichert.
+    world_store: &'a SharedStore,
 }
 
 /// v0.4.1 (Prompt 4.2): Baut die Positions-Map (Entity-ID ->
@@ -634,6 +714,17 @@ fn handle_raw_message(
                     // übernimmt das gültige Fitting — Waffen und
                     // Bergbau-Laser werden bei `FireWeapons`/
                     // `StartMining` per ID im Katalog nachgeschlagen.
+                    // v0.5.1 (Prompt 5.2): Vor der Übernahme auf dem
+                    // Spielerkonto persistent speichern (Reconnect
+                    // stellt es wieder her); ein DB-Fehler ist nicht
+                    // fatal — das Fitting gilt ab sofort trotzdem.
+                    if let Err(err) = ctx.world_store.set_fitting(client_id as i64, &fitting) {
+                        warn!(
+                            client_id,
+                            %err,
+                            "Fitting konnte nicht persistent gespeichert werden"
+                        );
+                    }
                     ctx.combat.set_fitting(client_id, fitting);
                     debug!(
                         client_id,
@@ -940,6 +1031,12 @@ mod tests {
     // Welt-Koordinaten (Vec3) für den Effective-Masse-Physik-Test (4.1).
     use glam::Vec3;
 
+    /// v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB pro Test
+    /// (keine DB-Dateien im Repo, parallel-test-sicher).
+    fn test_world_store() -> SharedStore {
+        Arc::new(crate::persistence::Store::open(":memory:").expect("In-Memory-DB muss öffnen"))
+    }
+
     /// v0.2.1: Echtes Startschiff aus `assets_data/` (CWD-unabhängig
     /// über `CARGO_MANIFEST_DIR`).
     fn test_ship_template() -> ShipTemplate {
@@ -975,6 +1072,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
+            world_store: test_world_store(),
         };
         let result = run(cfg);
         assert!(
@@ -999,6 +1098,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
+            world_store: test_world_store(),
         };
         assert!(run(cfg).is_err(), "Bind auf belegten Port muss fehlschlagen");
     }
@@ -1022,6 +1123,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
+            world_store: test_world_store(),
         };
         let result = run(cfg);
         assert!(
@@ -1093,6 +1196,8 @@ mod tests {
         base_ship: ShipTemplate,
         ship_templates: HashMap<u64, ShipTemplate>,
         ship_states: HashMap<u64, ShipPhysicsState>,
+        /// v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB pro Harness.
+        world_store: SharedStore,
     }
 
     impl WarpRig {
@@ -1114,7 +1219,15 @@ mod tests {
                 base_ship,
                 ship_templates: HashMap::new(),
                 ship_states: HashMap::new(),
+                // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
+                world_store: test_world_store(),
             };
+            // Spielerkonto des Harness-Clients anlegen — wie der echte
+            // Run-Loop beim Client-Connect (`ensure_player`), damit ein
+            // gültiges `UpdateFitting` persistent gespeichert werden kann.
+            rig.world_store
+                .ensure_player(7)
+                .expect("In-Memory-Konto muss angelegt werden");
             // Schiff des Clients in der Startzone registrieren
             // (start_zone: sol_alpha / sol_alpha_belt) — wie der
             // echte Run-Loop beim Client-Connect (`ensure_ship`).
@@ -1136,6 +1249,7 @@ mod tests {
                 base_ship: &self.base_ship,
                 ship_templates: &mut self.ship_templates,
                 combat: &mut self.combat,
+                world_store: &self.world_store,
                 ship_states: &mut self.ship_states,
             };
             handle_raw_message(&mut self.server, 7, &raw, &positions, &mut ctx);

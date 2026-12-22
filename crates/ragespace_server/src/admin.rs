@@ -22,9 +22,16 @@
 //! | `GET` | `/api/health` | `{"status":"ok","version":"v0.1.4","uptime_secs":<f64>}` |
 //! | `GET` | `/api/stats` | `{"tick_hz":30,"actual_tick_hz":<f64>,"total_ticks":<u64>,"connected_clients":<usize>}` |
 //! | `POST` | `/api/control/shutdown` | `{"status":"shutting_down"}` — setzt das gemeinsame Flag |
+//! | `GET` | `/api/world/players` | Liste aller Spielerkonten (v0.5.1) |
+//! | `GET` | `/api/world/orders` | Liste aller offenen Markt-Orders (v0.5.1) |
+//! | `POST` | `/api/world/orders` | Neue Markt-Order anlegen (JSON-Body; v0.5.1) |
+//! | `POST` | `/api/world/orders/{order_id}/execute` | sell-Order des Eigentümers ausführen (JSON-Body `{"player_id":<i64>}`; v0.5.1) |
 //!
 //! Ohne konfiguriertes `shutdown_flag` antwortet der Shutdown-Endpunkt mit
-//! `503` und `{"status":"no_shutdown_flag"}`.
+//! `503` und `{"status":"no_shutdown_flag"}`. Die Welt-Endpunkte
+//! (v0.5.1, Prompt 5.2) lesen/schreiben den geteilten
+//! [`crate::persistence::Store`] (SQLite): ungültige Order-Eingaben liefern
+//! `400`, nicht ausführbare Orders `409`, interne Fehler `500`.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,15 +40,16 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
 use crate::net::TICK_HZ;
+use crate::persistence::{OrderRecord, PlayerRecord, SharedStore, StoreError};
 
 /// Server-Version, wie sie die Telemetrie-Endpunkte melden.
 pub const SERVER_VERSION: &str = "v0.1.4";
@@ -88,12 +96,17 @@ pub fn new_shared_state() -> SharedAdminState {
 }
 
 /// Clone-fähiger Kontext für die axum-Handler: der geteilte Telemetrie-Zustand
-/// ([`SharedAdminState`]) plus das bestehende `Arc<AtomicBool>`-Shutdown-Flag
-/// (geteilt mit dem Tick-Loop aus [`crate::net::ServerRunConfig`]).
+/// ([`SharedAdminState`]), der geteilte Welt-Store ([`SharedStore`], v0.5.1)
+/// plus das bestehende `Arc<AtomicBool>`-Shutdown-Flag (geteilt mit dem
+/// Tick-Loop aus [`crate::net::ServerRunConfig`]).
 #[derive(Clone)]
 pub struct AdminContext {
     /// Geteilter Telemetrie-Zustand (Read-Lock in den Handlern).
     pub state: SharedAdminState,
+    /// v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt
+    /// (Spielerkonten + Markt-Orders) für die Welt-Endpunkte
+    /// (`/api/world/*`).
+    pub world_store: SharedStore,
     /// Gemeinsames Shutdown-Flag; `None`, falls der Server ohne Flag läuft.
     pub shutdown_flag: Option<Arc<AtomicBool>>,
 }
@@ -144,9 +157,13 @@ impl Drop for AdminHandle {
 /// scheitern. Ab v0.3.1 (Prompt 3.2) stuft [`crate::net::run`] diesen Fehler
 /// nicht mehr als fatal ein: ein belegter Admin-Port erzeugt nur ein `warn!`,
 /// der UDP-Game-Loop läuft ohne HTTP-API weiter.
+///
+/// v0.5.1 (Prompt 5.2): `world_store` ist der geteilte SQLite-Store der
+/// Server-Welt, den die Welt-Endpunkte (`/api/world/*`) lesen/schreiben.
 pub fn spawn(
     bind_addr: SocketAddr,
     state: SharedAdminState,
+    world_store: SharedStore,
     shutdown_flag: Option<Arc<AtomicBool>>,
     bound_addr_tx: Option<mpsc::Sender<SocketAddr>>,
 ) -> Result<AdminHandle, Box<dyn std::error::Error>> {
@@ -161,6 +178,7 @@ pub fn spawn(
 
     let ctx = AdminContext {
         state,
+        world_store,
         shutdown_flag,
     };
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -195,6 +213,16 @@ pub fn spawn(
                     .route("/api/health", get(health))
                     .route("/api/stats", get(stats))
                     .route("/api/control/shutdown", post(control_shutdown))
+                    // v0.5.1 (Prompt 5.2): Welt-Endpunkte (SQLite-Store).
+                    .route("/api/world/players", get(world_players))
+                    .route(
+                        "/api/world/orders",
+                        get(world_orders).post(world_create_order),
+                    )
+                    .route(
+                        "/api/world/orders/{order_id}/execute",
+                        post(world_execute_order),
+                    )
                     .with_state(ctx);
                 let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
                     // Auf das Signal aus `AdminHandle::shutdown`/`Drop` warten.
@@ -257,6 +285,121 @@ async fn stats(State(ctx): State<AdminContext>) -> Json<StatsResponse> {
         total_ticks: state.total_ticks,
         connected_clients: state.connected_clients,
     })
+}
+
+/// v0.5.1 (Prompt 5.2): Fehlerantwort der Welt-Endpunkte
+/// (`400` ungültige Eingabe, `409` nicht ausführbar, `500` intern).
+#[derive(Serialize)]
+struct ErrorResponse {
+    error: String,
+}
+
+/// v0.5.1 (Prompt 5.2): JSON-Body von `POST /api/world/orders`.
+#[derive(Deserialize)]
+struct CreateOrderRequest {
+    /// `"sell"` oder `"buy"`.
+    side: String,
+    /// Account des Order-Erstellers (netcode-Client-ID).
+    owner_id: i64,
+    /// Item-ID (z. B. `"ore"`).
+    item_id: String,
+    /// System-ID des Marktplatzes (z. B. `"sol_alpha"`).
+    system_id: String,
+    /// Preis pro Einheit in Credits (>= 0).
+    price_per_unit: i64,
+    /// Order-Menge (> 0).
+    quantity: i64,
+}
+
+/// v0.5.1 (Prompt 5.2): JSON-Body von
+/// `POST /api/world/orders/{order_id}/execute`.
+#[derive(Deserialize)]
+struct ExecuteOrderRequest {
+    /// Ausführender Account — muss der Eigentümer der Order sein.
+    player_id: i64,
+}
+
+/// Mappt einen [`StoreError`] auf die passende HTTP-Antwort:
+/// Eingabefehler (`InvalidOrder`) -> `400`, alles andere -> `500`.
+fn store_error_response(err: StoreError) -> (StatusCode, Json<ErrorResponse>) {
+    match err {
+        StoreError::InvalidOrder(msg) => {
+            (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: msg }))
+        }
+        other => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: other.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `GET /api/world/players` — alle Spielerkonten (v0.5.1, Prompt 5.2).
+async fn world_players(
+    State(ctx): State<AdminContext>,
+) -> Result<Json<Vec<PlayerRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    ctx.world_store
+        .all_players()
+        .map(Json)
+        .map_err(store_error_response)
+}
+
+/// `GET /api/world/orders` — alle offenen Markt-Orders (v0.5.1).
+async fn world_orders(
+    State(ctx): State<AdminContext>,
+) -> Result<Json<Vec<OrderRecord>>, (StatusCode, Json<ErrorResponse>)> {
+    ctx.world_store
+        .all_orders()
+        .map(Json)
+        .map_err(store_error_response)
+}
+
+/// `POST /api/world/orders` — legt eine Markt-Order an (v0.5.1).
+/// Ungültige Eingabe (Seite/Preis/Menge) -> `400`.
+async fn world_create_order(
+    State(ctx): State<AdminContext>,
+    Json(request): Json<CreateOrderRequest>,
+) -> Result<Json<OrderRecord>, (StatusCode, Json<ErrorResponse>)> {
+    ctx.world_store
+        .create_order(
+            &request.side,
+            request.owner_id,
+            &request.item_id,
+            &request.system_id,
+            request.price_per_unit,
+            request.quantity,
+        )
+        .map(Json)
+        .map_err(store_error_response)
+}
+
+/// `POST /api/world/orders/{order_id}/execute` — führt eine sell-Order
+/// aus (v0.5.1): Inventar-Abzug, Order-Löschung und Gutschrift laufen
+/// atomar in einer SQLite-Transaktion. `409`, wenn die Order nicht
+/// ausführbar ist (unbekannt, buy-Seite, fremder Ausführer oder
+/// Inventar unzureichend).
+async fn world_execute_order(
+    State(ctx): State<AdminContext>,
+    Path(order_id): Path<i64>,
+    Json(request): Json<ExecuteOrderRequest>,
+) -> Result<Json<crate::persistence::OrderExecution>, (StatusCode, Json<ErrorResponse>)> {
+    match ctx
+        .world_store
+        .execute_sell_order(order_id, request.player_id)
+    {
+        Ok(Some(execution)) => Ok(Json(execution)),
+        Ok(None) => Err((
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: format!(
+                    "Order {order_id} nicht ausführbar (unbekannt, buy-Seite, \
+                     fremder Ausführer oder Inventar unzureichend)"
+                ),
+            }),
+        )),
+        Err(err) => Err(store_error_response(err)),
+    }
 }
 
 /// `POST /api/control/shutdown` — setzt das gemeinsame Shutdown-Flag, das der

@@ -32,6 +32,11 @@ tokio = { version = "1", features = [
 serde_json = "1"
 # Typisierte JSON-Antwort-Structs (#[derive(Serialize)]) fuer die Admin-API.
 serde = { version = "1", features = ["derive"] }
+# Persistenz (v0.5.1, Prompt 5.2): SQLite — Spielerkonten (Credits,
+# Inventar, letztes gueltiges Fitting) und Markt-Orders liegen in einer
+# transaktionalen DB-Datei (`ragespace_world.db`, Tests: ":memory:").
+# `bundled` kompiliert SQLite mit (keine systemweite Library noetig).
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Welt-Koordinaten (Vec3): ab v0.4.1 (Prompt 4.2) Main-Code-Bedarf —
 # Asteroiden-/Wrack-Positionen und Reichweiten der Kampfschaden-Welt;
 # zusätzlich von den Integrationstests (World-Snapshot, 2.3) genutzt.

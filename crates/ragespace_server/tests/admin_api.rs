@@ -88,6 +88,12 @@ fn admin_api_health_stats_und_shutdown() {
                 "/../../assets_data"
             ))
             .expect("assets_data/ muss parsebar sein"),
+            // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB (parallel-
+            // test-sicher, keine DB-Dateien im Repo).
+            world_store: Arc::new(
+                ragespace_server::persistence::Store::open(":memory:")
+                    .expect("In-Memory-Welt-DB muss öffnen"),
+            ),
         };
         run(cfg).map_err(|err| err.to_string())
     });
