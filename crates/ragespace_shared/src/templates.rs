@@ -10,6 +10,11 @@
 //
 //! RON ("Rusty Object Notation") ist ein Serde-Format: dieselben Structs
 //! bleiben für JSON/TOML etc. wiederverwendbar, sobald Bedarf besteht.
+//!
+//! v0.4.1 (Prompt 4.2): [`ShipTemplate`] trägt die maximalen
+//! Trefferpunkte der drei Kampfschichten (Schild/Panzerung/Rumpf);
+//! [`ModuleTemplate`] trägt die Funktion ([`ModuleKind`], Schaden,
+//! Reichweite) für Waffen und Bergbau-Laser.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,6 +34,29 @@ pub enum SlotType {
     Mid,
     /// Low-Slots (Innenhülle, z. B. Antriebe oder Versorgung).
     Low,
+}
+
+/// Funktionale Kategorie eines Moduls (Prompt 4.2, v0.4.1).
+//
+/// Steuert, wie die serverseitige `CombatWorld` das Modul behandelt:
+/// Waffen feuern auf Schiffe (`damage` pro Schuss), Bergbau-Laser
+/// bauen Asteroiden ab (`damage` Trefferpunkte pro Sekunde).
+/// [`ModuleKind::Utility`]-Module (Serde-Default) haben keine
+/// Kampf- oder Bauwirkung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ModuleKind {
+    /// Waffe: feuert mit `damage` Schaden pro Schuss auf Schiffe
+    /// (verbraucht `capacitor_cost_gj` aus dem Capacitor, max.
+    /// Reichweite `range_m`).
+    Weapon,
+    /// Bergbau-Laser: baut Asteroiden mit `damage` Trefferpunkten pro
+    /// Sekunde ab (max. Reichweite `range_m`).
+    Mining,
+    /// Utility-/Versorgungsmodul ohne Kampf- oder Bauwirkung.
+    /// Serde-Default: ein in der `.ron`-Datei fehlendes `module_kind`
+    /// zählt als `Utility` (Rückwärtskompatibilität).
+    #[default]
+    Utility,
 }
 
 /// Slot-Layout: Anzahl der verfügbaren Slots pro Kategorie.
@@ -68,6 +96,16 @@ pub struct ShipTemplate {
     pub cpu_tf: f32,
     /// Capacitor-Puffer in Giga-Joule.
     pub capacitor_gj: f32,
+    /// Maximale Schild-Trefferpunkte (Prompt 4.2, v0.4.1): 1. Schicht
+    /// der Schadens-Kaskade Schild -> Panzerung -> Rumpf (siehe
+    /// [`crate::combat`]). Pflichtfeld — eine Vorlage ohne die drei
+    /// Felder scheitert beim Laden (Fail-fast wie bei allen anderen).
+    pub max_shield_hp: f32,
+    /// Maximale Panzerungs-Trefferpunkte (2. Schicht der Kaskade).
+    pub max_armor_hp: f32,
+    /// Maximale Rumpf-Trefferpunkte (3. Schicht); bei 0 ist das Schiff
+    /// zerstört und droppt ein Wrack (Loot-Container).
+    pub max_hull_hp: f32,
     /// Verfügbare Fitting-Slots.
     pub slots: ShipSlots,
 }
@@ -108,6 +146,22 @@ pub struct ModuleTemplate {
     /// Massenangabe bleiben rückwärtskompatibel.
     #[serde(default)]
     pub mass_kg: f32,
+    /// Funktionale Kategorie (Prompt 4.2, v0.4.1): Waffe / Bergbau /
+    /// Utility. Dank `#[serde(default)]` zählt ein fehlendes Feld als
+    /// [`ModuleKind::Utility`] — bestehende `.ron`-Dateien bleiben
+    /// rückwärtskompatibel.
+    #[serde(default)]
+    pub module_kind: ModuleKind,
+    /// Schaden: bei [`ModuleKind::Weapon`] pro Schuss, bei
+    /// [`ModuleKind::Mining`] Trefferpunkte pro Sekunde.
+    /// `#[serde(default)]` => 0.0 (wirkungslos).
+    #[serde(default)]
+    pub damage: f32,
+    /// Effektiv-Reichweite in Metern (Waffe: Zielentfernung zum Schiff;
+    /// Bergbau-Laser: Entfernung zum Asteroiden). `#[serde(default)]`
+    /// => 0.0 (nur in 0 m Entfernung wirkbar).
+    #[serde(default)]
+    pub range_m: f32,
 }
 
 impl ModuleTemplate {
@@ -120,6 +174,18 @@ impl ModuleTemplate {
     pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
         let text = std::fs::read_to_string(path)?;
         Self::from_ron_str(&text)
+    }
+
+    /// `true`, wenn das Modul eine Waffe ist (Prompt 4.2): feuert mit
+    /// `damage` Schaden pro Schuss auf Schiffe.
+    pub fn is_weapon(&self) -> bool {
+        self.module_kind == ModuleKind::Weapon
+    }
+
+    /// `true`, wenn das Modul ein Bergbau-Laser ist (Prompt 4.2):
+    /// baut Asteroiden mit `damage` Trefferpunkten pro Sekunde ab.
+    pub fn is_mining(&self) -> bool {
+        self.module_kind == ModuleKind::Mining
     }
 }
 
@@ -265,6 +331,9 @@ mod tests {
         powergrid_mw: 5.0,
         cpu_tf: 1.0,
         capacitor_gj: 10.0,
+        max_shield_hp: 100.0,
+        max_armor_hp: 200.0,
+        max_hull_hp: 300.0,
         slots: (high: 1, mid: 2, low: 3),
     )"#;
 
@@ -281,6 +350,10 @@ mod tests {
         assert_eq!(tpl.powergrid_mw, 5.0);
         assert_eq!(tpl.cpu_tf, 1.0);
         assert_eq!(tpl.capacitor_gj, 10.0);
+        // v0.4.1 (Prompt 4.2): Maximalwerte der drei Kampfschichten.
+        assert_eq!(tpl.max_shield_hp, 100.0);
+        assert_eq!(tpl.max_armor_hp, 200.0);
+        assert_eq!(tpl.max_hull_hp, 300.0);
         assert_eq!(tpl.slots, ShipSlots { high: 1, mid: 2, low: 3 });
     }
 
@@ -300,6 +373,13 @@ mod tests {
         assert_eq!(module.powergrid_usage_mw, 2.5);
         assert_eq!(module.cpu_usage_tf, 0.5);
         assert_eq!(module.capacitor_cost_gj, 1.0);
+        // v0.4.1 (Prompt 4.2): Ohne Angabe gelten die Default-Werte
+        // (Utility, kein Schaden, Reichweite 0) — Rückwärtskompatibilität.
+        assert_eq!(module.module_kind, ModuleKind::Utility);
+        assert_eq!(module.damage, 0.0);
+        assert_eq!(module.range_m, 0.0);
+        assert!(!module.is_weapon());
+        assert!(!module.is_mining());
     }
 
     #[test]
@@ -316,6 +396,11 @@ mod tests {
         assert!(tpl.powergrid_mw > 0.0);
         assert!(tpl.cpu_tf > 0.0);
         assert!(tpl.capacitor_gj > 0.0);
+        // v0.4.1 (Prompt 4.2): Die Start-Fregatte trägt volle
+        // Kampfschicht-Werte (Schild/Panzerung/Rumpf > 0).
+        assert!(tpl.max_shield_hp > 0.0);
+        assert!(tpl.max_armor_hp > 0.0);
+        assert!(tpl.max_hull_hp > 0.0);
         assert_eq!(tpl.slots, ShipSlots { high: 3, mid: 2, low: 4 });
     }
 
@@ -335,6 +420,11 @@ mod tests {
             (module.mass_kg - 2500.0).abs() < 1e-3,
             "laser_01 muss mass_kg: 2500.0 tragen"
         );
+        // v0.4.1 (Prompt 4.2): laser_01 ist eine Waffe mit Schaden
+        // und Reichweite.
+        assert!(module.is_weapon(), "laser_01 muss ModuleKind::Weapon sein");
+        assert!(module.damage > 0.0, "laser_01 muss damage > 0 haben");
+        assert!(module.range_m > 0.0, "laser_01 muss range_m > 0 haben");
     }
 
     #[test]
@@ -342,7 +432,8 @@ mod tests {
         let catalog = GameCatalog::load_from_dir(ASSETS_DIR)
             .expect("assets_data/ mit ships/ und modules/ muss ladbar sein");
         assert_eq!(catalog.ship_count(), 1);
-        assert_eq!(catalog.module_count(), 1);
+        // v0.4.1 (Prompt 4.2): laser_01 + mining_laser_01.
+        assert_eq!(catalog.module_count(), 2);
         assert_eq!(
             catalog.ship("frigate_01").expect("frigate_01 muss im Katalog sein").name,
             "Light Frigate Mk I"
@@ -351,6 +442,11 @@ mod tests {
             catalog.module("laser_01").expect("laser_01 muss im Katalog sein").slot_type,
             SlotType::High
         );
+        let mining = catalog
+            .module("mining_laser_01")
+            .expect("mining_laser_01 muss im Katalog sein");
+        assert!(mining.is_mining(), "mining_laser_01 muss ModuleKind::Mining sein");
+        assert!(mining.damage > 0.0, "mining_laser_01 muss damage > 0 haben");
         assert!(catalog.ship("gibt_es_nicht").is_none());
         assert!(catalog.module("gibt_es_nicht").is_none());
     }
@@ -396,5 +492,45 @@ mod tests {
         )
         .expect("RON mit mass_kg muss parsen");
         assert!((mit_masse.mass_kg - 2500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn module_kind_schaden_und_reichweite_sind_ron_felder() {
+        // v0.4.1 (Prompt 4.2): Explizite Angaben werden übernommen …
+        let waffe = ModuleTemplate::from_ron_str(
+            r#"(
+                id: "blaster_01",
+                name: "Blaster I",
+                slot_type: High,
+                powergrid_usage_mw: 3.0,
+                cpu_usage_tf: 0.2,
+                capacitor_cost_gj: 1.5,
+                module_kind: Weapon,
+                damage: 40.0,
+                range_m: 2500.0,
+            )"#,
+        )
+        .expect("RON mit module_kind muss parsen");
+        assert_eq!(waffe.module_kind, ModuleKind::Weapon);
+        assert!(waffe.is_weapon());
+        assert!(!waffe.is_mining());
+        assert_eq!(waffe.damage, 40.0);
+        assert_eq!(waffe.range_m, 2500.0);
+
+        // … und fehlende Angaben fallen auf die Default-Werte zurück.
+        let utility = ModuleTemplate::from_ron_str(
+            r#"(
+                id: "schild_relaiss",
+                name: "Schild-Relais",
+                slot_type: Mid,
+                powergrid_usage_mw: 5.0,
+                cpu_usage_tf: 0.1,
+                capacitor_cost_gj: 0.0,
+            )"#,
+        )
+        .expect("RON ohne module_kind muss parsen");
+        assert_eq!(utility.module_kind, ModuleKind::Utility);
+        assert!(!utility.is_weapon());
+        assert!(!utility.is_mining());
     }
 }

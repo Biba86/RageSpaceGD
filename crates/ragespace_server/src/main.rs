@@ -34,6 +34,14 @@
 //! `ServerRunConfig` über (`catalog`) — der Server validiert
 //! `ClientMessage::UpdateFitting` strikt gegen Schiffsvorlage und
 //! Modul-Katalog; das Modul-Logging nennt jetzt auch die Masse.
+//!
+//! v0.4.1 (Prompt 4.2): Der Server betreibt die serverautoritative
+//! `CombatWorld` (Schaden-Kaskade Schild -> Panzerung -> Rumpf,
+//! Zerstörung + Wracks, Bergbau-Laser gegen Asteroiden); die neuen
+//! Client-Nachrichten `LockTarget` / `FireWeapons` / `StartMining` /
+//! `StopMining` beantwortet er mit `ServerMessage::CombatResult`. Das
+//! Vorlagen-Logging nennt zusätzlich die drei HP-Schichten pro Schiff
+//! sowie Kategorie/Schaden/Reichweite pro Modul.
 //
 //! ## CLI
 //
@@ -90,6 +98,11 @@ fn main() {
             name = %ship.name,
             mass_kg = ship.mass_kg,
             max_thrust_n = ship.max_thrust_n,
+            // v0.4.1 (Prompt 4.2): Die drei HP-Schichten der
+            // Schadens-Kaskade (Schild -> Panzerung -> Rumpf).
+            max_shield_hp = ship.max_shield_hp,
+            max_armor_hp = ship.max_armor_hp,
+            max_hull_hp = ship.max_hull_hp,
             "Schiffsvorlage geladen"
         );
     }
@@ -102,6 +115,11 @@ fn main() {
             // des Schiffes (Leermasse + Modulmassen). `f64::from`, weil
             // `tracing::Value` nicht für `f32` implementiert ist.
             mass_kg = f64::from(module.mass_kg),
+            // v0.4.1 (Prompt 4.2): Funktionale Kategorie + Kampfwerte
+            // (Waffe: Schaden pro Schuss; Bergbau-Laser: TP pro Sekunde).
+            module_kind = ?module.module_kind,
+            damage = f64::from(module.damage),
+            range_m = f64::from(module.range_m),
             "Modulvorlage geladen"
         );
     }

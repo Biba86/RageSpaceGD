@@ -27,6 +27,13 @@
     cpu_tf: 5.0,
     // Capacitor-Puffer in GJ (Energie für Waffen und Schilde).
     capacitor_gj: 40.0,
+    // v0.4.1 (Prompt 4.2): Maximale Trefferpunkte der drei
+    // Kampfschichten (Schild -> Panzerung -> Rumpf, siehe
+    // ragespace_shared::combat). Pflichtfeld — eine Vorlage ohne
+    // die drei Werte scheitert beim Laden (Fail-fast).
+    max_shield_hp: 400.0,
+    max_armor_hp: 600.0,
+    max_hull_hp: 800.0,
     // Fitting-Slots: 3 Hardpoints (Waffen), 2 Mittel, 4 Innenhülle.
     slots: (high: 3, mid: 2, low: 4),
 )

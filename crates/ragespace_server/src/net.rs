@@ -28,6 +28,17 @@
 //! die Modul-Massen validiert und mit [`ServerMessage::FittingResult`]
 //! beantwortet. Bei Erfolg wirkt die Effective-Masse (Leermasse +
 //! Modulmassen) ab dem nächsten Tick auf die Physik des Clients.
+//!
+//! v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
+//! [`crate::combat::CombatWorld`] führt die HP-Kaskade (Schild ->
+//! Panzerung -> Rumpf), deterministische Asteroiden, Bergbau pro Tick
+//! und Wracks mit Loot-Containern. Die neuen
+//! [`ClientMessage`]s `LockTarget`/`FireWeapons`/`StartMining`/
+//! `StopMining` werden serverautoritär geprüft und mit
+//! [`ServerMessage::CombatResult`] beantwortet; der
+//! [`ServerMessage::WorldSnapshot`] trägt zusätzlich
+//! [`AsteroidSnapshot`](ragespace_shared::AsteroidSnapshot)- und
+//! [`WreckSnapshot`](ragespace_shared::WreckSnapshot)-Listen.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -35,17 +46,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use glam::Vec3;
 use renet::{DefaultChannel, RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
     decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
-    GameCatalog, ServerMessage, ShipPhysicsState, ShipSnapshot, ShipTemplate,
-    PROTOCOL_ID,
+    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, PROTOCOL_ID,
 };
 
 use crate::admin;
+use crate::combat::CombatWorld;
 
 /// Server-Tickrate in Hertz.
 pub const TICK_HZ: u32 = 30;
@@ -120,9 +132,13 @@ pub struct ServerRunConfig {
 /// 2. `NetcodeServerTransport::update` – eingehende Pakete empfangen,
 /// 3. Verbindungs-Events verarbeiten (Logging via `tracing`),
 /// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong, FlightInput
-///    einsammeln, v0.4.0: UpdateFitting validieren),
+///    einsammeln, v0.4.0: UpdateFitting validieren, v0.4.1: Kampf-/
+///    Bergbau-Befehle ausführen),
 ///    4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
-///    4c. v0.2.2: World-Snapshot an alle Clients broadcasten,
+///    4c. v0.4.1: Kampfschaden-Welt ticken (Capacitor-Aufladung,
+///    Bergbau), zerstörte Schiffe aus der Physik entfernen,
+///    4d. v0.2.2: World-Snapshot (inkl. Asteroiden/Wracks) an alle
+///    Clients broadcasten,
 /// 5. `NetcodeServerTransport::send_packets` – gepufferte Pakete senden.
 ///
 /// Danach Schlaf bis zur nächsten Tick-Deadline (drift-frei via
@@ -215,6 +231,16 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // eine Kopie des Startschiffs; bei gültigem `UpdateFitting` wird
     // `mass_kg` auf die Effective-Masse gesetzt).
     let mut ship_templates: HashMap<u64, ShipTemplate> = HashMap::new();
+    // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
+    // HP-Kaskade (Schild -> Panzerung -> Rumpf), deterministisches
+    // Asteroiden-Startfeld (6 Asteroiden im 500-m-Ring) und
+    // Wrack-/Loot-Container. Die Damage-Autorität ist ausschließlich
+    // `apply_damage` (ragespace_shared::combat).
+    let mut combat = CombatWorld::with_default_asteroid_field();
+    info!(
+        asteroids = combat.asteroid_count(),
+        "Kampfschaden-Welt gestartet (Asteroidenfeld deterministisch gespawnt)"
+    );
 
     loop {
         // 0) Shutdown-Signal (Integrationstests, Schritt 1.3): sauber vor dem
@@ -244,27 +270,39 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     ship_states.insert(client_id, ShipPhysicsState::new());
                     ship_templates.insert(client_id, cfg.initial_ship.clone());
                     pending_flight_inputs.remove(&client_id);
+                    // v0.4.1: Kampfschaden-Welt — volle HP aus der
+                    // Startschiff-Vorlage (Schild/Panzerung/Rumpf).
+                    combat.ensure_ship(client_id, &cfg.initial_ship);
                     info!(client_id, ship = %cfg.initial_ship.id, "Client verbunden");
                 }
                 ServerEvent::ClientDisconnected { client_id, reason } => {
                     ship_states.remove(&client_id);
                     ship_templates.remove(&client_id);
                     pending_flight_inputs.remove(&client_id);
+                    // v0.4.1: Kampfschaden-Zustand mitsamt Lock/Bergbau
+                    // verwerfen (Wracks bleiben als Welt-Objekte stehen).
+                    combat.remove_ship(client_id);
                     info!(client_id, ?reason, "Client getrennt");
                 }
             }
         }
 
         // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick),
-        //    FlightInput einsammeln (Anwendung in Schritt 4b) und v0.4.0:
-        //    UpdateFitting validieren (Antwort sofort im selben Tick).
-        handle_client_messages(
-            &mut server,
-            &mut pending_flight_inputs,
-            &cfg.catalog,
-            &cfg.initial_ship,
-            &mut ship_templates,
-        );
+        //    FlightInput einsammeln (Anwendung in Schritt 4b), v0.4.0:
+        //    UpdateFitting validieren und v0.4.1: Kampf-/Bergbau-Befehle
+        //    (LockTarget/FireWeapons/StartMining/StopMining) serverautoritär
+        //    ausführen — Antwort jeweils sofort im selben Tick.
+        let positions = world_positions(&ship_states);
+        {
+            let mut ctx = MessageContext {
+                pending_flight_inputs: &mut pending_flight_inputs,
+                catalog: &cfg.catalog,
+                base_ship: &cfg.initial_ship,
+                ship_templates: &mut ship_templates,
+                combat: &mut combat,
+            };
+            handle_client_messages(&mut server, &positions, &mut ctx);
+        }
 
         // 4b) v0.2.1: 6-DOF-Physik für alle aktiven Schiffe — fester Tick-
         //     Schritt; auch ohne neue Nachricht wirkt der Trägheitsdämpfer.
@@ -276,10 +314,34 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             TICK_DURATION.as_secs_f32(),
         );
 
-        // 4c) v0.2.2: Welt-Zustand aller aktiven Schiffe als Snapshot an
-        //     alle Clients broadcasten (Server-Autorität; der Client
-        //     rendelt ausschließlich diesen Zustand).
-        broadcast_world_snapshot(&mut server, &ship_states, &cfg.initial_ship, tick);
+        // 4c) v0.4.1 (Prompt 4.2): Kampfschaden-Welt ticken —
+        //     Capacitor-Aufladung, Bergbau-Schaden, erschöpfte
+        //     Asteroiden -> Erz-Container. Zerstörte Schiffe verlassen
+        //     Physik- und Vorlagen-Zustand (das Wrack bleibt als
+        //     Welt-Objekt in der Kampfschaden-Welt stehen).
+        let tick_report = combat.tick(TICK_DURATION.as_secs_f32(), &positions, &cfg.catalog);
+        for destroyed_id in combat.take_destroyed_ships() {
+            ship_states.remove(&destroyed_id);
+            ship_templates.remove(&destroyed_id);
+            pending_flight_inputs.remove(&destroyed_id);
+            info!(
+                entity_id = destroyed_id,
+                "Schiff zerstört – Wrack als Welt-Objekt stehen lassen"
+            );
+        }
+        if !tick_report.depleted_asteroids.is_empty() || tick_report.wrecks_spawned > 0 {
+            info!(
+                depleted_asteroids = ?tick_report.depleted_asteroids,
+                wrecks_spawned = tick_report.wrecks_spawned,
+                "Kampfschaden-Tick: Asteroiden erschöpft, Wracks/Container gespawnt"
+            );
+        }
+
+        // 4d) v0.2.2/v0.4.1: Welt-Zustand aller aktiven Schiffe (inkl.
+        //     HP-Kaskade), Asteroiden und Wracks als Snapshot an alle
+        //     Clients broadcasten (Server-Autorität; der Client rendert
+        //     ausschließlich diesen Zustand).
+        broadcast_world_snapshot(&mut server, &combat, &ship_states, &cfg.initial_ship, tick);
 
         // 5) Gepufferte Pakete an die Clients senden.
         transport.send_packets(&mut server);
@@ -347,6 +409,59 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// v0.4.1 (Prompt 4.2): Gebündelter mutabler Kontext für die
+/// Nachrichten-Verarbeitung.
+///
+/// Mit der neuen [`CombatWorld`] würden [`handle_client_messages`] und
+/// [`handle_raw_message`] das clippy-Schwella für `too_many_arguments`
+/// überschreiten; die Struktur bündelt den mutablen Tick-Zustand
+/// (Flight-Inputs, effektive Vorlagen, Kampfschaden-Welt) plus den
+/// read-only Fitting-Kontext (Katalog, Basis-Schiff).
+struct MessageContext<'a> {
+    /// Neuester, noch nicht angewandter `FlightInput` pro Client
+    /// (letzter Wert gewinnt).
+    pending_flight_inputs: &'a mut HashMap<u64, FlightInput>,
+    /// Modul-Katalog (Waffen-/Bergbau-Laser-Nachschlag, Fitting-
+    /// Validierung).
+    catalog: &'a GameCatalog,
+    /// Basis-Schiff-Vorlage (Slot-/Ressourcen-Limits für
+    /// `validate_fitting`).
+    base_ship: &'a ShipTemplate,
+    /// Effektive Vorlagen pro Client (Effective-Masse nach gültigem
+    /// `UpdateFitting`).
+    ship_templates: &'a mut HashMap<u64, ShipTemplate>,
+    /// v0.4.1: serverautoritative Kampfschaden-Welt (HP-Kaskade,
+    /// Ziel-Locks, Bergbau, Wracks).
+    combat: &'a mut CombatWorld,
+}
+
+/// v0.4.1 (Prompt 4.2): Baut die Positions-Map (Entity-ID ->
+/// Welt-Koordinaten) für die Reichweiten-Prüfung in
+/// [`CombatWorld::fire_weapons`], [`CombatWorld::start_mining`] und
+/// [`CombatWorld::tick`]. Pro Tick genau einmal (vor Schritt 4)
+/// erzeugt — Reichweiten-Prüfungen nutzen die Lagen zum Tick-Start.
+fn world_positions(ship_states: &HashMap<EntityId, ShipPhysicsState>) -> HashMap<EntityId, Vec3> {
+    ship_states
+        .iter()
+        .map(|(entity_id, state)| (*entity_id, state.position))
+        .collect()
+}
+
+/// v0.4.1 (Prompt 4.2): Codiert ein [`ServerMessage::CombatResult`]
+/// und sendet es an den Client auf dem zuverlässig sortierten Channel —
+/// zustandsbehaftend: genau eine Antwort pro Anfrage (gleiches Muster
+/// wie `FittingResult`).
+fn send_combat_result(server: &mut RenetServer, client_id: u64, result: &ServerMessage) {
+    match encode(result) {
+        Ok(bytes) => {
+            server.send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+        }
+        Err(err) => {
+            error!(client_id, %err, "CombatResult konnte nicht codiert werden");
+        }
+    }
+}
+
 /// Prüft bei allen verbundenen Clients beide Standard-Channels
 /// (unzuverlässig + zuverlässig sortiert) und beantwortet jedes
 /// `ClientMessage::Ping` sofort mit `ServerMessage::Pong`.
@@ -359,43 +474,30 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
 /// — und im nächsten Physik-Schritt (4b des Tick-Loops) angewandt.
 ///
 /// v0.4.0 (Prompt 4.1): `ClientMessage::UpdateFitting` wird mit
-/// [`validate_fitting`] gegen `base_ship` + `catalog` validiert; bei
-/// Erfolg setzt die effektive Vorlage `mass_kg = Effective-Masse`, und
-/// das `ServerMessage::FittingResult` geht zuverlässig sortiert zurück.
+/// [`validate_fitting`] gegen das Basis-Schiff + den Katalog validiert;
+/// bei Erfolg setzt die effektive Vorlage `mass_kg = Effective-Masse`,
+/// und das `ServerMessage::FittingResult` geht zuverlässig sortiert
+/// zurück.
+///
+/// v0.4.1 (Prompt 4.2): Die Kampf-/Bergbau-Befehle `LockTarget`,
+/// `FireWeapons`, `StartMining` und `StopMining` werden serverautoritär
+/// gegen die [`CombatWorld`] geprüft; der mutable Zustand (Flight-
+/// Inputs, Vorlagen, Kampfschaden-Welt) wird als [`MessageContext`]
+/// mitgegeben, `positions` als Read-Only-Rechnungsgrundlage.
 ///
 /// Hinweis: `DefaultChannel` ist nicht `Copy`, daher prüft jeder Channel
 /// eine eigene Schleife mit frischem Enum-Wert.
 fn handle_client_messages(
     server: &mut RenetServer,
-    pending_flight_inputs: &mut HashMap<u64, FlightInput>,
-    // v0.4.0 (Prompt 4.1): Fitting-Kontext — Katalog (Modul-Nachschlage),
-    // Basis-Schiff (Slot-/Ressourcen-Limits) und die effektiven Vorlagen.
-    catalog: &GameCatalog,
-    base_ship: &ShipTemplate,
-    ship_templates: &mut HashMap<u64, ShipTemplate>,
+    positions: &HashMap<EntityId, Vec3>,
+    ctx: &mut MessageContext<'_>,
 ) {
     for client_id in server.clients_id() {
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::Unreliable) {
-            handle_raw_message(
-                server,
-                client_id,
-                &raw,
-                pending_flight_inputs,
-                catalog,
-                base_ship,
-                ship_templates,
-            );
+            handle_raw_message(server, client_id, &raw, positions, ctx);
         }
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::ReliableOrdered) {
-            handle_raw_message(
-                server,
-                client_id,
-                &raw,
-                pending_flight_inputs,
-                catalog,
-                base_ship,
-                ship_templates,
-            );
+            handle_raw_message(server, client_id, &raw, positions, ctx);
         }
     }
 }
@@ -407,18 +509,23 @@ fn handle_client_messages(
 /// die Behandlung (kein stilles Verwerfen unbekannter Nachrichten).
 ///
 /// v0.4.0 (Prompt 4.1): Der `UpdateFitting`-Zweig validiert strikt
-/// serverautoritär gegen `base_ship` + `catalog` und antwortet mit
-/// `ServerMessage::FittingResult` auf dem zuverlässig sortierten Channel.
+/// serverautoritär gegen das Basis-Schiff + den Katalog und antwortet
+/// mit `ServerMessage::FittingResult` auf dem zuverlässig sortierten
+/// Channel.
+///
+/// v0.4.1 (Prompt 4.2): Die Kampf-/Bergbau-Befehle `LockTarget`,
+/// `FireWeapons`, `StartMining` und `StopMining` werden gegen die
+/// [`CombatWorld`] geprüft und mit `ServerMessage::CombatResult`
+/// beantwortet (gleiches zuverlässig sortiertes Antwort-Muster).
+/// `positions` trägt die Welt-Koordinaten aller Schiffe für die
+/// Reichweiten-Prüfung (Lagen zum Tick-Start, siehe
+/// [`world_positions`]).
 fn handle_raw_message(
     server: &mut RenetServer,
     client_id: u64,
     raw: &[u8],
-    pending_flight_inputs: &mut HashMap<u64, FlightInput>,
-    // v0.4.0 (Prompt 4.1): Fitting-Kontext — Katalog (Modul-Nachschlage),
-    // Basis-Schiff (Slot-/Ressourcen-Limits) und die effektiven Vorlagen.
-    catalog: &GameCatalog,
-    base_ship: &ShipTemplate,
-    ship_templates: &mut HashMap<u64, ShipTemplate>,
+    positions: &HashMap<EntityId, Vec3>,
+    ctx: &mut MessageContext<'_>,
 ) {
     match decode::<ClientMessage>(raw) {
         Ok(ClientMessage::Ping { timestamp }) => {
@@ -437,7 +544,7 @@ fn handle_raw_message(
             // v0.2.1: Letzter Wert gewinnt für den nächsten Physik-Schritt
             // (auf dem unzuverlässigen Channel sind Duplikate und
             // Reihenvertauschungen möglich).
-            pending_flight_inputs.insert(client_id, FlightInput { thrust, rotation });
+            ctx.pending_flight_inputs.insert(client_id, FlightInput { thrust, rotation });
             debug!(client_id, "FlightInput angenommen");
         }
         Ok(ClientMessage::UpdateFitting { fitting }) => {
@@ -447,11 +554,16 @@ fn handle_raw_message(
             // Erfolg wird die Effective-Masse (Leermasse + Modulmassen)
             // ab dem nächsten Tick auf die Physik des Clients angewandt;
             // bei Ablehnung bleibt das zuvor gültige Fitting aktiv.
-            let result = match validate_fitting(base_ship, &fitting, catalog) {
+            let result = match validate_fitting(ctx.base_ship, &fitting, ctx.catalog) {
                 Ok(stats) => {
-                    if let Some(template) = ship_templates.get_mut(&client_id) {
+                    if let Some(template) = ctx.ship_templates.get_mut(&client_id) {
                         template.mass_kg = stats.mass_kg;
                     }
+                    // v0.4.1 (Prompt 4.2): Die Kampfschaden-Welt
+                    // übernimmt das gültige Fitting — Waffen und
+                    // Bergbau-Laser werden bei `FireWeapons`/
+                    // `StartMining` per ID im Katalog nachgeschlagen.
+                    ctx.combat.set_fitting(client_id, fitting);
                     debug!(
                         client_id,
                         mass_kg = f64::from(stats.mass_kg),
@@ -485,6 +597,96 @@ fn handle_raw_message(
                 }
             }
         }
+        Ok(ClientMessage::LockTarget { target }) => {
+            // v0.4.1 (Prompt 4.2): Serverautoriteter Ziel-Lock — das
+            // Ziel muss existieren (Schiff ODER Asteroid) und darf
+            // nicht das eigene Schiff sein. Gameplay-erwartete
+            // Ablehnungen (z. B. Ziel bereits zerstört) bleiben bei
+            // `debug!` — kein Server-Fehler.
+            let result = match ctx.combat.lock_target(client_id, target) {
+                Ok(()) => {
+                    debug!(client_id, target, "Ziel-Lock übernommen");
+                    ServerMessage::CombatResult {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Err(err) => {
+                    debug!(client_id, target, %err, "Ziel-Lock abgelehnt");
+                    ServerMessage::CombatResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            send_combat_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::FireWeapons) => {
+            // v0.4.1: Salve = Summe der Schaden-Werte aller in
+            // Reichweite montierten Waffen-Module; die HP-Kaskade
+            // (Schild -> Panzerung -> Rumpf) läuft ausschließlich über
+            // `apply_damage` (ragespace_shared::combat). Bei
+            // Zerstörung spawnt das Wrack mit den Modul-IDs als Loot.
+            let result = match ctx.combat.fire_weapons(client_id, positions, ctx.catalog) {
+                Ok(report) => {
+                    debug!(
+                        client_id,
+                        total_damage = f64::from(report.total_damage),
+                        destroyed = ?report.destroyed,
+                        "Salve gefeuert"
+                    );
+                    ServerMessage::CombatResult {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Err(err) => {
+                    debug!(client_id, %err, "Salve abgelehnt");
+                    ServerMessage::CombatResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            send_combat_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::StartMining) => {
+            // v0.4.1: Bergbau-Aktivierung — Ziel muss ein Asteroid in
+            // Reichweite sein; die Aktivierung kostet einmalig
+            // Capacitor, der Schaden fließt pro Tick in
+            // [`CombatWorld::tick`].
+            let result = match ctx.combat.start_mining(client_id, positions, ctx.catalog) {
+                Ok(()) => {
+                    debug!(client_id, "Bergbau gestartet");
+                    ServerMessage::CombatResult {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Err(err) => {
+                    debug!(client_id, %err, "Bergbau abgelehnt");
+                    ServerMessage::CombatResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            send_combat_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::StopMining) => {
+            // Unfehlbar (idempotent): auch ohne aktiven Bergbau oder
+            // unbekanntes Schiff immer eine bejahende Antwort.
+            ctx.combat.stop_mining(client_id);
+            debug!(client_id, "Bergbau gestoppt");
+            send_combat_result(
+                server,
+                client_id,
+                &ServerMessage::CombatResult {
+                    ok: true,
+                    error: None,
+                },
+            );
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }
@@ -516,17 +718,25 @@ fn step_all_ship_physics(
     }
 }
 
-/// v0.2.2: Codiert den Welt-Zustand aller aktiven Schiffe **einmal pro
-/// Tick** und sendet ihn an alle verbundenen Clients
+/// v0.2.2: Codiert den Welt-Zustand **einmal pro Tick** und sendet ihn
+/// an alle verbundenen Clients
 /// ([`DefaultChannel::Unreliable`] — ein Snapshot ist eine
 /// zustandsbehaftete Momentaufnahme; ein verlorenes Paket wird vom
 /// nächsten überholt).
 ///
-/// Deterministisch: Die Liste ist nach [`EntityId`] sortiert; die Bytes
-/// werden genau einmal encodiert und pro Client nur geklont. `tick` ist
-/// reine Telemetrie (Logging) und fließt nicht ins Wire-Format.
+/// v0.4.1 (Prompt 4.2): Die Payload trägt zusätzlich die
+/// [`AsteroidSnapshot`](ragespace_shared::AsteroidSnapshot)- und
+/// [`WreckSnapshot`](ragespace_shared::WreckSnapshot)-Listen; die
+/// Schiffs-Snapshots enthalten die HP-Kaskade
+/// ([`CombatWorld::build_ship_snapshots`]).
+///
+/// Deterministisch: alle drei Listen sind nach [`EntityId`] sortiert;
+/// die Bytes werden genau einmal encodiert und pro Client nur geklont.
+/// `tick` ist reine Telemetrie (Logging) und fließt nicht ins
+/// Wire-Format.
 fn broadcast_world_snapshot(
     server: &mut RenetServer,
+    combat: &CombatWorld,
     ship_states: &HashMap<u64, ShipPhysicsState>,
     template: &ShipTemplate,
     tick: u64,
@@ -534,25 +744,16 @@ fn broadcast_world_snapshot(
     if ship_states.is_empty() {
         return;
     }
-    let mut ships: Vec<(EntityId, ShipSnapshot)> = ship_states
-        .iter()
-        .map(|(client_id, state)| {
-            (
-                *client_id,
-                ShipSnapshot {
-                    entity_id: *client_id,
-                    ship_template_id: template.id.clone(),
-                    position: state.position,
-                    rotation: state.rotation,
-                    velocity: state.velocity,
-                },
-            )
-        })
-        .collect();
-    ships.sort_by_key(|(entity_id, _)| *entity_id);
+    let ships = combat.build_ship_snapshots(ship_states, template);
     let ship_count = ships.len();
+    let asteroids = combat.asteroid_snapshots();
+    let asteroid_count = asteroids.len();
+    let wrecks = combat.wreck_snapshots();
+    let wreck_count = wrecks.len();
     let snapshot = ServerMessage::WorldSnapshot {
-        ships: ships.into_iter().map(|(_, ship)| ship).collect(),
+        ships,
+        asteroids,
+        wrecks,
     };
     let bytes = match encode(&snapshot) {
         Ok(bytes) => bytes,
@@ -564,7 +765,13 @@ fn broadcast_world_snapshot(
     for client_id in server.clients_id() {
         server.send_message(client_id, DefaultChannel::Unreliable, bytes.clone());
     }
-    debug!(tick, ships = ship_count, "WorldSnapshot an alle Clients gesendet");
+    debug!(
+        tick,
+        ships = ship_count,
+        asteroids = asteroid_count,
+        wrecks = wreck_count,
+        "WorldSnapshot an alle Clients gesendet"
+    );
 }
 
 #[cfg(test)]

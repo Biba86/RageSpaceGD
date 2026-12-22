@@ -21,4 +21,10 @@
     // Effective-Masse ein (Leermasse + Modulmassen) — 3× laser_01
     // wiegen 7,5 t und machen die 120-t-Fregatte spürbar träger.
     mass_kg: 2500.0,
+    // v0.4.1 (Prompt 4.2): Kampf-Funktionsdaten — Waffe feuert mit
+    // 25 Schaden pro Schuss (Kaskade Schild -> Panzerung -> Rumpf,
+    // siehe ragespace_shared::combat) auf Ziele bis 3000 m.
+    module_kind: Weapon,
+    damage: 25.0,
+    range_m: 3000.0,
 )

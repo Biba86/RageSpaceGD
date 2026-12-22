@@ -36,11 +36,22 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// `validate_fitting` in `ragespace_shared`); der Server antwortet
 /// asynchron mit [`ServerMessage::FittingResult`], nicht als direkte
 /// 1:1-Antwort.
+///
+/// v0.4.1 (Prompt 4.2): [`ClientMessage::LockTarget`],
+/// [`ClientMessage::FireWeapons`], [`ClientMessage::StartMining`] und
+/// [`ClientMessage::StopMining`] liefern ebenfalls `None` — Kampf und
+/// Bergbau sind strikt serverautoritär (siehe `combat::CombatWorld` im
+/// Server); der Server antwortet asynchron mit
+/// [`ServerMessage::CombatResult`], nicht als direkte 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
         ClientMessage::FlightInput { .. } => None,
         ClientMessage::UpdateFitting { .. } => None,
+        ClientMessage::LockTarget { .. } => None,
+        ClientMessage::FireWeapons => None,
+        ClientMessage::StartMining => None,
+        ClientMessage::StopMining => None,
     }
 }
 
@@ -80,5 +91,16 @@ mod tests {
             fitting: ShipFitting::default(),
         };
         assert_eq!(respond(&msg), None);
+    }
+
+    #[test]
+    fn kampfbefehle_liefern_keine_direkte_antwort() {
+        // v0.4.1 (Prompt 4.2): Kampf-/Bergbau-Befehle werden serverseitig
+        // gegen die CombatWorld geprüft; der Server antwortet asynchron
+        // mit ServerMessage::CombatResult — keine direkte 1:1-Antwort.
+        assert_eq!(respond(&ClientMessage::LockTarget { target: 42 }), None);
+        assert_eq!(respond(&ClientMessage::FireWeapons), None);
+        assert_eq!(respond(&ClientMessage::StartMining), None);
+        assert_eq!(respond(&ClientMessage::StopMining), None);
     }
 }

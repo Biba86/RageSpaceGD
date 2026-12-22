@@ -1,5 +1,150 @@
 # VERSION.md — RageSpace
 
+## v0.4.1 — 22.12.2026 (Roadmap Prompt 4.2: „Waffen, Mining & Schaden")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **82 passed,
+0 failed** (client lib 4, `handshake_binary` 1, server lib 15, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2, `ping_pong` 1,
+`world_snapshot` 1, shared 54). Der neue End-to-End-Integrationstest
+`combat_and_destruction.rs` prüft den kompletten serverautoritativen Weg
+`LockTarget` / `FireWeapons` / `StartMining` / `StopMining` → `CombatResult`
+über echtes UDP, inklusive HP-Kaskade, Zerstörung und Bergbau: Schiff A
+zerstört Schiff B → Wrack spawnt mit Modul-Beute — für beide Clients
+sichtbar. `cargo build` / `cargo test` / `cargo clippy
+--workspace --all-targets` laufen **warnungsfrei** (EXIT 0). `cargo fmt --all`
+wurde bewusst **nicht** angewendet (gleiche Begründung wie v0.4.0 — das Repo
+wurde nie durchgerustfmt).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Neues `combat`-Modul in `ragespace_shared`:** `ShipCombatState
+  { shield_hp, armor_hp, hull_hp }` mit `from_template` (Vorlagen-Maxima =
+  volle HP) und `is_destroyed` (Rumpf ≤ 0); `apply_damage(state, amount) ->
+  DamageOutcome` — die einzige Damage-Autorität: feste Kaskade **Schild →
+  Panzerung → Rumpf**, Überkill „rieselt" durch alle drei Schichten, aber
+  keine Schicht wird negativ (Clamping auf ≥ 0); `amount <= 0` (inkl. `NaN`)
+  ist ein No-op (Schutz gegen manipulierte Client-Werte). Rein und
+  deterministisch — gleiches Muster wie `physics`/`fitting`.
+- **Vorlagen (`templates.rs`):** `ShipTemplate` erhält die Pflichtfelder
+  `max_shield_hp`, `max_armor_hp`, `max_hull_hp` (Fail-fast beim Laden);
+  `ModuleTemplate` erhält `module_kind` (`Weapon` / `Mining` / `Utility`;
+  RON-Default `Utility` = Rückwärtskompatibilität), `damage`, `range_m`,
+  `capacitor_cost_gj` sowie die Helfer `is_weapon()` / `is_mining()`.
+- **Wire-Protokoll (`messages.rs`):** `ClientMessage::LockTarget { target }`
+  als Varianten-Index 3 angehängt, `FireWeapons` (4), `StartMining` (5),
+  `StopMining` (6); `ServerMessage::CombatResult { ok, error }` als Index 3.
+  `WorldSnapshot` behält seinen Varianten-Index 1, die Payload trägt jetzt
+  `ships` (je mit HP-Kaskade), `asteroids` und `wrecks`
+  (`AsteroidSnapshot`, `WreckSnapshot { entity_id, position, contents }` —
+  alle Listen nach `EntityId` sortiert). **`PROTOCOL_ID` bleibt 1** —
+  Begründung: alle Änderungen sind append-only an den Enums (bestehende
+  Indizes 0–2 unverändert); die `WorldSnapshot`-Payload-Erweiterung ist eine
+  Strukturerweiterung, und Client wie Server werden im Monorepo gemeinsam
+  gebaut (keine alten externeren Binaries); der Handshake selbst ist
+  unverändert. Der Protokoll-Test bleibt der Change-Detector.
+- **Server — neues `src/combat.rs` (~1400 Zeilen inkl. 11 Unit-Tests):
+  serverautoritative `CombatWorld`** mit Kampfstand pro Schiff (HP-Kaskade,
+  Ziel-Lock, Bergbau-Flag, Fitting, Capacitor), deterministischem Start-
+  Asteroidenfeld (6 Asteroiden im Ring à 500 m Radius, 60 HP) und
+  Wracks/Loot-Containern (server-generierte IDs aufsteigend ab
+  `SERVER_ENTITY_ID_BASE`). `fire_weapons` mit dokumentierter Prüfreihen-
+  folge: Schiff → Lock → Ziel-Kategorie (Waffen treffen nur Schiffe, sonst
+  `TargetNotShip`) → montierte Waffen (`NoWeapons`) → Reichweite (nur
+  Module mit `distance <= range_m` feuern, sonst `OutOfRange`) → Capacitor
+  (einmalige Abbuchung pro Aktivierung, sonst `CapacitorEmpty`); der
+  GesamtSchaden geht durch `apply_damage`. Rumpf ≤ 0: das Schiff verschwindet,
+  ein Wrack spawnt an der Zerstörungsposition mit den IDs aller montierten
+  Module als Beute. `tick` übernimmt Capacitor-Aufladung (1 GJ/s),
+  Bergbau-Schaden (Summe der `damage`-Werte der Mining-Module pro Sekunde)
+  und Asteroiden-Erschöpfung (→ `"ore"`-Container, automatischer Bergbau-
+  Stopp). `StopMining` ist idempotent.
+- **Server — `net.rs`-Wiring:** neue `CombatWorld` in der Run-Schleife; die
+  vier neuen Client-Messages werden über **ReliableOrdered** abgearbeitet
+  (zustandsbehaftete Befehle antworten mit `CombatResult`, gleiches Muster
+  wie `UpdateFitting`); `broadcast_world_snapshot` codiert Asteroiden/
+  Wracks/HP-Kaskade einmal pro Tick (30 Hz, Unreliable); zerstörte Schiffe
+  werden über `take_destroyed_ships` aus Physik-/Vorlagen-Zustand entfernt;
+  `ensure_ship` registriert jeden connectenden Clients mit vollen HP aus
+  `initial_ship` (idempotent). Dazu zieht `glam` aus den
+  Dev-Dependencies in die reguläre Abhängigkeit (`Cargo.toml`) — Vec3 für
+  Asteroiden-/Wrack-Positionen wird jetzt im Main-Code gebraucht, nicht
+  mehr nur in Tests.
+- **Client:** `respond()` liefert für die vier Kampfbefehle weiterhin `None`
+  (strikt serverautoritär, per neuem Unit-Test abgesichert); neu
+  `NetClient::send_lock_target`, `send_fire_weapons`, `send_start_mining`,
+  `send_stop_mining` (alle ReliableOrdered) und `recv_combat_result`
+  (symmetrisch zu `recv_fitting_result`). Die Godot-Brücke exponiert
+  `lock_target(target)`, `fire_weapons()`, `start_mining()`, `stop_mining()`
+  (je `bool` = „in Queue gelegt"; Ergebnisse kommen asynchron per
+  `CombatResult`).
+- **Assets:** `frigate_01.ron` erhält die drei neuen HP-Felder (400/600/800);
+  `laser_01.ron` wird `module_kind: Weapon` (25 Schaden, 3 000 m, 1 GJ pro
+  Aktivierung); neu `mining_laser_01.ron` (Mid, `Mining`, 10 Schaden/s,
+  1 500 m, 0,5 GJ, 1 500 kg, 1,5 MW, 0,3 TF).
+
+### Tests
+
+- **`ragespace_shared` (54 total, zuvor 42):** `combat`-Modul-Tests
+  (Kaskade, Überkill-Rieseln, No-op, `from_template`, exakt genug Schaden
+  zerstört genau dann), Wire-Format-Tests (`LockTarget` Index 3,
+  `CombatResult` Index 3, Bergbau-Varianten 4–6, `AsteroidSnapshot`/
+  `WreckSnapshot`-Roundtrip, erweitertes `WorldSnapshot` Index 1) und RON-
+  Parsing der neuen Vorlagen-Felder (`module_kind`-Default, damage/range).
+- **Server-Unit-Tests (`src/combat.rs`, 11):** Schadens-Kaskade, Lock-
+  Validierung (Existenz, Selbst-Lock), Zerstörung feuert genau einmal mit
+  Wrack + Modul-Beute, Bergbau inkl. Erz-Container, Capacitor-Aufladung,
+  `StopMining`-Idempotenz, Fehlerpfade (`NoLock`, `UnknownTarget`,
+  `TargetNotShip`, `OutOfRange`, `CapacitorEmpty`), deterministisches
+  Asteroidenfeld, sortierte Snapshots mit HP-Kaskade.
+- **Neuer Integrationstest `tests/combat_and_destruction.rs` (2 Tests, echtes
+  UDP, ephemerer Port, synthetische 10/10/10-HP-Vorlage „Kobold"):**
+  (1) `zerstoerungskette_ueber_den_wire` — Ablehnung von `NoLock` /
+  `UnknownTarget` / `SelfLock` mit lesbaren Meldungen, Salve 1 (25 Schaden →
+  Schild 0 / Panzerung 0 / Rumpf 5.0) und Salve 2 (Zerstörung): Schiff
+  verschwindet für beide Clients aus dem Snapshot, Wrack am Null-Origin mit
+  `laser_01` als Beute; (2) `bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber`
+  — Asteroiden-Lock, `TargetNotShip`-Ablehnung für Waffen, sichtbarer
+  HP-Verfall durch Bergbau (≤ 50 von 60 nach ~1 s), idempotentes `StopMining`
+  (2× `ok: true`), stabile HP über zwei aufeinanderfolgende Snapshots.
+- **Angepasst:** `world_snapshot.rs` destrukturiert das erweiterte
+  `WorldSnapshot` mit `..` (kein Verhaltenswechsel); der Client-Lib-Test
+  `kampfbefehle_liefern_keine_direkte_antwort` prüft, dass Kampfbefehle keine
+  direkte Antwort erzeugen.
+
+### Design-Entscheidungen
+
+- **Synthetische Test-HP (10/10/10) statt Fregatten-Werten (400/600/800):**
+  Salven mit 25 Schaden bräuchten Dutzende Hits gegen 1800 HP — bei 1 GJ pro
+  Salve und 1 GJ/s Nachladen ~3 s Echtzeit pro Salve, also Minuten Testlauf.
+  Die Fregatten-Werte werden per Unit-Test abgedeckt; hier zählt
+  der Wire-Pfad. Gleiches Muster wie die synthetische `powergrid_eng`-
+  Vorlage in `fitting_authority.rs`.
+- **Waffen treffen nur Schiffe, Bergbau-Laser nur Asteroiden** — die
+  Ziel-Kategorie-Prüfung passiert bei `fire_weapons`/`start_mining` (nicht
+  beim Lock): der Lock selbst ist kategorieunabhängig, daher kann derselbe
+  Lock für beides genutzt werden (Zielwechsel ohne Re-Lock).
+- **Wrack-Beute = IDs der montierten Module** (Platzhalter bis Prompt 5.2
+  Inventar/Einsammeln); erschöpfte Asteroiden droppen `"ore"`.
+- **Keine Projektil-Laufzeit:** Treffer sind sofort (Hitscan); visuelle
+  Tracer können mit Prompt 4.3 nachziehen, ohne das Protokoll zu ändern.
+
+### Bewusste Limits / Offene Punkte
+
+- Kein Treffer-Zufall, keine Widerstände oder Schadenstypen — die Kaskade ist
+  deterministisch und reproduzierbar.
+- Kein Feuerkreis-Limit für Waffen außer dem Capacitor (kein Cooldown/
+  Group-Fire); Bergbau läuft kontinuierlich, solange das Flag gesetzt ist.
+- Asteroiden erschöpfen permanent (kein Respawn); Wrack-Einsammeln/Inventar
+  folgt mit Prompt 5.2.
+- Die Godot-Brücke hat noch kein `CombatResult`-Signal — die HP-/Lock-HUD-
+  Anzeige folgt mit Prompt 4.3 (v0.4.2).
+
+### Nächster Schritt
+
+- Roadmap Prompt 4.3 (`v0.4.2`): Godot HUD & Fitting-Fenster — Ziel-
+  Erfassungs-Anzeige, Schild-/Energie-Anzeige und Drag-and-drop Fitting-
+  Menü.
+
 ## v0.4.0 — 22.12.2026 (Roadmap Prompt 4.1: „Fitting-Logik")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **56 passed,

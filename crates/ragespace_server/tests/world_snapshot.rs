@@ -161,7 +161,9 @@ fn world_snapshot_broadcast_zeigt_bewegung() {
         thread::sleep(UPDATE_DELTA);
     }
     let ships = match snapshot {
-        Some(ServerMessage::WorldSnapshot { ships }) => ships,
+        // v0.4.1 (Prompt 4.2): Die Payload trägt zusätzlich `asteroids`
+        // und `wrecks` — für diesen Test irrelevant (`..`).
+        Some(ServerMessage::WorldSnapshot { ships, .. }) => ships,
         other => panic!("Unerwartete Nachricht statt WorldSnapshot: {other:?}"),
     };
 

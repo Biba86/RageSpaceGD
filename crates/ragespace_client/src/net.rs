@@ -28,11 +28,21 @@
 //! (z. B. Snapshots) nicht mehr verwirft.
 //!
 //! v0.4.0 (Prompt 4.1): [`NetClient::send_update_fitting`] reiht
-//! [`ClientMessage::UpdateFitting`] auf den zuverlaessigen Channel ein
+//! [`ClientMessage::UpdateFitting`] auf den zuverlässigen Channel ein
 //! (der Server validiert strikt und antwortet mit
 //! [`ServerMessage::FittingResult`]); [`NetClient::recv_fitting_result`]
 //! holt das Ergebnis aus der internen Queue. Die Godot-Brücke konsumiert
 //! `FittingResult` erst ab Prompt 4.3 (Fitting-UI).
+//!
+//! v0.4.1 (Prompt 4.2): Die vier Kampf-/Bergbau-Befehle
+//! [`NetClient::send_lock_target`], [`NetClient::send_fire_weapons`],
+//! [`NetClient::send_start_mining`] und [`NetClient::send_stop_mining`]
+//! reihen [`ClientMessage::LockTarget`]/`FireWeapons`/`StartMining`/
+//! `StopMining` auf den zuverlässigen Channel ein (der Server prüft
+//! serverautoritär gegen seine `CombatWorld` und antwortet mit
+//! [`ServerMessage::CombatResult`]); [`NetClient::recv_combat_result`]
+//! holt das Ergebnis aus der internen Queue. Die Godot-Brücke konsumiert
+//! `CombatResult` erst ab Prompt 4.3 (Kampf-HUD).
 
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
@@ -43,7 +53,7 @@ use renet::{ConnectionConfig, DefaultChannel, RenetClient};
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
 use ragespace_shared::{
-    decode, encode, ClientMessage, ServerMessage, ShipFitting, PROTOCOL_ID,
+    decode, encode, ClientMessage, EntityId, ServerMessage, ShipFitting, PROTOCOL_ID,
 };
 
 /// Lokale Bind-Adresse des Clients: Port `0` laesst das OS einen freien
@@ -75,6 +85,16 @@ const LOCAL_BIND_ADDR: &str = "127.0.0.1:0";
 ///    zuverlässigen Channel (Server validiert strikt, Server-Autorität),
 /// 8. [`NetClient::recv_fitting_result`] holt [`ServerMessage::FittingResult`]
 ///    aus der [`NetClient::rx_queue`].
+///
+/// v0.4.1 (Prompt 4.2) ergaenzen:
+/// 9. [`NetClient::send_lock_target`] — Ziel-Lock auf dem zuverlässigen
+///    Channel (Server validiert Existenz und lehnt Selbst-Lock ab),
+/// 10. [`NetClient::send_fire_weapons`] — Salve-Anfrage (Server berechnet
+///     Schaden-Kaskade + Capacitor-Kosten),
+/// 11. [`NetClient::send_start_mining`] / [`NetClient::send_stop_mining`]
+///     — Bergbau-Aktivierung/-Stopp (Ziel muss ein Asteroid sein),
+/// 12. [`NetClient::recv_combat_result`] holt
+///     [`ServerMessage::CombatResult`] aus der [`NetClient::rx_queue`].
 pub struct NetClient {
     client: RenetClient,
     transport: NetcodeClientTransport,
@@ -221,6 +241,68 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.4.1 (Prompt 4.2): Reiht `ClientMessage::LockTarget { target }`
+    /// auf den **zuverlässig sortierten** Channel ein (Flush erst im
+    /// nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server validiert das Ziel (muss existieren —
+    /// Schiff ODER Asteroid — und darf nicht das eigene Schiff sein) und
+    /// antwortet mit [`ServerMessage::CombatResult`]. Der Lock ist
+    /// zustandsbehaftet und Voraussetzung für die späteren Aufrufe von
+    /// [`NetClient::send_fire_weapons`] / [`NetClient::send_start_mining`],
+    /// daher zuverlässiger Channel.
+    pub fn send_lock_target(&mut self, target: EntityId) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::LockTarget { target })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.4.1 (Prompt 4.2): Reiht `ClientMessage::FireWeapons` auf den
+    /// **zuverlässig sortierten** Channel ein (Flush erst im nächsten
+    /// [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server feuert eine Salve mit allen
+    /// Waffen-Modulen in Reichweite (Schaden-Kaskade Schild -> Panzerung
+    /// -> Rumpf via `apply_damage`), verbraucht Capacitor-Energie und
+    /// antwortet mit [`ServerMessage::CombatResult`]. Eine verlorene
+    /// Feuer-Anfrage wäre eine verlorene Salve, daher zuverlässiger
+    /// Channel (anders als `FlightInput`).
+    pub fn send_fire_weapons(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::FireWeapons)?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.4.1 (Prompt 4.2): Reiht `ClientMessage::StartMining` auf den
+    /// **zuverlässig sortierten** Channel ein (Flush erst im nächsten
+    /// [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Ziel muss ein Asteroid in Reichweite sein; die
+    /// Aktivierung kostet einmalig Capacitor, der Schaden fließt pro
+    /// Tick in die serverseitige `CombatWorld::tick`. Der Server
+    /// antwortet mit [`ServerMessage::CombatResult`].
+    pub fn send_start_mining(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::StartMining)?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.4.1 (Prompt 4.2): Reiht `ClientMessage::StopMining` auf den
+    /// **zuverlässig sortierten** Channel ein (Flush erst im nächsten
+    /// [`NetClient::update`]).
+    ///
+    /// Serverseitig unfehlbar/idempotent — der Server antwortet dennoch
+    /// mit [`ServerMessage::CombatResult`] (`ok: true`).
+    pub fn send_stop_mining(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::StopMining)?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.2.2: Holt **alle** aktuell in der [`NetClient::rx_queue`]
     /// liegenden, decodierten `ServerMessage`s ab (die Queue wird danach
     /// geleert) — einschliesslich Pong-Antworten und World-Snapshots.
@@ -258,6 +340,24 @@ impl NetClient {
             .rx_queue
             .iter()
             .position(|msg| matches!(msg, ServerMessage::FittingResult { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// v0.4.1 (Prompt 4.2): Holt den ersten eingehenden
+    /// [`ServerMessage::CombatResult`] aus der [`NetClient::rx_queue`]
+    /// (dort entfernen). `None` = noch keines eingegangen; im Zweifel
+    /// nach dem nächsten [`NetClient::update`] erneut pollen.
+    ///
+    /// Symmetrisch zu [`NetClient::recv_fitting_result`]: fremde
+    /// Nachrichten (z. B. World-Snapshots) bleiben in der Queue und
+    /// werden von deren Accessor abgeholt. Die Godot-Brücke konsumiert
+    /// `CombatResult` erst ab Prompt 4.3 (Kampf-HUD).
+    pub fn recv_combat_result(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::CombatResult { .. }))?;
         self.rx_queue.remove(index)
     }
 

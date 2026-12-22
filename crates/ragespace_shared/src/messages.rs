@@ -17,6 +17,8 @@ use crate::fitting::{EffectiveShipStats, ShipFitting};
 // Varianten-Index 0, `FlightInput` hängt als Index 1 dahinter.
 // v0.4.0 (Prompt 4.1): `UpdateFitting` hängt als Index 2 dahinter —
 // neue Varianten werden ausschließlich ANGEHÄNGT.
+// v0.4.1 (Prompt 4.2): `LockTarget` (Index 3), `FireWeapons` (4),
+// `StartMining` (5) und `StopMining` (6) hängen dahinter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -47,6 +49,35 @@ pub enum ClientMessage {
     /// antwortet mit [`ServerMessage::FittingResult`]. Bei Erfolg wirkt
     /// die Effective-Masse ab dem nächsten Physik-Tick des Servers.
     UpdateFitting { fitting: ShipFitting },
+    /// v0.4.1 (Prompt 4.2): Zielerfassung (Lock) — `target` ist die
+    /// [`EntityId`] des Ziels (ein anderes Schiff ODER ein Asteroid).
+    ///
+    /// Der Server validiert, dass das Ziel existiert, und speichert den
+    /// Lock serverautoritär pro Client; [`ClientMessage::FireWeapons`]
+    /// und [`ClientMessage::StartMining`] orientieren sich am
+    /// aktuellen Lock. Antwort: [`ServerMessage::CombatResult`].
+    LockTarget { target: EntityId },
+    /// v0.4.1 (Prompt 4.2): Alle am eigenen Schiff montierten
+    /// Waffen-Module ([`crate::templates::ModuleKind::Weapon`])
+    /// feuern einmalig salvengleich auf das gesperrte Ziel
+    /// (Schadens-Kaskade siehe [`crate::combat`]).
+    ///
+    /// Der Server prüft: Ziel existiert und ist lebendig, Reichweite
+    /// der Waffen, Capacitor-Restladung. Jeder Schuss verbraucht
+    /// `capacitor_cost_gj` des Moduls; bei Ablehnung antwortet
+    /// [`ServerMessage::CombatResult`] mit einem Fehler.
+    FireWeapons,
+    /// v0.4.1 (Prompt 4.2): Bergbau starten — der Server baut das
+    /// gesperrte Asteroid-Ziel pro Tick mit der Summe der `damage`-
+    /// Werte der montierten Bergbau-Laser
+    /// ([`crate::templates::ModuleKind::Mining`], Trefferpunkte/
+    /// Sekunde) ab, bis es erschöpft ist; dann verschwindet es und
+    /// ein Loot-Container (Erz) spawnt an seiner Position.
+    /// Antwort: [`ServerMessage::CombatResult`].
+    StartMining,
+    /// v0.4.1 (Prompt 4.2): Bergbau stoppen (der Lock bleibt
+    /// bestehen). Antwort: [`ServerMessage::CombatResult`].
+    StopMining,
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -77,6 +108,54 @@ pub struct ShipSnapshot {
     pub rotation: Quat,
     /// Welt-Geschwindigkeit in m/s.
     pub velocity: Vec3,
+    /// Aktuelle Schild-Trefferpunkte (Prompt 4.2, v0.4.1; 1. Kampfschicht).
+    pub shield_hp: f32,
+    /// Maximale Schild-Trefferpunkte (aus der Schiffsvorlage).
+    pub max_shield_hp: f32,
+    /// Aktuelle Panzerungs-Trefferpunkte (2. Kampfschicht).
+    pub armor_hp: f32,
+    /// Maximale Panzerungs-Trefferpunkte.
+    pub max_armor_hp: f32,
+    /// Aktuelle Rumpf-Trefferpunkte (3. Kampfschicht); `<= 0` = zerstört.
+    pub hull_hp: f32,
+    /// Maximale Rumpf-Trefferpunkte.
+    pub max_hull_hp: f32,
+}
+
+/// Momentaufnahme eines Asteroiden im Welt-Zustand (Prompt 4.2, v0.4.1).
+///
+/// Wird vom Server jeden Tick als Teil des
+/// [`ServerMessage::WorldSnapshot`] broadcastet; Bergbau-Laser
+/// reduzieren `hp`, bis der Asteroid erschöpft ist und verschwindet
+/// (stattdessen spawnt ein Erz-Container).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AsteroidSnapshot {
+    /// Eindeutige Identität des Asteroiden in der Welt (siehe [`EntityId`]).
+    pub entity_id: EntityId,
+    /// Welt-Position in Metern (statisch — Asteroiden bewegen sich nicht).
+    pub position: Vec3,
+    /// Aktuelle Trefferpunkte des Asteroiden.
+    pub hp: f32,
+    /// Maximale Trefferpunkte (Voll-Zustand beim Spawn).
+    pub max_hp: f32,
+}
+
+/// Momentaufnahme eines Wracks/Loot-Containers (Prompt 4.2, v0.4.1).
+///
+/// Der Server spawnt ein Wrack an der Position eines zerstörten
+/// Schiffs (Inhalt: IDs der geborgenen Module) bzw. einen Erz-
+/// Container an der Position eines erschöpften Asteroiden (Inhalt:
+/// `"ore"`). Beides sind statische Welt-Objekte bis zum Einsammeln
+/// (das Einsammeln folgt mit dem Inventar-System in Prompt 5.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WreckSnapshot {
+    /// Eindeutige Identität des Wracks in der Welt (siehe [`EntityId`]).
+    pub entity_id: EntityId,
+    /// Welt-Position in Metern (statisch).
+    pub position: Vec3,
+    /// Inhalt-IDs: bei Schiffswracks die IDs der geborgenen Module,
+    /// bei Asteroiden-Wracks `"ore"` (Platzhalter bis Prompt 5.2).
+    pub contents: Vec<String>,
 }
 
 /// Nachricht vom Server zum Client.
@@ -87,6 +166,11 @@ pub struct ShipSnapshot {
 // bleibt Varianten-Index 0, `WorldSnapshot` hängt als Index 1 dahinter.
 // v0.4.0 (Prompt 4.1): `FittingResult` hängt als Index 2 dahinter —
 // neue Varianten werden ausschließlich ANGEHÄNGT.
+// v0.4.1 (Prompt 4.2): `CombatResult` hängt als Index 3 dahinter;
+// `WorldSnapshot` (Index 1) behält seinen Varianten-Index, seine
+// Payload erhält aber die zusätzlichen Listen `asteroids` und
+// `wrecks` (Strukturerweiterung — Client und Server werden im
+// Monorepo gemeinsam gebaut, siehe VERSION.md).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// Antwort auf [`ClientMessage::Ping`].
@@ -101,7 +185,19 @@ pub enum ServerMessage {
     /// verbundenen Clients; `ships` ist deterministisch nach
     /// [`EntityId`] sortiert. Delta-Sync (nur geänderte Schiffe) folgt
     /// in einem späteren Schritt.
-    WorldSnapshot { ships: Vec<ShipSnapshot> },
+    ///
+    /// v0.4.1 (Prompt 4.2): Die Payload erhält zusätzlich `asteroids`
+    /// (Bergbau-Ziele) und `wrecks` (Wracks/Loot-Container); beide
+    /// Listen sind ebenfalls deterministisch nach [`EntityId`]
+    /// sortiert.
+    WorldSnapshot {
+        /// Alle lebenden Schiffe.
+        ships: Vec<ShipSnapshot>,
+        /// Alle Asteroiden im Startfeld.
+        asteroids: Vec<AsteroidSnapshot>,
+        /// Alle Wracks/Loot-Container (zerstörte Schiffe, erschöpfte Asteroiden).
+        wrecks: Vec<WreckSnapshot>,
+    },
     /// v0.4.0 (Prompt 4.1): Ergebnis der serverseitigen
     /// Fitting-Validierung (Antwort auf [`ClientMessage::UpdateFitting`]).
     ///
@@ -117,6 +213,22 @@ pub enum ServerMessage {
         error: Option<String>,
         /// Effektiv-Werte bei Erfolg (sonst `None`).
         stats: Option<EffectiveShipStats>,
+    },
+    /// v0.4.1 (Prompt 4.2): Ergebnis der Kampf-/Bergbau-Befehle
+    /// (Antwort auf [`ClientMessage::LockTarget`],
+    /// [`ClientMessage::FireWeapons`], [`ClientMessage::StartMining`]
+    /// und [`ClientMessage::StopMining`]).
+    ///
+    /// Erfolg: `ok = true`, `error = None`. Ablehnung (z. B. kein
+    /// Lock, Ziel zerstört, Ziel außer Reichweite, Capacitor leer):
+    /// `ok = false`, `error = Some(Meldung)`. Die HP-Veränderungen
+    /// selbst sind im nächsten [`ServerMessage::WorldSnapshot`]
+    /// sichtbar (serverautoritär).
+    CombatResult {
+        /// `true` = Befehl serverseitig übernommen/ausgeführt.
+        ok: bool,
+        /// Fehlermeldung bei Ablehnung (sonst `None`).
+        error: Option<String>,
     },
 }
 
@@ -209,6 +321,13 @@ mod tests {
                 position: Vec3::new(1.5, -2.0, 100.25),
                 rotation: Quat::from_axis_angle(Vec3::Y, 0.5),
                 velocity: Vec3::new(0.0, 0.0, -5.5),
+                // v0.4.1 (Prompt 4.2): Kampfschicht-Werte (beschädigt).
+                shield_hp: 80.0,
+                max_shield_hp: 100.0,
+                armor_hp: 150.0,
+                max_armor_hp: 150.0,
+                hull_hp: 250.0,
+                max_hull_hp: 250.0,
             },
             ShipSnapshot {
                 entity_id: 42,
@@ -216,9 +335,31 @@ mod tests {
                 position: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
                 velocity: Vec3::ZERO,
+                shield_hp: 0.0,
+                max_shield_hp: 0.0,
+                armor_hp: 0.0,
+                max_armor_hp: 0.0,
+                hull_hp: 0.0,
+                max_hull_hp: 0.0,
             },
         ];
-        let msg = ServerMessage::WorldSnapshot { ships };
+        // v0.4.1 (Prompt 4.2): zusätzlich ein Asteroid und ein Wrack.
+        let asteroids = vec![AsteroidSnapshot {
+            entity_id: 1_000_001,
+            position: Vec3::new(400.0, 0.0, -400.0),
+            hp: 42.5,
+            max_hp: 60.0,
+        }];
+        let wrecks = vec![WreckSnapshot {
+            entity_id: 1_000_002,
+            position: Vec3::new(-120.0, 5.0, 80.0),
+            contents: vec!["laser_01".to_string(), "ore".to_string()],
+        }];
+        let msg = ServerMessage::WorldSnapshot {
+            ships,
+            asteroids,
+            wrecks,
+        };
         let bytes =
             bincode::serialize(&msg).expect("Serialisierung von WorldSnapshot muss klappen");
         let decoded: ServerMessage =
@@ -238,7 +379,17 @@ mod tests {
                 position: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
                 velocity: Vec3::ZERO,
+                shield_hp: 0.0,
+                max_shield_hp: 0.0,
+                armor_hp: 0.0,
+                max_armor_hp: 0.0,
+                hull_hp: 0.0,
+                max_hull_hp: 0.0,
             }],
+            // v0.4.1 (Prompt 4.2): Leere Zusatz-Listen ändern das
+            // Präfix-Layout NICHT (`ships` bleibt die erste Payload-Liste).
+            asteroids: vec![],
+            wrecks: vec![],
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &1u32.to_le_bytes()); // Varianten-Index
@@ -325,5 +476,87 @@ mod tests {
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &2u32.to_le_bytes()); // Varianten-Index 2
         assert_eq!(bytes[4], 1); // ok = true
+    }
+
+    #[test]
+    fn lock_target_wire_format_index_drei() {
+        // v0.4.1 (Prompt 4.2): Anhängeregel — `LockTarget` ist
+        // Varianten-Index 3 (nach Ping=0, FlightInput=1,
+        // UpdateFitting=2); Payload = u64-EntityId little-endian.
+        let msg = ClientMessage::LockTarget { target: 1_700_000_000_123 };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &3u32.to_le_bytes()); // Varianten-Index 3
+        assert_eq!(&bytes[4..12], &1_700_000_000_123u64.to_le_bytes());
+        let decoded: ClientMessage =
+            bincode::deserialize(&bytes).expect("LockTarget muss symmetrisch dekodieren");
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn fire_mining_varianten_sind_index_vier_bis_sechs() {
+        // v0.4.1 (Prompt 4.2): FireWeapons=4, StartMining=5,
+        // StopMining=6 — Varianten ohne Payload (nur der 4-Byte-Index).
+        let cases: [(ClientMessage, u32); 3] = [
+            (ClientMessage::FireWeapons, 4),
+            (ClientMessage::StartMining, 5),
+            (ClientMessage::StopMining, 6),
+        ];
+        for (msg, index) in cases {
+            let bytes = bincode::serialize(&msg).unwrap();
+            assert_eq!(&bytes[0..4], &index.to_le_bytes(), "Varianten-Index {index}");
+            assert_eq!(bytes.len(), 4, "Variante ohne Payload (Index {index})");
+            let decoded: ClientMessage =
+                bincode::deserialize(&bytes).expect("muss symmetrisch dekodieren");
+            assert_eq!(msg, decoded);
+        }
+    }
+
+    #[test]
+    fn combat_result_uebersteht_roundtrip_und_index_drei() {
+        // v0.4.1 (Prompt 4.2): `CombatResult` ist Varianten-Index 3
+        // (nach Pong=0, WorldSnapshot=1, FittingResult=2).
+        let ok_msg = ServerMessage::CombatResult { ok: true, error: None };
+        let bytes = bincode::serialize(&ok_msg).unwrap();
+        assert_eq!(&bytes[0..4], &3u32.to_le_bytes()); // Varianten-Index 3
+        assert_eq!(bytes[4], 1); // ok = true (bincode 1.3: bool = 1 Byte)
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("CombatResult muss symmetrisch dekodieren");
+        assert_eq!(ok_msg, decoded);
+
+        let err_msg = ServerMessage::CombatResult {
+            ok: false,
+            error: Some("Kein Ziel erfasst".to_string()),
+        };
+        let bytes =
+            bincode::serialize(&err_msg).expect("Serialisierung von CombatResult muss klappen");
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("CombatResult muss symmetrisch dekodieren");
+        assert_eq!(err_msg, decoded);
+    }
+
+    #[test]
+    fn asteroid_und_wreck_snapshot_roundtrip() {
+        // v0.4.1 (Prompt 4.2): Die neuen Snapshot-Typen müssen das
+        // bincode-Format symmetrisch durchlaufen (wie alle Wire-Typen).
+        let asteroid = AsteroidSnapshot {
+            entity_id: 9,
+            position: Vec3::new(1.0, 2.0, 3.0),
+            hp: 59.5,
+            max_hp: 60.0,
+        };
+        let bytes =
+            bincode::serialize(&asteroid).expect("Serialisierung von AsteroidSnapshot muss klappen");
+        let decoded: AsteroidSnapshot = bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+        assert_eq!(asteroid, decoded);
+
+        let wreck = WreckSnapshot {
+            entity_id: 10,
+            position: Vec3::new(-1.0, -2.0, -3.0),
+            contents: vec!["laser_01".to_string()],
+        };
+        let bytes =
+            bincode::serialize(&wreck).expect("Serialisierung von WreckSnapshot muss klappen");
+        let decoded: WreckSnapshot = bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+        assert_eq!(wreck, decoded);
     }
 }

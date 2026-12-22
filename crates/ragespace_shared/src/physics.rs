@@ -182,6 +182,10 @@ mod tests {
             powergrid_mw: 0.0,
             cpu_tf: 0.0,
             capacitor_gj: 0.0,
+            // Die Kampfschicht-Werte sind für den Physik-Test irrelevant.
+            max_shield_hp: 0.0,
+            max_armor_hp: 0.0,
+            max_hull_hp: 0.0,
             slots: ShipSlots {
                 high: 0,
                 mid: 0,

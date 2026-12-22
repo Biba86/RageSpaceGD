@@ -90,7 +90,7 @@
   - **Auto-Check & Debug:** KI schreibt Unit-Tests für gültige und überladene Fittings und debuggt bis alle Tests bestehen.
   - **Historie & Report:** `VERSION.md` (`v0.4.0`) aktualisieren + Report senden.
 
-- [ ] **Prompt 4.2: Waffen, Mining & Schaden (`v0.4.1`)**
+- [x] **Prompt 4.2: Waffen, Mining & Schaden (`v0.4.1`)**
   - **Aufgabe:** Zielerfassung (`LockTarget`), Laser/Projektile, Schild-/Panzerungs-/Struktur-Schaden und Zerstörung (inkl. Loot-Container-Spawn) implementieren.
   - **Auto-Check & Debug:** KI simuliert ein Gefecht im Unit-Test (Schiff A zerstört Schiff B -> Wrack spawnt) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.4.1`) aktualisieren + Report senden.

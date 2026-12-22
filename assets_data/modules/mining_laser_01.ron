@@ -1,0 +1,29 @@
+// mining_laser_01 – Bergbau-Laser (Modulvorlage, v0.4.1 / Prompt 4.2).
+//
+// Format: RON; geladen über ragespace_shared::templates::ModuleTemplate
+// bzw. GameCatalog::load_from_dir (assets_data/modules/*.ron).
+// Erstes Bergbau-Modul: baut Asteroiden mit `damage` Trefferpunkten
+// pro Sekunde ab, bis sie erschöpft sind (dann spawnt ein Erz-Loot-
+// Container an ihrer Position). Startwerte bewusst einfach balanciert
+// (gleiches Muster wie laser_01).
+(
+    // Eindeutige technische ID.
+    id: "mining_laser_01",
+    // Anzeigename für UI und Logging.
+    name: "Mining Laser I",
+    // Slot-Kategorie: Mittel-Slot (frigate_01 hat 2 davon).
+    slot_type: Mid,
+    // Powergrid-Verbrauch in MW.
+    powergrid_usage_mw: 1.5,
+    // CPU-Belegung in TeraFLOPS.
+    cpu_usage_tf: 0.3,
+    // Energiekosten pro Aktivierung in GJ (aus dem Capacitor).
+    capacitor_cost_gj: 0.5,
+    // Masse in kg (fließt in die Effective-Masse ein).
+    mass_kg: 1500.0,
+    // v0.4.1 (Prompt 4.2): Bergbau-Funktionsdaten — 10 Trefferpunkte
+    // pro Sekunde auf Asteroiden bis 1500 m Reichweite.
+    module_kind: Mining,
+    damage: 10.0,
+    range_m: 1500.0,
+)

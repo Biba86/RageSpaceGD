@@ -4,7 +4,7 @@
 //! dem Dedicated Server (`ragespace_server`) und dem Client
 //! (`ragespace_client` bzw. später die Godot-GDExtension).
 //
-//! ## Inhalt (v0.4.0)
+//! ## Inhalt (v0.4.1)
 //
 //! - [`messages`]: serialisierbare Netzwerk-Nachrichten ([`ClientMessage`],
 //!   [`ServerMessage`]), codiert mit `bincode` über `serde`; v0.2.2:
@@ -27,12 +27,18 @@
 //!   deterministische [`validate_fitting`] (Slot-Grenzen/-Typen,
 //!   Powergrid, CPU, Capacitor inkl. Effective-Masse); die strikte
 //!   Validierung läuft serverautoritär.
+//! - [`combat`] (Prompt 4.2): Kampfschaden — [`ShipCombatState`],
+//!   [`DamageOutcome`] und die reine, deterministische [`apply_damage`]
+//!   (Schadens-Kaskade Schild -> Panzerung -> Rumpf mit Clamping
+//!   `>= 0`); die serverseitige `CombatWorld` nutzt sie als einzige
+//!   Damage-Autorität.
 //!
 //! Server und Client müssen exakt dieselben Typen (und dieselbe
 //! Crate-Version) verwenden, damit Serialisierung und Deserialisierung
 //! symmetrisch bleiben.
 
 pub mod codec;
+pub mod combat;
 pub mod fitting;
 pub mod messages;
 pub mod physics;
@@ -40,10 +46,13 @@ pub mod protocol;
 pub mod templates;
 
 pub use codec::{decode, encode};
+pub use combat::{apply_damage, DamageOutcome, ShipCombatState};
 pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFitting};
-pub use messages::{ClientMessage, EntityId, ServerMessage, ShipSnapshot};
+pub use messages::{
+    AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WreckSnapshot,
+};
 pub use physics::{step_ship_physics, FlightInput, ShipPhysicsState};
 pub use protocol::PROTOCOL_ID;
 pub use templates::{
-    GameCatalog, ModuleTemplate, ShipSlots, ShipTemplate, SlotType, TemplateError,
+    GameCatalog, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate, SlotType, TemplateError,
 };

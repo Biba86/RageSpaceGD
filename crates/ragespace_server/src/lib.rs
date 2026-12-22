@@ -11,6 +11,12 @@
 //! (Telemetrie über `/api/health` und `/api/stats` plus Shutdown-Steuerung
 //! über `/api/control/shutdown`); [`net::run`] startet ihn optional als
 //! Hintergrund-Thread mit eigener Tokio-Runtime.
+//!
+//! v0.4.1 (Prompt 4.2): Das Modul [`combat`] enthält die serverautoritative
+//! [`combat::CombatWorld`] — Schadens-Kaskade (Schild -> Panzerung -> Rumpf
+//! via [`apply_damage`](ragespace_shared::apply_damage)), Asteroiden-Startfeld,
+//! Bergbau pro Tick und Wrack-/Loot-Container-Spawn bei Zerstörung.
 
 pub mod admin;
+pub mod combat;
 pub mod net;

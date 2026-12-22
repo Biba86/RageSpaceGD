@@ -12,7 +12,10 @@
 //!     eigenen Custom-Type konsumieren kann.
 //! * **`#[func]`-Methoden:** `connect_to_server()`,
 //!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)`,
-//!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`.
+//!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`;
+//!   v0.4.1 (Prompt 4.2): `lock_target(target)`, `fire_weapons()`,
+//!   `start_mining()` und `stop_mining()` (serverautoritativer Kampf-/
+//!   Bergbau-Befehl, Antwort des Servers via `CombatResult`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -28,7 +31,7 @@ use glam::Vec3;
 use godot::classes::INode;
 use godot::prelude::*;
 
-use ragespace_shared::{ServerMessage, ShipSnapshot};
+use ragespace_shared::{AsteroidSnapshot, ServerMessage, ShipSnapshot, WreckSnapshot};
 
 use crate::net::NetClient;
 
@@ -144,10 +147,11 @@ impl NetworkNode {
     /// Signal: Ein 30-Hz-World-Snapshot des Servers ist eingetroffen.
     ///
     /// `snapshot` ist ein ungetyptes Godot-`Dictionary`:
-    /// `{ "ship_count": int, "ships": [ { "entity_id": int,
-    /// "ship_template_id": String, "position": Vector3,
-    /// "rotation": Quaternion, "velocity": Vector3 } ] }`
-    /// (Details siehe [`snapshot_dictionary`]).
+    /// `{ "ship_count": int, "ships": [ ... ], "asteroid_count": int,
+    /// "asteroids": [ ... ], "wreck_count": int, "wrecks": [ ... ] }`
+    /// (Details siehe [`snapshot_dictionary`]); v0.4.1 (Prompt 4.2)
+    /// ergänzen die HP-Kaskade pro Schiff sowie die Asteroiden- und
+    /// Wrack-Listen.
     #[signal]
     fn world_snapshot_received(snapshot: VarDictionary);
 
@@ -242,6 +246,65 @@ impl NetworkNode {
             None => -1,
         }
     }
+
+    /// v0.4.1 (Prompt 4.2): Setzt den serverautoritativen Ziel-Lock
+    /// (`ClientMessage::LockTarget`, zuverlässiger Channel).
+    ///
+    /// `target` ist die `entity_id` eines Schiffes oder Asteroiden aus
+    /// dem letzten `WorldSnapshot`. Der Server validiert (Existenz,
+    /// nicht das eigene Schiff) und antwortet mit `CombatResult` —
+    /// dessen Konsum über die Godot-Brücke folgt mit Prompt 4.3
+    /// (Kampf-HUD). `false` = nicht verbunden, ungültige ID oder
+    /// Encode-Fehler.
+    #[func]
+    pub fn lock_target(&mut self, target: i64) -> bool {
+        if target < 0 {
+            godot_error!("NetworkNode: Ungueltige Ziel-entity_id {target} (erwartet >= 0).");
+            return false;
+        }
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_lock_target(target as u64).is_ok()
+    }
+
+    /// v0.4.1 (Prompt 4.2): Feuert alle Waffen-Module in Reichweite
+    /// (`ClientMessage::FireWeapons`, zuverlässiger Channel). Der Server
+    /// berechnet die Salve (Schaden-Kaskade Schild -> Panzerung ->
+    /// Rumpf, Capacitor-Kosten, ggf. Wrack-Spawn) und antwortet mit
+    /// `CombatResult`. `false` = nicht verbunden oder Encode-Fehler.
+    #[func]
+    pub fn fire_weapons(&mut self) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_fire_weapons().is_ok()
+    }
+
+    /// v0.4.1 (Prompt 4.2): Aktiviert die Bergbau-Laser gegen den
+    /// gesperrten Asteroiden (`ClientMessage::StartMining`, zuverlässiger
+    /// Channel). Der Server prüft Ziel-Kategorie (muss Asteroid sein) +
+    /// Reichweite und antwortet mit `CombatResult`; der Schaden fließt
+    /// serverseitig pro Tick. `false` = nicht verbunden oder
+    /// Encode-Fehler.
+    #[func]
+    pub fn start_mining(&mut self) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_start_mining().is_ok()
+    }
+
+    /// v0.4.1 (Prompt 4.2): Stoppt den aktiven Bergbau
+    /// (`ClientMessage::StopMining`, zuverlässiger Channel, serverseitig
+    /// idempotent). `false` = nicht verbunden oder Encode-Fehler.
+    #[func]
+    pub fn stop_mining(&mut self) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_stop_mining().is_ok()
+    }
 }
 
 #[godot_api]
@@ -296,10 +359,18 @@ impl INode for NetworkNode {
 
             // Alle in diesem Frame eingereihten Snapshots leeren (der
             // Server sendet 30 Hz; bei Verzug mehrere pro Frame).
+            // v0.4.1 (Prompt 4.2): Jeder Snapshot trägt Schiff-Liste +
+            // Asteroiden + Wracks (drei deterministisch sortierte
+            // Listen, serverseitig nach EntityId).
             let mut snapshots = Vec::new();
             if update_ok {
-                while let Some(ServerMessage::WorldSnapshot { ships }) = client.recv_world_snapshot() {
-                    snapshots.push(ships);
+                while let Some(ServerMessage::WorldSnapshot {
+                    ships,
+                    asteroids,
+                    wrecks,
+                }) = client.recv_world_snapshot()
+                {
+                    snapshots.push((ships, asteroids, wrecks));
                 }
             }
 
@@ -323,16 +394,16 @@ impl INode for NetworkNode {
         }
 
         // 4) Snapshots als Dictionary an GDScript uebermitteln.
-        for ships in snapshots {
+        for (ships, asteroids, wrecks) in snapshots {
             self.signals()
                 .world_snapshot_received()
                 // Dictionary hat ToGodot<Pass = ByRef> -> AsArg nur per Referenz.
-                .emit(&snapshot_dictionary(&ships));
+                .emit(&snapshot_dictionary(&ships, &asteroids, &wrecks));
         }
     }
 }
 
-/// Uebersetzt die Schiff-Liste eines `ServerMessage::WorldSnapshot` in ein
+/// Uebersetzt die drei Listen eines `ServerMessage::WorldSnapshot` in ein
 /// ungetyptes Godot-`Dictionary` (das Payload des
 /// `world_snapshot_received`-Signals):
 ///
@@ -345,18 +416,39 @@ impl INode for NetworkNode {
 ///       "ship_template_id": String,
 ///       "position": Vector3,       // Welt-Koordinaten, -Z = vorwaerts
 ///       "rotation": Quaternion,
-///       "velocity": Vector3
+///       "velocity": Vector3,
+///       "shield_hp": float, "max_shield_hp": float,   // v0.4.1-Kampfschicht 1
+///       "armor_hp": float,  "max_armor_hp": float,    // v0.4.1-Kampfschicht 2
+///       "hull_hp": float,    "max_hull_hp": float     // v0.4.1-Kampfschicht 3
 ///     }
 ///     // ... weitere Schiffe, sortiert nach EntityId (serverseitig)
+///   ],
+///   "asteroid_count": int,
+///   "asteroids": [
+///     { "entity_id": int, "position": Vector3, "hp": float, "max_hp": float }
+///   ],
+///   "wreck_count": int,
+///   "wrecks": [
+///     { "entity_id": int, "position": Vector3, "contents": [String] }
+///     // Schiffswracks: IDs der geborgenen Module; Erz-Container: ["ore"]
 ///   ]
 /// }
 /// ```
+///
+/// v0.4.1 (Prompt 4.2): Die HP-Felder pro Schiff tragen die
+/// Schaden-Kaskade (Schild -> Panzerung -> Rumpf, aktuell + maximal —
+/// fuer HUD-Balken); `asteroids`/`wrecks` machen Bergbau-Ziele und
+/// Beute-Containers fuer GDScript sichtbar.
 ///
 /// Bewusst `VarDictionary`/`VarArray` (ungetypte Variant-Behaelter) statt
 /// eines benutzerdefinierten Godot-Typs: GDScript konsumiert das Payload
 /// ohne zusaetzliche Registrierung. Die `glam`-Werte mappen 1:1 auf die
 /// Godot-Vektoren (beide rechtshaendig, `-Z` = vorwaerts).
-fn snapshot_dictionary(ships: &[ShipSnapshot]) -> VarDictionary {
+fn snapshot_dictionary(
+    ships: &[ShipSnapshot],
+    asteroids: &[AsteroidSnapshot],
+    wrecks: &[WreckSnapshot],
+) -> VarDictionary {
     let mut ship_entries = VarArray::new();
     for ship in ships {
         let mut entry = VarDictionary::new();
@@ -379,11 +471,56 @@ fn snapshot_dictionary(ships: &[ShipSnapshot]) -> VarDictionary {
             "velocity",
             Vector3::new(ship.velocity.x, ship.velocity.y, ship.velocity.z),
         );
+        // v0.4.1 (Prompt 4.2): HP-Kaskade — je Kampfschicht aktueller
+        // und maximaler Wert (f64 fuer Godot-Variant-Kompatibilitaet).
+        entry.set("shield_hp", f64::from(ship.shield_hp));
+        entry.set("max_shield_hp", f64::from(ship.max_shield_hp));
+        entry.set("armor_hp", f64::from(ship.armor_hp));
+        entry.set("max_armor_hp", f64::from(ship.max_armor_hp));
+        entry.set("hull_hp", f64::from(ship.hull_hp));
+        entry.set("max_hull_hp", f64::from(ship.max_hull_hp));
         ship_entries.push(&entry);
+    }
+
+    let mut asteroid_entries = VarArray::new();
+    for asteroid in asteroids {
+        let mut entry = VarDictionary::new();
+        entry.set("entity_id", asteroid.entity_id as i64);
+        entry.set(
+            "position",
+            Vector3::new(
+                asteroid.position.x,
+                asteroid.position.y,
+                asteroid.position.z,
+            ),
+        );
+        entry.set("hp", f64::from(asteroid.hp));
+        entry.set("max_hp", f64::from(asteroid.max_hp));
+        asteroid_entries.push(&entry);
+    }
+
+    let mut wreck_entries = VarArray::new();
+    for wreck in wrecks {
+        let mut entry = VarDictionary::new();
+        entry.set("entity_id", wreck.entity_id as i64);
+        entry.set(
+            "position",
+            Vector3::new(wreck.position.x, wreck.position.y, wreck.position.z),
+        );
+        let mut contents = VarArray::new();
+        for item in &wreck.contents {
+            contents.push(item.as_str());
+        }
+        entry.set("contents", &contents);
+        wreck_entries.push(&entry);
     }
 
     let mut snapshot = VarDictionary::new();
     snapshot.set("ship_count", ships.len() as i64);
     snapshot.set("ships", &ship_entries);
+    snapshot.set("asteroid_count", asteroids.len() as i64);
+    snapshot.set("asteroids", &asteroid_entries);
+    snapshot.set("wreck_count", wrecks.len() as i64);
+    snapshot.set("wrecks", &wreck_entries);
     snapshot
 }

@@ -464,6 +464,9 @@ mod tests {
             powergrid_mw: 3.0,
             cpu_tf: 10.0,
             capacitor_gj: 10.0,
+            max_shield_hp: 100.0,
+            max_armor_hp: 200.0,
+            max_hull_hp: 300.0,
             slots: ShipSlots { high: 3, mid: 0, low: 0 },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
@@ -489,6 +492,9 @@ mod tests {
             powergrid_mw: 20.0,
             cpu_tf: 1.0,
             capacitor_gj: 10.0,
+            max_shield_hp: 100.0,
+            max_armor_hp: 200.0,
+            max_hull_hp: 300.0,
             slots: ShipSlots { high: 3, mid: 0, low: 0 },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
@@ -514,6 +520,9 @@ mod tests {
             powergrid_mw: 20.0,
             cpu_tf: 10.0,
             capacitor_gj: 2.0,
+            max_shield_hp: 100.0,
+            max_armor_hp: 200.0,
+            max_hull_hp: 300.0,
             slots: ShipSlots { high: 3, mid: 0, low: 0 },
         };
         match validate_fitting(&eng, &drei_laser(), &katalog()) {
