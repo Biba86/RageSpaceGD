@@ -15,8 +15,14 @@
 //! Trefferpunkte der drei Kampfschichten (Schild/Panzerung/Rumpf);
 //! [`ModuleTemplate`] trägt die Funktion ([`ModuleKind`], Schaden,
 //! Reichweite) für Waffen und Bergbau-Laser.
+//!
+//! v0.5.0 (Prompt 5.1): [`StarSystemTemplate`] bündelt Zonen
+//! ([`ZoneTemplate`] mit [`ZoneKind`]) und Sprungtore
+//! ([`StargateTemplate`]); [`GameCatalog::systems`] verwaltet sie nach
+//! System-ID (`assets_data/systems/*.ron`) und `load_from_dir` validiert
+//! die Querverweise fail-fast ([`GameCatalog::validate_systems`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -189,6 +195,135 @@ impl ModuleTemplate {
     }
 }
 
+/// Zonen-Art innerhalb eines Sternsystems (Prompt 5.1, v0.5.0).
+//
+/// Steuert die serverseitige Welt-Generierung:
+/// [`ZoneKind::AsteroidBelt`] spannt einen deterministischen Ring aus
+/// Asteroiden auf (siehe `combat::CombatWorld`), [`ZoneKind::OpenSpace`]
+/// bleibt leer (nur Schiffe/Wracks im Zeitverlauf).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneKind {
+    /// Asteroidengürtel: der Server spannt `asteroid_count` Asteroiden in
+    /// einem deterministischen Ring um den Ursprung der Zone auf.
+    AsteroidBelt {
+        /// Anzahl Asteroiden im Ring (Welt-Generierung; 0 = kein Ring).
+        asteroid_count: u32,
+    },
+    /// Offener Raum: keine statischen Welt-Objekte.
+    OpenSpace,
+}
+
+/// Zonen-Vorlage: benannter Bereich innerhalb eines Sternsystems
+/// (AOI-Einheit, Prompt 5.1, v0.5.0).
+//
+/// Der Server führt den Welt-Zustand pro Zone und sendet einem Client nur
+/// die Entities seiner aktuellen Zone im `WorldSnapshot` (zone-gefilterter
+/// Broadcast). Die Zone selbst trägt keine Koordinaten — alle Entities
+/// einer Zone leben lokal um deren Ursprung (0, 0, 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZoneTemplate {
+    /// Eindeutige technische ID (z. B. `"sol_alpha_belt"`); katalogweit
+    /// eindeutig über alle Systeme hinweg (Fail-fast-Validierung beim
+    /// Laden, siehe [`GameCatalog::validate_systems`]).
+    pub id: String,
+    /// Anzeigename (UI/Logging).
+    pub name: String,
+    /// ID des Heimat-Sternsystems — muss mit dem System übereinstimmen,
+    /// in dem die Zone gespeichert ist (Fail-fast-Validierung beim Laden).
+    pub system_id: String,
+    /// Zonen-Art: steuert die Welt-Generierung (Asteroiden-Ring vs.
+    /// offener Raum).
+    pub kind: ZoneKind,
+}
+
+impl ZoneTemplate {
+    /// Parst eine [`ZoneTemplate`] aus einem RON-String.
+    pub fn from_ron_str(text: &str) -> Result<Self, TemplateError> {
+        Ok(ron::from_str(text)?)
+    }
+
+    /// Lädt eine [`ZoneTemplate`] aus einer RON-Datei.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_ron_str(&text)
+    }
+}
+
+/// Sprungtor (Prompt 5.1, v0.5.0): verbindet eine Zone mit einer
+/// Ziel-Zone (im selben oder einem anderen Sternsystem).
+//
+/// Das Tor ist in v0.5.0 eine reine Katalog-Entität (keine Welt-Position):
+/// Der Client sendet seine ID per `ClientMessage::ActivateStargate`, der
+/// Server prüft serverautoritär, dass das Tor in der aktuellen Zone des
+/// Senders liegt, und warpht ihn ins Ziel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StargateTemplate {
+    /// Eindeutige technische ID (z. B. `"sol_alpha_gate_tau_ceti"`);
+    /// katalogweit eindeutig über alle Systeme hinweg (Fail-fast-
+    /// Validierung beim Laden).
+    pub id: String,
+    /// Anzeigename (UI/Logging).
+    pub name: String,
+    /// Zone, in der das Tor physisch liegt — muss im Heimat-System
+    /// existieren (Fail-fast-Validierung beim Laden).
+    pub zone_id: String,
+    /// ID des Zielsystems — muss im Katalog existieren (Fail-fast-
+    /// Validierung beim Laden).
+    pub target_system_id: String,
+    /// ID der Ziel-Zone — muss im Zielsystem existieren (Fail-fast-
+    /// Validierung beim Laden).
+    pub target_zone_id: String,
+}
+
+impl StargateTemplate {
+    /// Parst eine [`StargateTemplate`] aus einem RON-String.
+    pub fn from_ron_str(text: &str) -> Result<Self, TemplateError> {
+        Ok(ron::from_str(text)?)
+    }
+
+    /// Lädt eine [`StargateTemplate`] aus einer RON-Datei.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_ron_str(&text)
+    }
+}
+
+/// Sternsystem-Vorlage: Sammlung von Zonen und Sprungtoren
+/// (Prompt 5.1, v0.5.0).
+//
+/// Liegt als RON-Datei unter `assets_data/systems/*.ron`; wird von
+/// [`GameCatalog::load_from_dir`] geladen und dort fail-fast validiert
+/// (Querverweise zwischen Systemen, Zonen und Sprungtoren).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StarSystemTemplate {
+    /// Eindeutige technische ID (z. B. `"sol_alpha"`); muss dem
+    /// Map-Schlüssel in [`GameCatalog::systems`] entsprechen (Fail-fast-
+    /// Validierung beim Laden).
+    pub id: String,
+    /// Anzeigename (UI/Logging).
+    pub name: String,
+    /// Zonen nach ID (`BTreeMap` = deterministische Iteration; Schlüssel
+    /// müssen der jeweiligen [`ZoneTemplate::id`] entsprechen).
+    pub zones: BTreeMap<String, ZoneTemplate>,
+    /// Sprungtore nach ID (`BTreeMap` = deterministische Iteration;
+    /// Schlüssel müssen der jeweiligen [`StargateTemplate::id`]
+    /// entsprechen).
+    pub stargates: BTreeMap<String, StargateTemplate>,
+}
+
+impl StarSystemTemplate {
+    /// Parst eine [`StarSystemTemplate`] aus einem RON-String.
+    pub fn from_ron_str(text: &str) -> Result<Self, TemplateError> {
+        Ok(ron::from_str(text)?)
+    }
+
+    /// Lädt eine [`StarSystemTemplate`] aus einer RON-Datei.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_ron_str(&text)
+    }
+}
+
 /// Fehler beim Laden einer Vorlagendatei.
 #[derive(Debug)]
 pub enum TemplateError {
@@ -196,6 +331,9 @@ pub enum TemplateError {
     Io(std::io::Error),
     /// RON-Syntaxfehler oder Typ-Fehlpassung (inkl. Positionsangabe).
     Ron(ron::de::SpannedError),
+    /// Fail-fast-Validierungsfehler (Prompt 5.1, v0.5.0): kataloginterne
+    /// Querverweise (System ↔ Zone ↔ Sprungtor) sind inkonsistent.
+    Validation(String),
 }
 
 impl fmt::Display for TemplateError {
@@ -203,6 +341,7 @@ impl fmt::Display for TemplateError {
         match self {
             Self::Io(err) => write!(f, "Datei-Zugriff fehlgeschlagen: {err}"),
             Self::Ron(err) => write!(f, "RON-Syntaxfehler: {err}"),
+            Self::Validation(msg) => write!(f, "Katalog-Validierung fehlgeschlagen: {msg}"),
         }
     }
 }
@@ -212,6 +351,7 @@ impl std::error::Error for TemplateError {
         match self {
             Self::Io(err) => Some(err),
             Self::Ron(err) => Some(err),
+            Self::Validation(_) => None,
         }
     }
 }
@@ -239,6 +379,11 @@ pub struct GameCatalog {
     pub ships: BTreeMap<String, ShipTemplate>,
     /// Modulvorlagen nach `id`.
     pub modules: BTreeMap<String, ModuleTemplate>,
+    /// Sternsystem-Vorlagen nach `id` (Prompt 5.1, v0.5.0). Dank
+    /// `#[serde(default)]` bleibt ein serialisierter Katalog ohne
+    /// `systems` rückwärtskompatibel (leere System-Liste).
+    #[serde(default)]
+    pub systems: BTreeMap<String, StarSystemTemplate>,
 }
 
 impl GameCatalog {
@@ -277,12 +422,144 @@ impl GameCatalog {
         self.modules.len()
     }
 
-    /// Lädt `<dir>/ships/*.ron` und `<dir>/modules/*.ron` in den Katalog.
+    /// Hängt ein Sternsystem ein (Schlüssel: `template.id`).
     ///
-    /// Beide Unterverzeichnisse müssen existieren; fehlende Verzeichnisse und
-    /// defekte `.ron`-Dateien liefern [`TemplateError`] (Fail-fast statt
-    /// Serverstart ohne Spieldaten). Dateien werden alphabetisch sortiert
-    /// geladen (deterministisch).
+    /// v0.5.0 (Prompt 5.1): Die Querverweise (System ↔ Zone ↔ Sprungtor)
+    /// prüft [`GameCatalog::validate_systems`] fail-fast beim Laden.
+    pub fn insert_system(&mut self, template: StarSystemTemplate) {
+        self.systems.insert(template.id.clone(), template);
+    }
+
+    /// Sucht ein Sternsystem-Template per ID.
+    pub fn system(&self, id: &str) -> Option<&StarSystemTemplate> {
+        self.systems.get(id)
+    }
+
+    /// Sucht eine Zone katalogweit per ID.
+    ///
+    /// Zonen-IDs sind über alle Systeme hinweg eindeutig (Fail-fast-
+    /// Validierung); die Iterationsreihenfolge ist deterministisch
+    /// (alphabetisch nach System-ID, `BTreeMap`).
+    pub fn zone(&self, zone_id: &str) -> Option<&ZoneTemplate> {
+        self.systems
+            .values()
+            .find_map(|system| system.zones.get(zone_id))
+    }
+
+    /// Sucht ein Sprungtor katalogweit per ID (IDs sind über alle Systeme
+    /// hinweg eindeutig — Fail-fast-Validierung).
+    pub fn stargate(&self, gate_id: &str) -> Option<&StargateTemplate> {
+        self.systems
+            .values()
+            .find_map(|system| system.stargates.get(gate_id))
+    }
+
+    /// Anzahl geladener Sternsystem-Vorlagen.
+    pub fn system_count(&self) -> usize {
+        self.systems.len()
+    }
+
+    /// Fail-fast-Validierung der Sternsystem-Querverweise (v0.5.0,
+    /// Prompt 5.1).
+    //
+    // Jede Verletzung liefert [`TemplateError::Validation`]:
+    //
+    // 1. Map-Schlüssel stimmt mit dem `id`-Feld überein (System, Zone,
+    //    Sprungtor).
+    // 2. Jedes System hat mindestens eine Zone.
+    // 3. `ZoneTemplate::system_id` stimmt mit dem Enthaltungssystem
+    //    überein; Zonen-IDs sind katalogweit eindeutig.
+    // 4. Sprungtor-IDs sind katalogweit eindeutig; `zone_id` existiert im
+    //    Enthaltungssystem.
+    // 5. `target_system_id` existiert im Katalog; `target_zone_id`
+    //    existiert im Zielsystem.
+    pub fn validate_systems(&self) -> Result<(), TemplateError> {
+        let mut zone_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut gate_ids: BTreeSet<&str> = BTreeSet::new();
+        for (system_key, system) in &self.systems {
+            if system.id != *system_key {
+                return Err(TemplateError::Validation(format!(
+                    "System-Schlüssel {system_key:?} weicht von der System-id {:?} ab",
+                    system.id
+                )));
+            }
+            if system.zones.is_empty() {
+                return Err(TemplateError::Validation(format!(
+                    "System {system_key:?} hat keine Zonen"
+                )));
+            }
+            for (zone_key, zone) in &system.zones {
+                if zone.id != *zone_key {
+                    return Err(TemplateError::Validation(format!(
+                        "Zonen-Schlüssel {zone_key:?} in System {system_key:?} weicht von der Zonen-id {:?} ab",
+                        zone.id
+                    )));
+                }
+                if zone.system_id != system.id {
+                    return Err(TemplateError::Validation(format!(
+                        "Zone {:?} in System {system_key:?} verweist mit system_id {:?} auf ein anderes System",
+                        zone.id, zone.system_id
+                    )));
+                }
+                if !zone_ids.insert(zone.id.as_str()) {
+                    return Err(TemplateError::Validation(format!(
+                        "Zonen-id {:?} ist doppelt (nicht katalogweit eindeutig)",
+                        zone.id
+                    )));
+                }
+            }
+            for (gate_key, gate) in &system.stargates {
+                if gate.id != *gate_key {
+                    return Err(TemplateError::Validation(format!(
+                        "Sprungtor-Schlüssel {gate_key:?} in System {system_key:?} weicht von der Tor-id {:?} ab",
+                        gate.id
+                    )));
+                }
+                if !gate_ids.insert(gate.id.as_str()) {
+                    return Err(TemplateError::Validation(format!(
+                        "Sprungtor-id {:?} ist doppelt (nicht katalogweit eindeutig)",
+                        gate.id
+                    )));
+                }
+                if !system.zones.contains_key(&gate.zone_id) {
+                    return Err(TemplateError::Validation(format!(
+                        "Sprungtor {:?} in System {system_key:?} verweist auf unbekannte Zone {:?}",
+                        gate.id, gate.zone_id
+                    )));
+                }
+            }
+        }
+        // Ziel-Referenzen erst prüfen, wenn alle Zonen bekannt sind
+        // (dateiübergreifende Verweise, z. B. sol_alpha -> tau_ceti, sind
+        // erst nach vollständigem Katalog-Laden auflösbar).
+        for system in self.systems.values() {
+            for gate in system.stargates.values() {
+                let Some(target_system) = self.systems.get(&gate.target_system_id) else {
+                    return Err(TemplateError::Validation(format!(
+                        "Sprungtor {:?} verweist auf unbekanntes Zielsystem {:?}",
+                        gate.id, gate.target_system_id
+                    )));
+                };
+                if !target_system.zones.contains_key(&gate.target_zone_id) {
+                    return Err(TemplateError::Validation(format!(
+                        "Sprungtor {:?} verweist auf unbekannte Zielzone {:?} in System {:?}",
+                        gate.id, gate.target_zone_id, gate.target_system_id
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lädt `<dir>/ships/*.ron`, `<dir>/modules/*.ron` und
+    ///
+    /// Alle drei Unterverzeichnisse müssen existieren; fehlende
+    /// Verzeichnisse und defekte `.ron`-Dateien liefern
+    /// [`TemplateError`] (Fail-fast statt Serverstart ohne Spieldaten).
+    /// Dateien werden alphabetisch sortiert geladen (deterministisch).
+    /// v0.5.0 (Prompt 5.1): Abschließend prüft
+    /// [`GameCatalog::validate_systems`] die Querverweise zwischen
+    /// Systemen, Zonen und Sprungtoren (Fail-fast).
     pub fn load_from_dir(dir: impl AsRef<Path>) -> Result<Self, TemplateError> {
         let dir = dir.as_ref();
         let mut catalog = Self::new();
@@ -292,6 +569,10 @@ impl GameCatalog {
         for path in list_ron_files(&dir.join("modules"))? {
             catalog.insert_module(ModuleTemplate::load_from_file(&path)?);
         }
+        for path in list_ron_files(&dir.join("systems"))? {
+            catalog.insert_system(StarSystemTemplate::load_from_file(&path)?);
+        }
+        catalog.validate_systems()?;
         Ok(catalog)
     }
 }
@@ -532,5 +813,201 @@ mod tests {
         assert_eq!(utility.module_kind, ModuleKind::Utility);
         assert!(!utility.is_weapon());
         assert!(!utility.is_mining());
+    }
+
+    #[test]
+    fn system_template_parst_aus_ron_string() {
+        // v0.5.0 (Prompt 5.1): Struktur-Variante `AsteroidBelt(...)`
+        // (RON-Klammerform mit benannten Feldern) und die verschachtelten
+        // Zonen-/Sprungtor-Maps müssen parsen.
+        let text = r#"(
+            id: "test_system",
+            name: "Test System",
+            zones: {
+                "test_zone": (
+                    id: "test_zone",
+                    name: "Test Zone",
+                    system_id: "test_system",
+                    kind: AsteroidBelt(asteroid_count: 6),
+                ),
+                "leerraum": (
+                    id: "leerraum",
+                    name: "Leerraum",
+                    system_id: "test_system",
+                    kind: OpenSpace,
+                ),
+            },
+            stargates: {
+                "test_gate": (
+                    id: "test_gate",
+                    name: "Test Gate",
+                    zone_id: "test_zone",
+                    target_system_id: "test_system",
+                    target_zone_id: "leerraum",
+                ),
+            },
+        )"#;
+        let system = StarSystemTemplate::from_ron_str(text).expect("gültiges RON muss parsen");
+        assert_eq!(system.id, "test_system");
+        assert_eq!(system.name, "Test System");
+        assert_eq!(system.zones.len(), 2);
+        assert_eq!(
+            system.zones["test_zone"].kind,
+            ZoneKind::AsteroidBelt { asteroid_count: 6 }
+        );
+        assert_eq!(system.zones["leerraum"].kind, ZoneKind::OpenSpace);
+        assert_eq!(system.stargates.len(), 1);
+        assert_eq!(system.stargates["test_gate"].target_zone_id, "leerraum");
+    }
+
+    #[test]
+    fn systeme_laden_aus_assets_data_und_verweise_loesen_auf() {
+        // v0.5.0 (Prompt 5.1): assets_data/systems/ muss die Startzone
+        // sol_alpha_belt (Asteroidengürtel mit 6 Asteroiden — Anker des
+        // Server-Starts) und die Sprungtor-Kette Sol Alpha <-> Tau Ceti
+        // enthalten; load_from_dir validiert alle Querverweise.
+        let catalog = GameCatalog::load_from_dir(ASSETS_DIR)
+            .expect("assets_data/ mit ships/, modules/ und systems/ muss ladbar sein");
+        assert_eq!(catalog.system_count(), 2);
+
+        let sol = catalog
+            .system("sol_alpha")
+            .expect("System sol_alpha muss im Katalog sein");
+        assert_eq!(sol.name, "Sol Alpha");
+
+        let belt = catalog
+            .zone("sol_alpha_belt")
+            .expect("Startzone sol_alpha_belt muss im Katalog sein");
+        assert_eq!(belt.system_id, "sol_alpha");
+        assert_eq!(belt.kind, ZoneKind::AsteroidBelt { asteroid_count: 6 });
+
+        let gate = catalog
+            .stargate("sol_alpha_gate_tau_ceti")
+            .expect("Sprungtor sol_alpha_gate_tau_ceti muss im Katalog sein");
+        assert_eq!(gate.zone_id, "sol_alpha_belt");
+        assert_eq!(gate.target_system_id, "tau_ceti");
+        assert!(
+            catalog.zone(&gate.target_zone_id).is_some(),
+            "Zielzone {:?} muss im Katalog existieren",
+            gate.target_zone_id
+        );
+
+        let back = catalog
+            .stargate("tau_ceti_gate_sol_alpha")
+            .expect("Sprungtor tau_ceti_gate_sol_alpha muss im Katalog sein");
+        assert_eq!(back.target_system_id, "sol_alpha");
+        assert_eq!(back.target_zone_id, "sol_alpha_belt");
+    }
+
+    #[test]
+    fn validate_systems_erkelt_fehlerhafte_querverweise() {
+        // v0.5.0 (Prompt 5.1): Jede der fünf Validierungsregeln muss
+        // fail-fast schlagen — Konsistenz-Test mit jeweils einer
+        // Verletzung plus Kontroll-Fall.
+        fn zone(id: &str, system_id: &str) -> ZoneTemplate {
+            ZoneTemplate {
+                id: id.to_string(),
+                name: id.to_string(),
+                system_id: system_id.to_string(),
+                kind: ZoneKind::OpenSpace,
+            }
+        }
+        fn gate(
+            id: &str,
+            zone_id: &str,
+            target_system: &str,
+            target_zone: &str,
+        ) -> StargateTemplate {
+            StargateTemplate {
+                id: id.to_string(),
+                name: id.to_string(),
+                zone_id: zone_id.to_string(),
+                target_system_id: target_system.to_string(),
+                target_zone_id: target_zone.to_string(),
+            }
+        }
+        fn system(
+            id: &str,
+            zones: Vec<ZoneTemplate>,
+            gates: Vec<StargateTemplate>,
+        ) -> StarSystemTemplate {
+            StarSystemTemplate {
+                id: id.to_string(),
+                name: id.to_string(),
+                zones: zones.into_iter().map(|z| (z.id.clone(), z)).collect(),
+                stargates: gates.into_iter().map(|g| (g.id.clone(), g)).collect(),
+            }
+        }
+
+        // 1) System-Schlüssel weicht von der id ab.
+        let mut catalog = GameCatalog::new();
+        catalog.systems.insert(
+            "falscher_schluessel".to_string(),
+            system("richtige_id", vec![zone("z", "richtige_id")], vec![]),
+        );
+        assert!(catalog.validate_systems().is_err());
+
+        // 2) System ohne Zonen.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(system("leer", vec![], vec![]));
+        assert!(catalog.validate_systems().is_err());
+
+        // 3) Zonen system_id passt nicht zum Enthaltungssystem.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(system("alpha", vec![zone("z", "beta")], vec![]));
+        assert!(catalog.validate_systems().is_err());
+
+        // 4) Zonen-id katalogweit doppelt.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(system("alpha", vec![zone("doppelt", "alpha")], vec![]));
+        catalog.insert_system(system("beta", vec![zone("doppelt", "beta")], vec![]));
+        assert!(catalog.validate_systems().is_err());
+
+        // 5) Zonen-Schlüssel weicht von der Zonen-id ab.
+        let mut catalog = GameCatalog::new();
+        let mut alpha = system("alpha", vec![zone("ok", "alpha")], vec![]);
+        alpha.zones.insert("schluessel".to_string(), zone("id_anders", "alpha"));
+        catalog.insert_system(alpha);
+        assert!(catalog.validate_systems().is_err());
+
+        // 6) Sprungtor in unbekannter Zone.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(
+            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "gibt_nicht", "alpha", "z")]),
+        );
+        assert!(catalog.validate_systems().is_err());
+
+        // 7) Sprungtor-id katalogweit doppelt.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(
+            system("alpha", vec![zone("z1", "alpha")], vec![gate("g", "z1", "alpha", "z1")]),
+        );
+        catalog.insert_system(
+            system("beta", vec![zone("z2", "beta")], vec![gate("g", "z2", "beta", "z2")]),
+        );
+        assert!(catalog.validate_systems().is_err());
+
+        // 8) Unbekanntes Zielsystem.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(
+            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "z", "gibt_nicht", "z")]),
+        );
+        assert!(catalog.validate_systems().is_err());
+
+        // 9) Unbekannte Zielzone.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(
+            system("alpha", vec![zone("z", "alpha")], vec![gate("g", "z", "beta", "gibt_nicht")]),
+        );
+        assert!(catalog.validate_systems().is_err());
+
+        // Kontroll-Fall: konsistenter Katalog (dateiübergreifender Verweis)
+        // besteht die Validierung.
+        let mut catalog = GameCatalog::new();
+        catalog.insert_system(
+            system("alpha", vec![zone("z1", "alpha")], vec![gate("g", "z1", "beta", "z2")]),
+        );
+        catalog.insert_system(system("beta", vec![zone("z2", "beta")], vec![]));
+        assert!(catalog.validate_systems().is_ok());
     }
 }

@@ -105,7 +105,7 @@
 ## Stufe 5: Sektoren, Ökonomie, Persistenz & Admin-Dashboard
 *Ziel: Mehrere Sonnensysteme, ein dynamischer Marktplatz, Speichern des Spielstands und volle Web-Administration.*
 
-- [ ] **Prompt 5.1: Sektoren & Area of Interest (`v0.5.0`)**
+- [x] **Prompt 5.1: Sektoren & Area of Interest (`v0.5.0`)**
   - **Aufgabe:** Server-Welt in Sektoren (`SectorId`) aufteilen (AOI-Filterung) und Sprungtore (`JumpGate`) implementieren.
   - **Auto-Check & Debug:** KI schreibt einen Multi-Client-Test (Sektorwechsel über Sprungtor) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.0`) aktualisieren + Report senden.
@@ -128,9 +128,22 @@
   - Admin-API (`:8080`) und Handshake-Check zeigen aktive Mods an, damit Client und Server auf gemoddeten Servern synchron laufen.
   - **Auto-Check:** Ein Beispiel-Mod unter `mods/example_mod/` fügt ein neues Schiff/Modul hinzu, das automatisch im Server-Katalog und im Godot-Fitting-Fenster erscheint.
 
+- [ ] **Prompt 5.5: Mouse-&-Orbit-Steuerung (`v0.5.4`)**
+  - **Aufgabe:** Godot-Steuerung um eine Maus-Orbit-Kamera um das eigene Schiff (Rechtsklick-Drag = Orbit, Mausrad = Zoom) sowie Maus-Zielerfassung (Linksklick auf ein Schiff/einen Asteroiden im 3D-View = `lock_target`) erweitern; die Tastatur-Locks (`T`/`Y`) bleiben als Alternative bestehen.
+  - **Auto-Check & Debug:** KI prüft alle GDScript-Skripte headless auf Fehler (`godot --headless --quit-after 300` ohne `SCRIPT ERROR`) und fährt `cargo test --workspace` unverändert nach, bis beides grün ist.
+  - **Historie & Report:** `VERSION.md` (`v0.5.4`) aktualisieren + Report senden.
+
+- [ ] **Prompt 5.6: Lokalisierung (DE/EN) (`v0.5.5`)**
+  - **Aufgabe:** Alle Godot-UI-Texte in Lokalisierungstabellen (`assets_data/locales/de.csv` + `en.csv`, geladen über den `TranslationServer`) auslagern und im Hauptmenü eine Sprachumschaltung anbieten; HUD-, Fitting- und Status-Texte laufen ausschließlich über Übersetzungsschlüssel. Server-Fehlermeldungen bleiben vorerst Deutsch (bewusstes Limit: das Wire-Protokoll trägt keine Lokalisierungscodes).
+  - **Auto-Check & Debug:** KI testet headless, dass beide Sprachen ohne `SCRIPT ERROR` laden und die Umschaltung alle sichtbaren Texte aktualisiert; `cargo test --workspace` bleibt grün.
+  - **Historie & Report:** `VERSION.md` (`v0.5.5`) aktualisieren + Report senden.
+
 
 ---
 
 ## Standard-Abschlussblock (an jeden Prompt für die KI anhängen)
 
 ```markdown
+- **Auto-Check & Debug:** Die KI führt `cargo check --workspace`, `cargo clippy --workspace --all-targets` und `cargo test --workspace` selbstständig aus und debuggt in einer Schleife, bis 0 Fehler gemeldet werden und alle Tests grün sind.
+- **Historie & Report:** Die KI aktualisiert `VERSION.md` im Hauptverzeichnis um den neuen Versionseintrag und sendet zum Abschluss einen Bericht mit den geänderten Dateien und der exakten Terminal-Ausgabe.
+```

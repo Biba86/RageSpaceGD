@@ -43,6 +43,12 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// Bergbau sind strikt serverautoritär (siehe `combat::CombatWorld` im
 /// Server); der Server antwortet asynchron mit
 /// [`ServerMessage::CombatResult`], nicht als direkte 1:1-Antwort.
+///
+/// v0.5.0 (Prompt 5.1): [`ClientMessage::WarpToZone`] und
+/// [`ClientMessage::ActivateStargate`] liefern ebenfalls `None` —
+/// Warp und Sprungtor-Sprung sind strikt serverautoritär (siehe
+/// `combat::CombatWorld` im Server); der Server antwortet asynchron
+/// mit [`ServerMessage::WarpResult`], nicht als direkte 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
@@ -52,6 +58,8 @@ pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
         ClientMessage::FireWeapons => None,
         ClientMessage::StartMining => None,
         ClientMessage::StopMining => None,
+        ClientMessage::WarpToZone { .. } => None,
+        ClientMessage::ActivateStargate { .. } => None,
     }
 }
 

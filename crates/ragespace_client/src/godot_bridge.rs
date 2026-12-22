@@ -11,10 +11,13 @@
 //!     (siehe [`snapshot_dictionary`]), damit GDScript das Ergebnis ohne
 //!     eigenen Custom-Type konsumieren kann; v0.4.2 (Prompt 4.3) traegt
 //!     zusaetzlich den Schluessel `locked_target` (lokal gesperrtes Ziel),
-//!   * `fitting_result_received(success, message)` und
-//!     `combat_result_received(success, message)` — v0.4.2 (Prompt 4.3):
-//!     Serverantworten auf `send_fitting` bzw. die Kampf-/Bergbau-Befehle;
-//!     `message` ist die Fehlermeldung des Servers (bei Erfolg leer).
+//!     v0.5.0 (Prompt 5.1) `system_id`/`zone_id` (Zone des Snapshots),
+//!   * `fitting_result_received(success, message)`,
+//!     `combat_result_received(success, message)` und
+//!     `warp_result_received(success, message)` — v0.4.2 (Prompt 4.3) /
+//!     v0.5.0 (Prompt 5.1): Serverantworten auf `send_fitting`, die
+//!     Kampf-/Bergbau-Befehle bzw. Warp/Sprungtor; `message` ist die
+//!     Fehlermeldung des Servers (bei Erfolg leer).
 //! * **`#[func]`-Methoden:** `connect_to_server()`,
 //!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)`,
 //!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`;
@@ -23,7 +26,10 @@
 //!   Bergbau-Befehl, Antwort des Servers via `CombatResult`);
 //!   v0.4.2 (Prompt 4.3): `send_fitting(high, mid, low)`,
 //!   `get_locked_target()`, `get_module_catalog()` und
-//!   `get_ship_slot_counts(template_id)` (Fitting-Fenster + Kampf-HUD).
+//!   `get_ship_slot_counts(template_id)` (Fitting-Fenster + Kampf-HUD);
+//!   v0.5.0 (Prompt 5.1): `warp_to_zone(zone_id)` und
+//!   `activate_stargate(gate_id)` (Warp/Sprungtor, Antwort des Servers
+//!   via `warp_result_received`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -198,6 +204,18 @@ impl NetworkNode {
     #[signal]
     fn combat_result_received(success: bool, message: String);
 
+    /// Signal: Server-Antwort auf [`NetworkNode::warp_to_zone`] bzw.
+    /// [`NetworkNode::activate_stargate`] (`ServerMessage::WarpResult`).
+    ///
+    /// `success` = Warp/Sprungtor-Sprung serverseitig angewendet (das
+    /// Schiff steht jetzt in der neuen Zone; Physik-Geschwindigkeit auf
+    /// null zurückgesetzt);
+    /// `message` = Fehlermeldung des Servers bei Ablehnung (z. B. unbekannte
+    /// Zone/unbekanntes Sprungtor, nicht in der Tor-Zone; sonst leer).
+    /// v0.5.0 (Prompt 5.1) — Datenquelle für Warp-/Sprungtor-Feedback.
+    #[signal]
+    fn warp_result_received(success: bool, message: String);
+
     /// Verbindet (asynchron) mit [`SERVER_ADDR`].
     ///
     /// `true` = Verbindungsaufbau initiiert bzw. bereits verbunden; der
@@ -360,6 +378,40 @@ impl NetworkNode {
         client.send_stop_mining().is_ok()
     }
 
+    /// v0.5.0 (Prompt 5.1): Warp in eine andere Zone desselben Systems
+    /// (`ClientMessage::WarpToZone`, zuverlässiger Channel).
+    ///
+    /// `zone_id` muss eine Zone des aktuellen Systems sein (Katalog); der
+    /// Server hebt aktive Kampf-Aufträge auf, setzt die Physik-
+    /// Geschwindigkeit zurück (das Schiff wird „umplatziert\") und
+    /// antwortet mit `WarpResult` — Konsum über das Signal
+    /// `warp_result_received`. `false` = nicht verbunden oder
+    /// Encode-Fehler.
+    #[func]
+    pub fn warp_to_zone(&mut self, zone_id: String) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_warp_to_zone(&zone_id).is_ok()
+    }
+
+    /// v0.5.0 (Prompt 5.1): Sprung durch ein Sprungtor in ein anderes
+    /// System (`ClientMessage::ActivateStargate`, zuverlässiger Channel).
+    ///
+    /// `gate_id` muss ein Sprungtor des Katalogs sein; der Server
+    /// validiert, dass der Client in der Zone des Tores steht, setzt die
+    /// Physik-Geschwindigkeit zurück und setzt das Schiff in
+    /// Ziel-System/Ziel-Zone — Antwort mit `WarpResult` (siehe
+    /// [`NetworkNode::warp_to_zone`]). `false` = nicht verbunden oder
+    /// Encode-Fehler.
+    #[func]
+    pub fn activate_stargate(&mut self, gate_id: String) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_activate_stargate(&gate_id).is_ok()
+    }
+
     /// v0.4.2 (Prompt 4.3): Sendet ein neues Fitting an den Server
     /// (`ClientMessage::UpdateFitting`, zuverlässiger Channel). Der
     /// Server validiert strikt (Slot-Typen/-Anzahl, Powergrid, CPU,
@@ -492,7 +544,7 @@ impl INode for NetworkNode {
         // 1) Client antreiben und Snapshots abholen. Der Borrow auf
         //    `self.client` endet mit dem Block, damit `self.signals()`
         //    im Folgenden verwendet werden kann.
-        let (update_ok, now_connected, snapshots, fitting_results, combat_results) = {
+        let (update_ok, now_connected, snapshots, fitting_results, combat_results, warp_results) = {
             let Some(client) = &mut self.client else {
                 return; // Noch kein Verbindungsversuch — nichts zu tun.
             };
@@ -515,16 +567,24 @@ impl INode for NetworkNode {
             // v0.4.2 (Prompt 4.3): Fitting- und Kampf-Ergebnisse aus der
             // internen Queue leeren; der Block unten reicht sie als
             // Signale an GDScript weiter (Fitting-Fenster bzw. Kampf-HUD).
+            // v0.5.0 (Prompt 5.1): Warp-/Sprungtor-Ergebnisse ditto.
             let mut fitting_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut combat_results: Vec<(bool, Option<String>)> = Vec::new();
+            let mut warp_results: Vec<(bool, Option<String>)> = Vec::new();
             if update_ok {
+                // v0.5.0 (Prompt 5.1): Snapshot trägt jetzt auch den
+                // Zonen-Kontext (system_id/zone_id) mit — der Broadcast
+                // ist zone-gefiltert.
                 while let Some(ServerMessage::WorldSnapshot {
                     ships,
                     asteroids,
                     wrecks,
+                    system_id,
+                    zone_id,
+                    ..
                 }) = client.recv_world_snapshot()
                 {
-                    snapshots.push((ships, asteroids, wrecks));
+                    snapshots.push((system_id, zone_id, ships, asteroids, wrecks));
                 }
                 // `stats` (EffectiveShipStats bei Erfolg) bleibt bewusst
                 // unverbraucht: Die HP-/Fitting-Werte stehen im naechsten
@@ -539,6 +599,12 @@ impl INode for NetworkNode {
                 {
                     combat_results.push((ok, error));
                 }
+                // v0.5.0 (Prompt 5.1): Warp-/Sprungtor-Antworten aus der
+                // Queue leeren (Warp-/Sprungtor-HUD-Feedback).
+                while let Some(ServerMessage::WarpResult { ok, error }) = client.recv_warp_result()
+                {
+                    warp_results.push((ok, error));
+                }
             }
 
             (
@@ -547,6 +613,7 @@ impl INode for NetworkNode {
                 snapshots,
                 fitting_results,
                 combat_results,
+                warp_results,
             )
         };
 
@@ -574,11 +641,18 @@ impl INode for NetworkNode {
         //    `self.signals()` borrows `self` mutabel, das Argument
         //    duerfte dann nicht mehr auf Felder zugreifen.
         let locked_target = self.locked_target;
-        for (ships, asteroids, wrecks) in snapshots {
+        for (system_id, zone_id, ships, asteroids, wrecks) in snapshots {
             self.signals()
                 .world_snapshot_received()
                 // Dictionary hat ToGodot<Pass = ByRef> -> AsArg nur per Referenz.
-                .emit(&snapshot_dictionary(&ships, &asteroids, &wrecks, locked_target));
+                .emit(&snapshot_dictionary(
+                    &system_id,
+                    &zone_id,
+                    &ships,
+                    &asteroids,
+                    &wrecks,
+                    locked_target,
+                ));
         }
 
         // 5) v0.4.2 (Prompt 4.3): Fitting- und Kampf-Ergebnisse als
@@ -594,6 +668,12 @@ impl INode for NetworkNode {
                 .combat_result_received()
                 .emit(ok, error.unwrap_or_default());
         }
+        // v0.5.0 (Prompt 5.1): Warp-/Sprungtor-Ergebnisse an GDScript.
+        for (ok, error) in warp_results {
+            self.signals()
+                .warp_result_received()
+                .emit(ok, error.unwrap_or_default());
+        }
     }
 }
 
@@ -603,6 +683,10 @@ impl INode for NetworkNode {
 ///
 /// ```text
 /// {
+///   "system_id": String,
+///   "zone_id": String,
+///   // v0.5.0 (Prompt 5.1): System/Zone, deren Entities der Snapshot
+///   // traegt (der Server-Broadcast ist zone-gefiltert)
 ///   "ship_count": int,
 ///   "ships": [
 ///     {
@@ -637,11 +721,16 @@ impl INode for NetworkNode {
 /// fuer HUD-Balken); `asteroids`/`wrecks` machen Bergbau-Ziele und
 /// Beute-Containers fuer GDScript sichtbar.
 ///
+/// v0.5.0 (Prompt 5.1): `system_id`/`zone_id` identifizieren die Zone,
+/// deren Entities der Snapshot traegt (zone-gefilterter Broadcast).
+///
 /// Bewusst `VarDictionary`/`VarArray` (ungetypte Variant-Behaelter) statt
 /// eines benutzerdefinierten Godot-Typs: GDScript konsumiert das Payload
 /// ohne zusaetzliche Registrierung. Die `glam`-Werte mappen 1:1 auf die
 /// Godot-Vektoren (beide rechtshaendig, `-Z` = vorwaerts).
 fn snapshot_dictionary(
+    system_id: &str,
+    zone_id: &str,
     ships: &[ShipSnapshot],
     asteroids: &[AsteroidSnapshot],
     wrecks: &[WreckSnapshot],
@@ -714,6 +803,9 @@ fn snapshot_dictionary(
     }
 
     let mut snapshot = VarDictionary::new();
+    // v0.5.0 (Prompt 5.1): Zonen-Kontext des Snapshots zuerst.
+    snapshot.set("system_id", system_id);
+    snapshot.set("zone_id", zone_id);
     snapshot.set("ship_count", ships.len() as i64);
     snapshot.set("ships", &ship_entries);
     snapshot.set("asteroid_count", asteroids.len() as i64);

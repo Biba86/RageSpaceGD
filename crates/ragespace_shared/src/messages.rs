@@ -19,6 +19,8 @@ use crate::fitting::{EffectiveShipStats, ShipFitting};
 // neue Varianten werden ausschließlich ANGEHÄNGT.
 // v0.4.1 (Prompt 4.2): `LockTarget` (Index 3), `FireWeapons` (4),
 // `StartMining` (5) und `StopMining` (6) hängen dahinter.
+// v0.5.0 (Prompt 5.1, Teil B): `WarpToZone` (Index 7) und
+// `ActivateStargate` (8) hängen dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -78,6 +80,26 @@ pub enum ClientMessage {
     /// v0.4.1 (Prompt 4.2): Bergbau stoppen (der Lock bleibt
     /// bestehen). Antwort: [`ServerMessage::CombatResult`].
     StopMining,
+    /// v0.5.0 (Prompt 5.1, Teil B): Warp in eine andere Zone DES
+    /// eigenen Sternsystems.
+    ///
+    /// `zone_id` ist die Ziel-Zone (katalogweit eindeutig, siehe
+    /// [`crate::templates::GameCatalog::zone`]). Der Server prüft,
+    /// dass die Ziel-Zone im selben Sternsystem wie die aktuelle Zone
+    /// des Schiffes liegt (Systemwechsel nur per
+    /// [`ClientMessage::ActivateStargate`]); bei Erfolg setzt er den
+    /// Physik-Zustand auf den Zonen-Ursprung (Ruhe) zurück und hebt
+    /// Ziel-Lock und Bergbau auf. Antwort:
+    /// [`ServerMessage::WarpResult`].
+    WarpToZone { zone_id: String },
+    /// v0.5.0 (Prompt 5.1, Teil B): Sprungtor aktivieren — wechselt
+    /// das Schiff in die Ziel-Zone des Tors (auch systemübergreifend).
+    ///
+    /// `gate_id` ist die ID des Sprungtors (siehe
+    /// [`crate::templates::StargateTemplate`]). Der Server prüft,
+    /// dass das Tor physisch in der aktuellen Zone des Schiffes liegt.
+    /// Antwort: [`ServerMessage::WarpResult`].
+    ActivateStargate { gate_id: String },
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -171,6 +193,10 @@ pub struct WreckSnapshot {
 // Payload erhält aber die zusätzlichen Listen `asteroids` und
 // `wrecks` (Strukturerweiterung — Client und Server werden im
 // Monorepo gemeinsam gebaut, siehe VERSION.md).
+// v0.5.0 (Prompt 5.1, Teil B): `WarpResult` hängt als Index 4
+// dahinter an; `WorldSnapshot` (Index 1) behält seinen Varianten-
+// Index, seine Payload erhält aber die zusätzlichen Felder
+// `system_id`/`zone_id` (zone-filterter Broadcast).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// Antwort auf [`ClientMessage::Ping`].
@@ -190,6 +216,10 @@ pub enum ServerMessage {
     /// (Bergbau-Ziele) und `wrecks` (Wracks/Loot-Container); beide
     /// Listen sind ebenfalls deterministisch nach [`EntityId`]
     /// sortiert.
+    ///
+    /// v0.5.0 (Prompt 5.1, Teil B): Der Broadcast ist zone-
+    /// gefiltert — die Listen enthalten nur die Entities der Zone des
+    /// Empfängers; `system_id`/`zone_id` nennt die abgebildete Zone.
     WorldSnapshot {
         /// Alle lebenden Schiffe.
         ships: Vec<ShipSnapshot>,
@@ -197,6 +227,12 @@ pub enum ServerMessage {
         asteroids: Vec<AsteroidSnapshot>,
         /// Alle Wracks/Loot-Container (zerstörte Schiffe, erschöpfte Asteroiden).
         wrecks: Vec<WreckSnapshot>,
+        /// v0.5.0 (Prompt 5.1): ID des Sternsystems der abgebildeten
+        /// Zone (z. B. `"sol_alpha"`).
+        system_id: String,
+        /// v0.5.0 (Prompt 5.1): ID der Zone, deren Entities die
+        /// Listen enthalten (z. B. `"sol_alpha_belt"`).
+        zone_id: String,
     },
     /// v0.4.0 (Prompt 4.1): Ergebnis der serverseitigen
     /// Fitting-Validierung (Antwort auf [`ClientMessage::UpdateFitting`]).
@@ -226,6 +262,21 @@ pub enum ServerMessage {
     /// sichtbar (serverautoritär).
     CombatResult {
         /// `true` = Befehl serverseitig übernommen/ausgeführt.
+        ok: bool,
+        /// Fehlermeldung bei Ablehnung (sonst `None`).
+        error: Option<String>,
+    },
+    /// v0.5.0 (Prompt 5.1, Teil B): Ergebnis der Warp-/Sprungtor-
+    /// Befehle (Antwort auf [`ClientMessage::WarpToZone`] und
+    /// [`ClientMessage::ActivateStargate`]).
+    ///
+    /// Erfolg: `ok = true`, `error = None` — das Schiff steht in der
+    /// Ziel-Zone (Physik-Zustand: Zonen-Ursprung, Ruhe; Lock und
+    /// Bergbau aufgehoben). Ablehnung (unbekannte Zone, Zone in
+    /// fremdem System, unbekanntes Sprungtor, Tor nicht in der
+    /// aktuellen Zone): `ok = false`, `error = Some(Meldung)`.
+    WarpResult {
+        /// `true` = Warp serverseitig übernommen.
         ok: bool,
         /// Fehlermeldung bei Ablehnung (sonst `None`).
         error: Option<String>,
@@ -359,6 +410,9 @@ mod tests {
             ships,
             asteroids,
             wrecks,
+            // v0.5.0 (Prompt 5.1): Zone-angaben des Snapshots.
+            system_id: "sol_alpha".to_string(),
+            zone_id: "sol_alpha_belt".to_string(),
         };
         let bytes =
             bincode::serialize(&msg).expect("Serialisierung von WorldSnapshot muss klappen");
@@ -390,6 +444,10 @@ mod tests {
             // Präfix-Layout NICHT (`ships` bleibt die erste Payload-Liste).
             asteroids: vec![],
             wrecks: vec![],
+            // v0.5.0 (Prompt 5.1): die neuen Felder hängen HINTER den
+            // Listen an — das geprüfte Präfix bleibt unverändert.
+            system_id: "sol_alpha".to_string(),
+            zone_id: "sol_alpha_belt".to_string(),
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &1u32.to_le_bytes()); // Varianten-Index
@@ -558,5 +616,65 @@ mod tests {
             bincode::serialize(&wreck).expect("Serialisierung von WreckSnapshot muss klappen");
         let decoded: WreckSnapshot = bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
         assert_eq!(wreck, decoded);
+    }
+
+    #[test]
+    fn warp_to_zone_wire_format_index_sieben() {
+        // v0.5.0 (Prompt 5.1, Teil B): Anhängeregel — `WarpToZone` ist
+        // Varianten-Index 7 (nach Ping=0 … StopMining=6); Payload =
+        // String (u64-Länge little-endian + UTF-8-Bytes):
+        // 4 + 8 + 14 = 26 Bytes für "sol_alpha_belt".
+        let msg = ClientMessage::WarpToZone {
+            zone_id: "sol_alpha_belt".to_string(),
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &7u32.to_le_bytes()); // Varianten-Index 7
+        assert_eq!(bytes.len(), 4 + 8 + "sol_alpha_belt".len());
+        let decoded: ClientMessage =
+            bincode::deserialize(&bytes).expect("WarpToZone muss symmetrisch dekodieren");
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn activate_stargate_wire_format_index_acht() {
+        // v0.5.0 (Prompt 5.1, Teil B): `ActivateStargate` ist
+        // Varianten-Index 8; Payload = String (4 + 8 + 23 Bytes für
+        // "sol_alpha_gate_tau_ceti").
+        let msg = ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".to_string(),
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &8u32.to_le_bytes()); // Varianten-Index 8
+        assert_eq!(bytes.len(), 4 + 8 + "sol_alpha_gate_tau_ceti".len());
+        let decoded: ClientMessage = bincode::deserialize(&bytes)
+            .expect("ActivateStargate muss symmetrisch dekodieren");
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn warp_result_uebersteht_roundtrip_und_index_vier() {
+        // v0.5.0 (Prompt 5.1, Teil B): `WarpResult` ist
+        // Varianten-Index 4 (nach Pong=0, WorldSnapshot=1,
+        // FittingResult=2, CombatResult=3).
+        let ok_msg = ServerMessage::WarpResult {
+            ok: true,
+            error: None,
+        };
+        let bytes = bincode::serialize(&ok_msg).unwrap();
+        assert_eq!(&bytes[0..4], &4u32.to_le_bytes()); // Varianten-Index 4
+        assert_eq!(bytes[4], 1); // ok = true (bincode 1.3: bool = 1 Byte)
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("WarpResult muss symmetrisch dekodieren");
+        assert_eq!(ok_msg, decoded);
+
+        let err_msg = ServerMessage::WarpResult {
+            ok: false,
+            error: Some("Zone liegt in einem anderen System".to_string()),
+        };
+        let bytes =
+            bincode::serialize(&err_msg).expect("Serialisierung von WarpResult muss klappen");
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("Deserialisierung von WarpResult muss klappen");
+        assert_eq!(err_msg, decoded);
     }
 }

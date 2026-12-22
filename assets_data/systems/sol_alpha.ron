@@ -1,0 +1,41 @@
+// sol_alpha – erstes Sternsystem (Sternsystem-Vorlage, v0.5.0 / Prompt 5.1).
+//
+// Format: RON; geladen über ragespace_shared::templates::StarSystemTemplate
+// bzw. GameCatalog::load_from_dir (assets_data/systems/*.ron).
+// Das System trägt die Startzone `sol_alpha_belt` (Asteroidengürtel mit
+// 6 Asteroiden — muss zum Server-Start-Set in `ragespace_server::net`
+// passen) und ein Sprungtor nach Tau Ceti. Die Querverweise (Zonen <->
+// Sprungtore <-> Zielsysteme) werden beim Laden fail-fast validiert
+// (GameCatalog::validate_systems).
+(
+    // Eindeutige technische ID (Verweis in Zonen und Sprungtoren).
+    id: "sol_alpha",
+    // Anzeigename für UI und Logging.
+    name: "Sol Alpha",
+    // Zonen nach ID (BTreeMap => deterministische Iteration; der Schlüssel
+    // muss der jeweiligen Zonen-id entsprechen).
+    zones: {
+        // Startzone: Asteroidengürtel — der Server spannt einen
+        // deterministischen Ring aus `asteroid_count` Asteroiden auf.
+        "sol_alpha_belt": (
+            id: "sol_alpha_belt",
+            name: "Sol Alpha - Asteroidengürtel",
+            system_id: "sol_alpha",
+            kind: AsteroidBelt(asteroid_count: 6),
+        ),
+    },
+    // Sprungtore nach ID (der Schlüssel muss der jeweiligen Tor-id
+    // entsprechen; Ziel-Referenzen werden fail-fast gegen den Katalog
+    // geprüft).
+    stargates: {
+        "sol_alpha_gate_tau_ceti": (
+            id: "sol_alpha_gate_tau_ceti",
+            name: "Sprungtor Sol Alpha -> Tau Ceti",
+            // Das Tor liegt physisch in dieser Zone (serverseitige
+            // Prüfung bei ActivateStargate).
+            zone_id: "sol_alpha_belt",
+            target_system_id: "tau_ceti",
+            target_zone_id: "tau_ceti_belt",
+        ),
+    },
+)

@@ -46,6 +46,18 @@
 //!   Prompt 5.2); der Client bleibt verbunden, verliert aber sein
 //!   Schiffswelt-Objekt (das Wrack steht als statisches Welt-Objekt —
 //!   Einsammeln folgt mit Prompt 5.2).
+//!
+//! # Sternsysteme & Zonen (v0.5.0, Prompt 5.1)
+//! Jede Welt-Entität (Schiff, Asteroid, Wrack) trägt eine
+//! [`ZoneLocation`] (System-ID + Zonen-ID). Der Welt-Zustand ist
+//! damit nach Zonen filterbar: `crate::net` sendet jedem Client nur
+//! die Entities seiner aktuellen Zone (zone-gefilterter
+//! `WorldSnapshot`), und [`CombatWorld::warp_to_zone`] /
+//! [`CombatWorld::activate_stargate`] (Befehle `WarpToZone` /
+//! `ActivateStargate`) wechseln Schiffe zwischen Zonen — innerhalb
+//! des eigenen Systems per Warp, systemübergreifend per Sprungtor.
+//! Die Server-Startzone ist [`DEFAULT_SYSTEM_ID`] /
+//! [`DEFAULT_ZONE_ID`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -79,12 +91,55 @@ pub const CAPACITOR_RECHARGE_GJ_PER_S: f32 = 1.0;
 /// Kollisionen mit dieser aufsteigenden Zählung sind ausgeschlossen.
 const SERVER_ENTITY_ID_BASE: EntityId = 1_000_000;
 
-/// Ablehnungsgrund eines Kampf-/Bergbau-Befehls (Prompt 4.2).
+/// v0.5.0 (Prompt 5.1): Start-Sternsystem des Servers — neue Schiffe
+/// ([`CombatWorld::ensure_ship`]) und das deterministische Startfeld
+/// ([`CombatWorld::with_default_asteroid_field`]) landen in dieser
+/// Zone; `crate::net::run` validiert sie fail-fast gegen den
+/// [`GameCatalog`].
+pub const DEFAULT_SYSTEM_ID: &str = "sol_alpha";
+
+/// v0.5.0 (Prompt 5.1): Start-Zone des Servers (Asteroidengürtel in
+/// [`DEFAULT_SYSTEM_ID`], siehe `assets_data/systems/sol_alpha.ron`).
+pub const DEFAULT_ZONE_ID: &str = "sol_alpha_belt";
+
+/// Physischer Aufenthalt eines Welt-Objekts (v0.5.0, Prompt 5.1).
 ///
-/// Wird als menschenlesbarer [`fmt::Display`]-Text im `error`-Feld von
-/// `ServerMessage::CombatResult` an den Client übermittelt (gleiches
-/// Muster wie `ragespace_shared::FittingError`: das Wire-Format trägt
-/// keine strukturierten Fehlerdaten).
+/// Kombination aus Sternsystem- und Zonen-ID: Alle Entities einer
+/// Zone leben lokal um deren Ursprung (0, 0, 0). Grundlage des
+/// zone-gefilterten `WorldSnapshot`-Broadcasts (`crate::net`) und der
+/// Warp-/Sprungtor-Wechsel ([`CombatWorld::warp_to_zone`] /
+/// [`CombatWorld::activate_stargate`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneLocation {
+    /// ID des Sternsystems (z. B. `"sol_alpha"` — katalogweiter
+    /// Schlüssel, siehe [`GameCatalog::system`]).
+    pub system_id: String,
+    /// ID der Zone (z. B. `"sol_alpha_belt"` — katalogweit eindeutig,
+    /// siehe [`GameCatalog::zone`]).
+    pub zone_id: String,
+}
+
+impl ZoneLocation {
+    /// Die Server-Startzone: Aufenthalt neuer Schiffe und des
+    /// deterministischen Startfelds ([`DEFAULT_SYSTEM_ID`] /
+    /// [`DEFAULT_ZONE_ID`]).
+    #[must_use]
+    pub fn start_zone() -> Self {
+        Self {
+            system_id: DEFAULT_SYSTEM_ID.to_string(),
+            zone_id: DEFAULT_ZONE_ID.to_string(),
+        }
+    }
+}
+
+/// Ablehnungsgrund eines Kampf-/Bergbau-/Warp-Befehls (ab v0.5.0
+/// inkl. Sprungtor).
+///
+/// Wird als menschenlesbarer [`fmt::Display`]-Text im `error`-Feld
+/// von `ServerMessage::CombatResult` bzw. `ServerMessage::WarpResult`
+/// an den Client übermittelt (gleiches Muster wie
+/// `ragespace_shared::FittingError`: das Wire-Format trägt keine
+/// strukturierten Fehlerdaten).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CombatError {
     /// Das ausführende Schiff existiert nicht (mehr) — verbindunglos
@@ -127,6 +182,32 @@ pub enum CombatError {
         /// Tatsächlich verfügbare Ladung in GJ.
         available_gj: f32,
     },
+    /// v0.5.0 (Prompt 5.1): Unbekannte Ziel-Zone — die ID existiert
+    /// nicht im Sternsystem-Katalog.
+    UnknownZone {
+        /// Die ID der nichtexistenten Zone.
+        zone_id: String,
+    },
+    /// v0.5.0 (Prompt 5.1): Die Ziel-Zone liegt in einem anderen
+    /// Sternsystem — innerhalb eines Systems nur per `WarpToZone`,
+    /// systemübergreifend nur per Sprungtor (`ActivateStargate`).
+    ZoneInOtherSystem {
+        /// Die ID der angefragten Zone.
+        zone_id: String,
+    },
+    /// v0.5.0 (Prompt 5.1): Unbekanntes Sprungtor — die ID existiert
+    /// nicht im Sternsystem-Katalog.
+    UnknownGate {
+        /// Die ID des nichtexistenten Sprungtors.
+        gate_id: String,
+    },
+    /// v0.5.0 (Prompt 5.1): Das Sprungtor liegt nicht in der aktuellen
+    /// Zone des Schiffes (Tore sind reine Katalog-Entitäten ohne
+    /// Welt-Position — aktivierbar nur aus der eigenen Zone heraus).
+    GateNotInCurrentZone {
+        /// Die ID des Sprungtors.
+        gate_id: String,
+    },
 }
 
 impl fmt::Display for CombatError {
@@ -161,6 +242,19 @@ impl fmt::Display for CombatError {
                 "Capacitor-Restladung zu gering ({needed_gj:.1} GJ nötig, \
                  {available_gj:.1} GJ verfügbar)"
             ),
+            Self::UnknownZone { zone_id } => {
+                write!(f, "Zone {zone_id} existiert nicht im Sternsystem-Katalog")
+            }
+            Self::ZoneInOtherSystem { zone_id } => write!(
+                f,
+                "Zone {zone_id} liegt in einem anderen System — Systemwechsel nur per Sprungtor"
+            ),
+            Self::UnknownGate { gate_id } => {
+                write!(f, "Sprungtor {gate_id} existiert nicht im Sternsystem-Katalog")
+            }
+            Self::GateNotInCurrentZone { gate_id } => {
+                write!(f, "Sprungtor {gate_id} liegt nicht in der aktuellen Zone")
+            }
         }
     }
 }
@@ -170,8 +264,8 @@ impl fmt::Display for CombatError {
 /// Ziel-Lock (`ClientMessage::LockTarget`), das Bergbau-Flag
 /// (`ClientMessage::StartMining`; wirkt pro Tick über
 /// [`CombatWorld::tick`]), das effektive Fitting (Waffen-/Bergbau-Module
-/// werden per ID im Katalog nachgeschlagen) sowie den aufladbaren
-/// Capacitor.
+/// werden per ID im Katalog nachgeschlagen), den aufladbaren
+/// Capacitor sowie (v0.5.0) den [`ZoneLocation`]-Aufenthalt.
 #[derive(Debug, Clone)]
 pub struct ShipCombat {
     /// HP-Kaskade (Schild -> Panzerung -> Rumpf); Schaden ausschließlich
@@ -190,6 +284,10 @@ pub struct ShipCombat {
     pub capacitor_gj: f32,
     /// Maximale Capacitor-Ladung in GJ — Obergrenze der Aufladung.
     pub capacitor_max_gj: f32,
+    /// v0.5.0 (Prompt 5.1): Physischer Aufenthalt (System + Zone);
+    /// Wechsel per [`CombatWorld::warp_to_zone`] /
+    /// [`CombatWorld::activate_stargate`].
+    pub zone: ZoneLocation,
 }
 
 /// Ein Asteroid des deterministischen Startfelds (Prompt 4.2).
@@ -203,6 +301,9 @@ pub struct Asteroid {
     pub hp: f32,
     /// Maximale Trefferpunkte (Snapshot-Feld für die Client-HP-Anzeige).
     pub max_hp: f32,
+    /// v0.5.0 (Prompt 5.1): Zone des Asteroiden (das Startfeld =>
+    /// [`DEFAULT_ZONE_ID`]); Grundlage des zone-gefilterten Snapshots.
+    pub zone: ZoneLocation,
 }
 
 /// Wrack-/Loot-Container (Prompt 4.2) — statisches Welt-Objekt.
@@ -217,6 +318,9 @@ pub struct Wreck {
     pub position: Vec3,
     /// Beute-Inhalt: Modul-IDs (Schiff) oder `"ore"` (Asteroid).
     pub contents: Vec<String>,
+    /// v0.5.0 (Prompt 5.1): Zone, in der das Wrack entstanden ist
+    /// (Zone des Zerstörungs-/Erschörungsorts).
+    pub zone: ZoneLocation,
 }
 
 /// Erfolgsbericht von [`CombatWorld::fire_weapons`] (Prompt 4.2).
@@ -239,11 +343,13 @@ pub struct TickReport {
     pub wrecks_spawned: u32,
 }
 
-/// Die serverautoritative Kampfschaden-Welt (Prompt 4.2, v0.4.1).
+/// Die serverautoritative Kampfschaden-Welt (Prompt 4.2, v0.4.1;
+/// v0.5.0: Sternsysteme & Zonen).
 ///
 /// Verwaltet pro Schiff den [`ShipCombat`]-Zustand (HP-Kaskade,
-/// Ziel-Lock, Bergbau-Flag, Fitting, Capacitor), die Asteroiden des
-/// deterministischen Startfelds und die gespawnten Wracks/Loot-Container.
+/// Ziel-Lock, Bergbau-Flag, Fitting, Capacitor, [`ZoneLocation`]),
+/// die Asteroiden des deterministischen Startfelds und die
+/// gespawnten Wracks/Loot-Container.
 /// Alle Änderungen laufen ausschließlich über diese Methoden —
 /// `crate::net` ist die einzige Stelle, die sie aufruft.
 ///
@@ -268,6 +374,9 @@ pub struct CombatWorld {
     /// Zähler für server-generierte Entity-IDs (aufsteigend ab
     /// [`SERVER_ENTITY_ID_BASE`] + 1).
     next_server_entity: EntityId,
+    /// v0.5.0 (Prompt 5.1): Default-Aufenthalt für neu registrierte
+    /// Schiffe und das Startfeld (Server-Startzone).
+    default_zone: ZoneLocation,
 }
 
 impl Default for CombatWorld {
@@ -289,6 +398,9 @@ impl CombatWorld {
             // Die erste server-generierte ID ist Basis + 1 — die Basis
             // selbst (1_000_000) bleibt als Marker reserviert.
             next_server_entity: SERVER_ENTITY_ID_BASE + 1,
+            // v0.5.0 (Prompt 5.1): neue Schiffe und das Startfeld
+            // landen in der Server-Startzone.
+            default_zone: ZoneLocation::start_zone(),
         }
     }
 
@@ -296,7 +408,9 @@ impl CombatWorld {
     /// Default-Asteroidenfeld: [`DEFAULT_ASTEROID_COUNT`] Asteroiden in
     /// einem Ring um den Nullort (Radius [`DEFAULT_ASTEROID_RADIUS_M`],
     /// XZ-Ebene, Start bei +X, gleichmäßige Winkelschritte, `y = 0`),
-    /// alle mit [`DEFAULT_ASTEROID_HP`] Trefferpunkten. Nutzt
+    /// alle mit [`DEFAULT_ASTEROID_HP`] Trefferpunkten. v0.5.0:
+    /// alle Asteroiden tragen die Server-Startzone
+    /// ([`DEFAULT_SYSTEM_ID`] / [`DEFAULT_ZONE_ID`]). Nutzt
     /// `crate::net::run` beim Serverstart.
     #[must_use]
     pub fn with_default_asteroid_field() -> Self {
@@ -328,6 +442,10 @@ impl CombatWorld {
             position,
             hp: max_hp.max(0.0),
             max_hp: max_hp.max(0.0),
+            // v0.5.0 (Prompt 5.1): v1 spawnt alles in die
+            // Server-Startzone (Per-Zonen-Generierung aus dem
+            // `ZoneKind`-Template folgt mit einem späteren Prompt).
+            zone: self.default_zone.clone(),
         });
         entity_id
     }
@@ -360,10 +478,15 @@ impl CombatWorld {
     /// Registriert ein Schiff idempotent mit vollen HP aus seiner
     /// Vorlage (Schild/Panzerung/Rumpf via
     /// [`ShipCombatState::from_template`]), ohne Ziel-Lock, ohne
-    /// Bergbau und mit vollem Capacitor. Ein bestehender Eintrag bleibt
-    /// **unverändert** (Reconnect = neue renet-Client-ID; ein zerstörtes
-    /// Schiff wird erst nach einem Respawn neu registriert).
+    /// Bergbau, mit vollem Capacitor und (v0.5.0) in der
+    /// Server-Startzone ([`ZoneLocation::start_zone`]). Ein
+    /// bestehender Eintrag bleibt **unverändert** (Reconnect = neue
+    /// renet-Client-ID; ein zerstörtes Schiff wird erst nach einem
+    /// Respawn neu registriert).
     pub fn ensure_ship(&mut self, entity_id: EntityId, template: &ShipTemplate) {
+        // v0.5.0 (Prompt 5.1): Vorab geklont — die Closure darf `self`
+        // nicht zusätzlich zum mutablen `ships`-Borrow anfassen.
+        let start_zone = self.default_zone.clone();
         self.ships.entry(entity_id).or_insert_with(|| ShipCombat {
             damage: ShipCombatState::from_template(template),
             target: None,
@@ -373,6 +496,7 @@ impl CombatWorld {
             fitting: ShipFitting::default(),
             capacitor_gj: template.capacitor_gj,
             capacitor_max_gj: template.capacitor_gj,
+            zone: start_zone,
         });
     }
 
@@ -420,14 +544,22 @@ impl CombatWorld {
     }
 
     /// Spawnt ein Wrack mit server-generierter Entity-ID (interne
-    /// Hilfsfunktion; IDs aufsteigend ab [`SERVER_ENTITY_ID_BASE`] + 1).
-    fn spawn_wreck(&mut self, position: Vec3, contents: Vec<String>) -> EntityId {
+    /// Hilfsfunktion; IDs aufsteigend ab [`SERVER_ENTITY_ID_BASE`] +
+    /// 1). v0.5.0 (Prompt 5.1): Das Wrack wird in `zone` abgelegt —
+    /// der Zone des Zerstörungs-/Erschörungsorts.
+    fn spawn_wreck(
+        &mut self,
+        position: Vec3,
+        contents: Vec<String>,
+        zone: ZoneLocation,
+    ) -> EntityId {
         let entity_id = self.next_server_entity;
         self.next_server_entity += 1;
         self.wrecks.push(Wreck {
             entity_id,
             position,
             contents,
+            zone,
         });
         entity_id
     }
@@ -548,12 +680,13 @@ impl CombatWorld {
             // spawnen; das Schiff verlässt die Kampfschaden-Welt und
             // wird über take_destroyed_ships an crate::net gemeldet.
             let wreck_position = positions.get(&target).copied().unwrap_or(Vec3::ZERO);
-            let contents = self
-                .ships
-                .get(&target)
-                .map(|ship| fitting_module_ids(&ship.fitting))
-                .unwrap_or_default();
-            self.spawn_wreck(wreck_position, contents);
+            // v0.5.0 (Prompt 5.1): Das Wrack erbt die Zone des
+            // zerstörten Schiffes (Zerstörungsort).
+            let (contents, wreck_zone) = match self.ships.get(&target) {
+                Some(ship) => (fitting_module_ids(&ship.fitting), ship.zone.clone()),
+                None => (Vec::new(), ZoneLocation::start_zone()),
+            };
+            self.spawn_wreck(wreck_position, contents, wreck_zone);
             self.ships.remove(&target);
             self.pending_removals.push(target);
         }
@@ -665,6 +798,109 @@ impl CombatWorld {
         }
     }
 
+    /// v0.5.0 (Prompt 5.1): Aktuelle Zone eines Schiffes — Grundlage
+    /// des zonen-gefilterten Snapshot-Broadcasts (`crate::net`).
+    /// `None` für unbekannte/zerstörte Schiffe.
+    #[must_use]
+    pub fn ship_zone(&self, entity_id: EntityId) -> Option<&ZoneLocation> {
+        self.ships.get(&entity_id).map(|ship| &ship.zone)
+    }
+
+    /// v0.5.0 (Prompt 5.1): Warpt ein Schiff in eine Zone **im
+    /// eigenen System** (`ClientMessage::WarpToZone`). Server-
+    /// autoritative Prüfung gegen den [`GameCatalog`]:
+    ///
+    /// 1. Das ausführende Schiff muss bekannt sein (`UnknownShip`),
+    /// 2. die Ziel-Zone muss im Katalog existieren (`UnknownZone`),
+    /// 3. die Ziel-Zone muss im System des Schiffes liegen
+    ///    (`ZoneInOtherSystem` — Systemwechsel nur per
+    ///    [`Self::activate_stargate`]).
+    ///
+    /// Bei Erfolg: Der [`ZoneLocation`]-Aufenthalt des Schiffes
+    /// wechselt, Ziel-Lock und Bergbau-Flag werden aufgehoben (ein
+    /// gewarptes Schiff zieht seine alten Gefechte nicht mit). Das
+    /// Zurücksetzen des Physik-Zustands (Ruhe im Zonen-Ursprung)
+    /// erledigt `crate::net`.
+    ///
+    /// # Errors
+    /// Liefert einen Fehler, wenn Schiff/Zone unbekannt ist oder die
+    /// Ziel-Zone zu einem anderen System gehört.
+    pub fn warp_to_zone(
+        &mut self,
+        entity_id: EntityId,
+        zone_id: &str,
+        catalog: &GameCatalog,
+    ) -> Result<ZoneLocation, CombatError> {
+        let ship = self
+            .ships
+            .get_mut(&entity_id)
+            .ok_or(CombatError::UnknownShip { entity_id })?;
+        let target_zone = catalog
+            .zone(zone_id)
+            .ok_or_else(|| CombatError::UnknownZone { zone_id: zone_id.to_string() })?;
+        if target_zone.system_id != ship.zone.system_id {
+            return Err(CombatError::ZoneInOtherSystem {
+                zone_id: zone_id.to_string(),
+            });
+        }
+        // Erfolg: Zone tauschen, Lock + Bergbau-Flag aufheben.
+        ship.zone = ZoneLocation {
+            system_id: target_zone.system_id.clone(),
+            zone_id: target_zone.id.clone(),
+        };
+        ship.target = None;
+        ship.mining = false;
+        Ok(ship.zone.clone())
+    }
+
+    /// v0.5.0 (Prompt 5.1): Aktiviert ein Sprungtor
+    /// (`ClientMessage::ActivateStargate`) — systemübergreifender
+    /// Zonenwechsel. Sprungtore sind reine Katalog-Entitäten (ohne
+    /// Welt-Position); der Server prüft:
+    ///
+    /// 1. Das ausführende Schiff muss bekannt sein (`UnknownShip`),
+    /// 2. das Sprungtor muss im Katalog existieren (`UnknownGate`),
+    /// 3. das Sprungtor muss in der **aktuellen** Zone des Schiffes
+    ///    liegen (`GateNotInCurrentZone` — man springt nur aus der
+    ///    Zone heraus, in der das Tor liegt).
+    ///
+    /// Bei Erfolg: Der [`ZoneLocation`]-Aufenthalt des Schiffes wird
+    /// auf die Zielzone des Tors getauscht (ein anderes System ist so
+    /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben. Das
+    /// Zurücksetzen des Physik-Zustands erledigt `crate::net`.
+    ///
+    /// # Errors
+    /// Liefert einen Fehler, wenn Schiff/Sprungtor unbekannt ist oder
+    /// das Sprungtor nicht in der aktuellen Zone liegt.
+    pub fn activate_stargate(
+        &mut self,
+        entity_id: EntityId,
+        gate_id: &str,
+        catalog: &GameCatalog,
+    ) -> Result<ZoneLocation, CombatError> {
+        let ship = self
+            .ships
+            .get_mut(&entity_id)
+            .ok_or(CombatError::UnknownShip { entity_id })?;
+        let gate = catalog
+            .stargate(gate_id)
+            .ok_or_else(|| CombatError::UnknownGate { gate_id: gate_id.to_string() })?;
+        if gate.zone_id != ship.zone.zone_id {
+            return Err(CombatError::GateNotInCurrentZone {
+                gate_id: gate_id.to_string(),
+            });
+        }
+        // Erfolg: Zone auf die Zielzone des Tors tauschen (kann ein
+        // anderes System sein), Lock + Bergbau-Flag aufheben.
+        ship.zone = ZoneLocation {
+            system_id: gate.target_system_id.clone(),
+            zone_id: gate.target_zone_id.clone(),
+        };
+        ship.target = None;
+        ship.mining = false;
+        Ok(ship.zone.clone())
+    }
+
     /// Tickt die Kampfschaden-Welt um `dt` Sekunden weiter — aufrufbar
     /// pro Server-Tick aus `crate::net` (Schritt 4c):
     ///
@@ -763,17 +999,19 @@ impl CombatWorld {
         }
 
         // 2d) Erschöpfte Asteroiden entfernen + Erz-Container spawnen.
-        let depleted: Vec<(EntityId, Vec3)> = self
+        //     v0.5.0 (Prompt 5.1): Das Wrack erbt die Zone des
+        //     Asteroiden (Erschörungsort).
+        let depleted: Vec<(EntityId, Vec3, ZoneLocation)> = self
             .asteroids
             .iter()
             .filter(|asteroid| asteroid.hp <= 0.0)
-            .map(|asteroid| (asteroid.entity_id, asteroid.position))
+            .map(|asteroid| (asteroid.entity_id, asteroid.position, asteroid.zone.clone()))
             .collect();
         if !depleted.is_empty() {
             self.asteroids.retain(|asteroid| asteroid.hp > 0.0);
-            for &(asteroid_id, position) in &depleted {
-                self.spawn_wreck(position, vec!["ore".to_string()]);
-                report.depleted_asteroids.push(asteroid_id);
+            for (asteroid_id, position, zone) in &depleted {
+                self.spawn_wreck(*position, vec!["ore".to_string()], zone.clone());
+                report.depleted_asteroids.push(*asteroid_id);
                 report.wrecks_spawned += 1;
             }
             // Miner, deren Ziel erschöpft ist: Auto-Stop (Lock bleibt).
@@ -781,7 +1019,7 @@ impl CombatWorld {
                 if ship.mining
                     && ship
                         .target
-                        .is_some_and(|target| depleted.iter().any(|&(id, _)| id == target))
+                        .is_some_and(|target| depleted.iter().any(|&(id, _, _)| id == target))
                 {
                     ship.mining = false;
                 }
@@ -796,16 +1034,48 @@ impl CombatWorld {
     /// und den Maximalwerten aus `base_template` (v0.4.1: ein
     /// Schiffstyp — alle Schiffe nutzen die Startschiff-Vorlage).
     /// Deterministisch: aufsteigend sortiert nach [`EntityId`].
+    /// v0.5.0 (Prompt 5.1): Ungefiltert — der zonenbewusste Broadcast
+    /// in `crate::net` nutzt [`Self::build_ship_snapshots_in_zone`].
     #[must_use]
     pub fn build_ship_snapshots(
         &self,
         ship_states: &HashMap<EntityId, ShipPhysicsState>,
         base_template: &ShipTemplate,
     ) -> Vec<ShipSnapshot> {
+        self.ship_snapshots_inner(ship_states, base_template, None)
+    }
+
+    /// v0.5.0 (Prompt 5.1, Teil B): Wie [`Self::build_ship_snapshots`],
+    /// aber auf Schiffe beschränkt, deren [`ZoneLocation`] nach `zone`
+    /// zeigt (Grundlage des zonen-gefilterten `WorldSnapshot`-
+    /// Broadcasts in `crate::net`).
+    #[must_use]
+    pub fn build_ship_snapshots_in_zone(
+        &self,
+        ship_states: &HashMap<EntityId, ShipPhysicsState>,
+        base_template: &ShipTemplate,
+        zone: &ZoneLocation,
+    ) -> Vec<ShipSnapshot> {
+        self.ship_snapshots_inner(ship_states, base_template, Some(zone))
+    }
+
+    /// Gemeinsame Implementierung der Ship-Snapshot-Bausteine:
+    /// `zone = Some(z)` liefert nur Schiffe mit passendem
+    /// [`ZoneLocation`]-Aufenthalt, `None` alle registrierten Schiffe.
+    fn ship_snapshots_inner(
+        &self,
+        ship_states: &HashMap<EntityId, ShipPhysicsState>,
+        base_template: &ShipTemplate,
+        zone: Option<&ZoneLocation>,
+    ) -> Vec<ShipSnapshot> {
         let mut snapshots: Vec<ShipSnapshot> = ship_states
             .iter()
             .filter_map(|(entity_id, state)| {
                 let combat = self.ships.get(entity_id)?;
+                // v0.5.0 (Prompt 5.1): Zonen-Filter (falls gesetzt).
+                if zone.is_some_and(|z| combat.zone != *z) {
+                    return None;
+                }
                 Some(ShipSnapshot {
                     entity_id: *entity_id,
                     ship_template_id: base_template.id.clone(),
@@ -827,12 +1097,27 @@ impl CombatWorld {
 
     /// Baut die [`AsteroidSnapshot`]-Liste (deterministisch: Spawn-
     /// Reihenfolge = ID-Reihenfolge; defensiv noch einmal nach
-    /// [`EntityId`] sortiert).
+    /// [`EntityId`] sortiert). v0.5.0: Ungefiltert — der zonen-
+    /// bewusste Broadcast nutzt [`Self::asteroid_snapshots_in_zone`].
     #[must_use]
     pub fn asteroid_snapshots(&self) -> Vec<AsteroidSnapshot> {
+        self.asteroid_snapshots_inner(None)
+    }
+
+    /// v0.5.0 (Prompt 5.1, Teil B): Wie [`Self::asteroid_snapshots`],
+    /// aber auf Asteroiden in `zone` beschränkt.
+    #[must_use]
+    pub fn asteroid_snapshots_in_zone(&self, zone: &ZoneLocation) -> Vec<AsteroidSnapshot> {
+        self.asteroid_snapshots_inner(Some(zone))
+    }
+
+    /// Gemeinsame Implementierung: `zone = Some(z)` liefert nur
+    /// Asteroiden mit passendem [`ZoneLocation`].
+    fn asteroid_snapshots_inner(&self, zone: Option<&ZoneLocation>) -> Vec<AsteroidSnapshot> {
         let mut snapshots: Vec<AsteroidSnapshot> = self
             .asteroids
             .iter()
+            .filter(|asteroid| !zone.is_some_and(|z| asteroid.zone != *z))
             .map(|asteroid| AsteroidSnapshot {
                 entity_id: asteroid.entity_id,
                 position: asteroid.position,
@@ -845,12 +1130,27 @@ impl CombatWorld {
     }
 
     /// Baut die [`WreckSnapshot`]-Liste (deterministisch: aufsteigend
-    /// sortiert nach [`EntityId`]).
+    /// sortiert nach [`EntityId`]). v0.5.0: Ungefiltert — der zonen-
+    /// bewusste Broadcast nutzt [`Self::wreck_snapshots_in_zone`].
     #[must_use]
     pub fn wreck_snapshots(&self) -> Vec<WreckSnapshot> {
+        self.wreck_snapshots_inner(None)
+    }
+
+    /// v0.5.0 (Prompt 5.1, Teil B): Wie [`Self::wreck_snapshots`],
+    /// aber auf Wracks in `zone` beschränkt.
+    #[must_use]
+    pub fn wreck_snapshots_in_zone(&self, zone: &ZoneLocation) -> Vec<WreckSnapshot> {
+        self.wreck_snapshots_inner(Some(zone))
+    }
+
+    /// Gemeinsame Implementierung: `zone = Some(z)` liefert nur
+    /// Wracks mit passendem [`ZoneLocation`].
+    fn wreck_snapshots_inner(&self, zone: Option<&ZoneLocation>) -> Vec<WreckSnapshot> {
         let mut snapshots: Vec<WreckSnapshot> = self
             .wrecks
             .iter()
+            .filter(|wreck| !zone.is_some_and(|z| wreck.zone != *z))
             .map(|wreck| WreckSnapshot {
                 entity_id: wreck.entity_id,
                 position: wreck.position,
@@ -1408,5 +1708,261 @@ mod tests {
         assert_eq!(world.asteroid_snapshots().len(), DEFAULT_ASTEROID_COUNT);
         // … und es gibt noch keine Wracks.
         assert!(world.wreck_snapshots().is_empty());
+    }
+
+    /// v0.5.0 (Prompt 5.1): Die Server-Startzone muss im echten
+    /// Katalog auflösen — und das Sprungtor-Netz (Sol Alpha <->
+    /// Tau Ceti) ist konsistent verdrahtet.
+    #[test]
+    fn startzone_und_sprungtor_netz_loesen_im_katalog_auf() {
+        let catalog = test_catalog();
+        let system = catalog
+            .system(DEFAULT_SYSTEM_ID)
+            .expect("Startsystem sol_alpha muss im Katalog stehen");
+        assert_eq!(system.id, DEFAULT_SYSTEM_ID);
+        let zone = catalog
+            .zone(DEFAULT_ZONE_ID)
+            .expect("Startzone sol_alpha_belt muss im Katalog stehen");
+        assert_eq!(zone.system_id, DEFAULT_SYSTEM_ID);
+        // Sprungtor der Startzone -> Tau Ceti (und zurück).
+        let gate = catalog
+            .stargate("sol_alpha_gate_tau_ceti")
+            .expect("Sprungtor sol_alpha_gate_tau_ceti muss existieren");
+        assert_eq!(gate.zone_id, DEFAULT_ZONE_ID);
+        assert_eq!(gate.target_system_id, "tau_ceti");
+        assert_eq!(gate.target_zone_id, "tau_ceti_belt");
+        let rueckweg = catalog
+            .stargate("tau_ceti_gate_sol_alpha")
+            .expect("Gegenstück-Tor tau_ceti_gate_sol_alpha muss existieren");
+        assert_eq!(rueckweg.zone_id, "tau_ceti_belt");
+        assert_eq!(rueckweg.target_system_id, DEFAULT_SYSTEM_ID);
+        assert_eq!(rueckweg.target_zone_id, DEFAULT_ZONE_ID);
+    }
+
+    /// v0.5.0 (Prompt 5.1): Startzone-Tagging — neue Schiffe und das
+    /// gesamte deterministische Startfeld landen in der Server-
+    /// Startzone; die Zone-Filterung der Snapshots zeigt sonst nichts.
+    #[test]
+    fn startzone_taggt_schiffe_und_startfeld() {
+        let template = test_ship_template();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        // Neue Schiffe landen in der Server-Startzone …
+        assert_eq!(
+            world.ship_zone(SCHUTZE),
+            Some(&ZoneLocation::start_zone())
+        );
+        // … und das gesamte Startfeld (alle Asteroiden) ebenfalls.
+        let start = ZoneLocation::start_zone();
+        assert_eq!(
+            world.asteroid_snapshots_in_zone(&start).len(),
+            DEFAULT_ASTEROID_COUNT
+        );
+        // Eine fremde Zone (tau_ceti_belt) kennt weder Schiffe noch
+        // Asteroiden.
+        let tau_ceti = ZoneLocation {
+            system_id: "tau_ceti".to_string(),
+            zone_id: "tau_ceti_belt".to_string(),
+        };
+        assert!(world.asteroid_snapshots_in_zone(&tau_ceti).is_empty());
+        let ship_states: HashMap<EntityId, ShipPhysicsState> =
+            HashMap::from([(SCHUTZE, ShipPhysicsState::new())]);
+        assert!(world
+            .build_ship_snapshots_in_zone(&ship_states, &template, &tau_ceti)
+            .is_empty());
+    }
+
+    /// v0.5.0 (Prompt 5.1): `warp_to_zone` — Prüfreihenfolge
+    /// (unbekanntes Schiff / unbekannte Zone / fremdes System) und
+    /// Erfolgsfall (Zone getauscht, Lock + Bergbau-Flag aufgehoben).
+    #[test]
+    fn warp_to_zone_validiert_und_hebt_kampfauftraege_auf() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        // Lock auf einen Asteroiden der Startzone + aktiver Bergbau.
+        let asteroid_id = world.asteroid_snapshots()[0].entity_id;
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        world.set_fitting(SCHUTZE, ein_mining_laser());
+        assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
+        world
+            .start_mining(SCHUTZE, &positions, &catalog)
+            .expect("Bergbau muss starten");
+        // Unbekanntes ausführendes Schiff abgelehnt …
+        assert_eq!(
+            world.warp_to_zone(42, DEFAULT_ZONE_ID, &catalog),
+            Err(CombatError::UnknownShip { entity_id: 42 })
+        );
+        // Unbekannte Ziel-Zone abgelehnt …
+        assert_eq!(
+            world.warp_to_zone(SCHUTZE, "gibt_es_nicht", &catalog),
+            Err(CombatError::UnknownZone {
+                zone_id: "gibt_es_nicht".to_string()
+            })
+        );
+        // tau_ceti_belt liegt in einem fremden System (nur per
+        // Sprungtor erreichbar) — Zone/Flag bleiben unverändert.
+        assert_eq!(
+            world.warp_to_zone(SCHUTZE, "tau_ceti_belt", &catalog),
+            Err(CombatError::ZoneInOtherSystem {
+                zone_id: "tau_ceti_belt".to_string()
+            })
+        );
+        assert_eq!(
+            world.ship_zone(SCHUTZE),
+            Some(&ZoneLocation::start_zone())
+        );
+        assert_eq!(world.ships[&SCHUTZE].target, Some(asteroid_id));
+        assert!(world.ships[&SCHUTZE].mining);
+        // Erfolg: sol_alpha hat nur DIESE Zone — der Warp in die
+        // eigene Zone hebt Lock und Bergbau-Flag auf.
+        assert_eq!(
+            world.warp_to_zone(SCHUTZE, DEFAULT_ZONE_ID, &catalog),
+            Ok(ZoneLocation::start_zone())
+        );
+        assert_eq!(
+            world.ships[&SCHUTZE].target,
+            None,
+            "Warp hebt den Lock auf"
+        );
+        assert!(!world.ships[&SCHUTZE].mining, "Warp stoppt den Bergbau");
+    }
+
+    /// v0.5.0 (Prompt 5.1): `activate_stargate` — systemübergreifender
+    /// Wechsel Sol Alpha -> Tau Ceti und zurück; das Tor liegt nicht
+    /// mehr in der aktuellen Zone, sobald man gesprungen hat.
+    #[test]
+    fn activate_stargate_wechselt_systemuebergreifend_hin_und_zurueck() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        // Unbekanntes ausführendes Schiff abgelehnt …
+        assert_eq!(
+            world.activate_stargate(42, "sol_alpha_gate_tau_ceti", &catalog),
+            Err(CombatError::UnknownShip { entity_id: 42 })
+        );
+        // Unbekanntes Tor abgelehnt …
+        assert_eq!(
+            world.activate_stargate(SCHUTZE, "tor_gibt_es_nicht", &catalog),
+            Err(CombatError::UnknownGate {
+                gate_id: "tor_gibt_es_nicht".to_string()
+            })
+        );
+        // Erfolg: Das Tor liegt in der Startzone -> Ziel tau_ceti.
+        let tau_ceti = world
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog)
+            .expect("Sprungtor muss aus der Startzone aktivierbar sein");
+        assert_eq!(tau_ceti.system_id, "tau_ceti");
+        assert_eq!(tau_ceti.zone_id, "tau_ceti_belt");
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&tau_ceti));
+        // Dasselbe Tor liegt jetzt NICHT mehr in der aktuellen Zone.
+        assert_eq!(
+            world.activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog),
+            Err(CombatError::GateNotInCurrentZone {
+                gate_id: "sol_alpha_gate_tau_ceti".to_string()
+            })
+        );
+        // Rückweg über das Tau-Ceti-Tor -> zurück in die Startzone.
+        let zurueck = world
+            .activate_stargate(SCHUTZE, "tau_ceti_gate_sol_alpha", &catalog)
+            .expect("Gegenstück-Tor muss in tau_ceti_belt aktivierbar sein");
+        assert_eq!(zurueck, ZoneLocation::start_zone());
+    }
+
+    /// v0.5.0 (Prompt 5.1): Der zone-gefilterte Snapshot-Bau zeigt
+    /// pro Zone nur die eigenen Entities — Schiffe wandern mit dem
+    /// Sprungtor, das Asteroidenfeld bleibt in seiner Zone.
+    #[test]
+    fn zonen_filterte_snapshots_show_nur_eigene_entities() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        let ship_states: HashMap<EntityId, ShipPhysicsState> = HashMap::from([
+            (SCHUTZE, ShipPhysicsState::new()),
+            (ZIEL, ShipPhysicsState::new()),
+        ]);
+        let start = ZoneLocation::start_zone();
+        let tau_ceti = ZoneLocation {
+            system_id: "tau_ceti".to_string(),
+            zone_id: "tau_ceti_belt".to_string(),
+        };
+        // Vor dem Sprung: beide Schiffe + das ganze Feld in der
+        // Startzone, in tau_ceti nichts.
+        assert_eq!(
+            world
+                .build_ship_snapshots_in_zone(&ship_states, &template, &start)
+                .len(),
+            2
+        );
+        assert_eq!(
+            world.asteroid_snapshots_in_zone(&start).len(),
+            DEFAULT_ASTEROID_COUNT
+        );
+        assert!(world
+            .build_ship_snapshots_in_zone(&ship_states, &template, &tau_ceti)
+            .is_empty());
+        assert!(world.asteroid_snapshots_in_zone(&tau_ceti).is_empty());
+        assert!(world.wreck_snapshots_in_zone(&tau_ceti).is_empty());
+        // ZIEL aktiviert das Sprungtor -> tau_ceti.
+        world
+            .activate_stargate(ZIEL, "sol_alpha_gate_tau_ceti", &catalog)
+            .expect("Sprungtor muss aktivierbar sein");
+        // Ab jetzt zeigt der Startzone-Snapshot nur noch SCHUTZE …
+        let start_snapshots =
+            world.build_ship_snapshots_in_zone(&ship_states, &template, &start);
+        assert_eq!(start_snapshots.len(), 1);
+        assert_eq!(start_snapshots[0].entity_id, SCHUTZE);
+        // … der tau_ceti-Snapshot nur noch ZIEL.
+        let tau_snapshots =
+            world.build_ship_snapshots_in_zone(&ship_states, &template, &tau_ceti);
+        assert_eq!(tau_snapshots.len(), 1);
+        assert_eq!(tau_snapshots[0].entity_id, ZIEL);
+        // Das Asteroidenfeld wandelt nicht mit (v1: Startfeld bleibt
+        // in der Startzone), ungefiltert bleiben beide Schiffe sichtbar.
+        assert_eq!(
+            world.asteroid_snapshots_in_zone(&start).len(),
+            DEFAULT_ASTEROID_COUNT
+        );
+        assert!(world.asteroid_snapshots_in_zone(&tau_ceti).is_empty());
+        assert_eq!(
+            world.build_ship_snapshots(&ship_states, &template).len(),
+            2
+        );
+    }
+
+    /// v0.5.0 (Prompt 5.1): Das Erz-Wrack erbt die Zone des
+    /// erschöpften Asteroiden (Startzone) — der zone-gefilterte
+    /// Snapshot zeigt es nur dort.
+    #[test]
+    fn wrack_erbt_die_zone_seines_asteroiden() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        world.set_fitting(SCHUTZE, ein_mining_laser());
+        let asteroid_id = world.asteroid_snapshots()[0].entity_id;
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
+        world
+            .start_mining(SCHUTZE, &positions, &catalog)
+            .expect("Bergbau muss starten");
+        // 6 × 1 s à 10 Schaden/s: nach 6 s sind 60 von 60 HP weg.
+        for _ in 0..5 {
+            world.tick(1.0, &positions, &catalog);
+        }
+        let report = world.tick(1.0, &positions, &catalog);
+        assert_eq!(report.depleted_asteroids, vec![asteroid_id]);
+        assert_eq!(world.wreck_snapshots().len(), 1);
+        let start = ZoneLocation::start_zone();
+        let fremde_zone = ZoneLocation {
+            system_id: "tau_ceti".to_string(),
+            zone_id: "tau_ceti_belt".to_string(),
+        };
+        assert_eq!(world.wreck_snapshots_in_zone(&start).len(), 1);
+        assert!(world.wreck_snapshots_in_zone(&fremde_zone).is_empty());
     }
 }

@@ -17,7 +17,10 @@
 //!   ([`ShipTemplate`], [`ModuleTemplate`]) und ihr [`GameCatalog`]; die
 //!   Vorlagen liegen als menschenlesbare RON-Dateien unter `assets_data/`
 //!   (Beispiele: `assets_data/ships/frigate_01.ron`,
-//!   `assets_data/modules/laser_01.ron`).
+//!   `assets_data/modules/laser_01.ron`). v0.5.0 (Prompt 5.1): zusätzlich
+//!   [`StarSystemTemplate`] mit [`ZoneTemplate`]/[`ZoneKind`] und
+//!   [`StargateTemplate`] (`assets_data/systems/*.ron`), verwaltet in
+//!   [`GameCatalog::systems`] und beim Laden fail-fast validiert.
 //! - [`physics`] (Schritt 2.2): deterministische 6-DOF-Flugphysik auf
 //!   Basis von `glam` (`Vec3`/`Quat`) — [`ShipPhysicsState`],
 //!   [`step_ship_physics`] und der Steuer-Input [`FlightInput`];
@@ -54,5 +57,6 @@ pub use messages::{
 pub use physics::{step_ship_physics, FlightInput, ShipPhysicsState};
 pub use protocol::PROTOCOL_ID;
 pub use templates::{
-    GameCatalog, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate, SlotType, TemplateError,
+    GameCatalog, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate, SlotType, StarSystemTemplate,
+    StargateTemplate, TemplateError, ZoneKind, ZoneTemplate,
 };

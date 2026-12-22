@@ -123,6 +123,51 @@ fn main() {
             "Modulvorlage geladen"
         );
     }
+    // v0.5.0 (Prompt 5.1): Sternsysteme, Zonen und Sprungtore aus
+    // `assets_data/systems/*.ron` — Aggregat im Katalog-Log, danach
+    // eine Detailzeile pro System/Zone/Tor (deterministisch, da
+    // `systems`/`zones`/`stargates` BTreeMap sind).
+    let zone_count: usize = catalog.systems.values().map(|s| s.zones.len()).sum();
+    let stargate_count: usize = catalog
+        .systems
+        .values()
+        .map(|s| s.stargates.len())
+        .sum();
+    info!(
+        systems = catalog.system_count(),
+        zones = zone_count,
+        stargates = stargate_count,
+        "Spieldaten-Katalog geladen (Sternsysteme)"
+    );
+    for (id, system) in &catalog.systems {
+        info!(
+            id = %id,
+            name = %system.name,
+            zones = system.zones.len(),
+            stargates = system.stargates.len(),
+            "Sternsystem geladen"
+        );
+        for zone in system.zones.values() {
+            info!(
+                system_id = %id,
+                zone_id = %zone.id,
+                name = %zone.name,
+                kind = ?zone.kind,
+                "Zone geladen"
+            );
+        }
+        for gate in system.stargates.values() {
+            info!(
+                system_id = %id,
+                gate_id = %gate.id,
+                name = %gate.name,
+                zone_id = %gate.zone_id,
+                target_system_id = %gate.target_system_id,
+                target_zone_id = %gate.target_zone_id,
+                "Sprungtor geladen"
+            );
+        }
+    }
 
     // v0.2.1: Laufzeit-Konfiguration erst nach dem Katalog bauen — sie
     // enthält das Startschiff (fehlende Vorlage => sauberes Exit 1).

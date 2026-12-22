@@ -1,5 +1,137 @@
 # VERSION.md — RageSpace
 
+## v0.5.0 — 22.12.2026 (Roadmap Prompt 5.1: „Sektoren & Area of Interest")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **99 passed,
+0 failed** (client lib 6, `handshake_binary` 1, server lib 23, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2, `ping_pong` 1,
+`sector_aoi` 1, `world_snapshot` 1, shared 60). `cargo clippy --workspace
+--all-targets`: **0 Warnungen** (EXIT 0). Der neue Multi-Client-Integrationstest
+`sector_aoi.rs` beweist den zonen-gefilterten Broadcast end-to-end über echtes
+UDP: Zwei Clients starten gemeinsam in `sol_alpha_belt` und sehen sich, Client
+A springt per Sprungtor nach `tau_ceti_belt` — danach sieht A nur noch A, B nur
+noch B — und springt zurück; drei Ablehnungs-Pfade (unbekannte Zone, Zone in
+einem anderen System, Sprungtor außerhalb der aktuellen Zone) werden mit
+`WarpResult ok=false` + Fehlermeldung geprüft. Delta zu v0.4.2 (84) = +15:
+server lib +8 (Zonen-/Sprungtor-Unit-Tests), shared +6 (System-Vorlagen +
+Wire-Indizes), `sector_aoi` +1 (neue Datei). Die alten Tests
+(`world_snapshot`, `combat_and_destruction`) bestehen unverändert mit dem
+zonen-gefilterten Snapshot.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Sternsystem-/Zonen-/Sprungtor-Katalog (`templates.rs`, neu
+  `assets_data/systems/`):** Die Roadmap-Sektion „Sektoren" wird als **Zonen**
+  (AOI-Einheiten) innerhalb von Sternsystemen implementiert. Neu:
+  `ZoneKind { AsteroidBelt { asteroid_count }, OpenSpace }`,
+  `ZoneTemplate { id, name, system_id, kind }` (Zonen tragen keine
+  Koordinaten — alle Entities einer Zone leben lokal um deren Ursprung),
+  `StargateTemplate { id, name, zone_id, target_system_id, target_zone_id }`
+  (in v0.5.0 reine Katalog-Entität ohne Welt-Position) und
+  `StarSystemTemplate { id, name, zones, stargates }` (BTreeMap =
+  deterministische Iteration). Neue RON-Dateien `sol_alpha.ron` (Zone
+  `sol_alpha_belt`, 6 Asteroiden, Tor → `tau_ceti_belt`) und `tau_ceti.ron`
+  (Zone `tau_ceti_belt`, 8 Asteroiden, Tor → `sol_alpha_belt`).
+  `GameCatalog` lädt `systems/*.ron` (Lookups `system()`/`zone()`/
+  `stargate()`, `system_count()`) und `validate_systems` prüft die
+  Querverweise fail-fast: Zonen-/Tor-IDs katalogweit eindeutig,
+  Heimat-System der Zone korrekt, Tor-Zone sowie Ziel-System/-Zone
+  existieren.
+- **Wire-Messages (`messages.rs`):** `ClientMessage::WarpToZone { zone_id }`
+  (Varianten-Index 7), `ClientMessage::ActivateStargate { gate_id }`
+  (Index 8) und `ServerMessage::WarpResult { ok, error: Option<String> }`
+  (Index 4) — gleiches Muster wie `CombatResult`; `WorldSnapshot` trägt
+  jetzt `system_id`/`zone_id` als Zonen-Kontext. Wire-Format-Tests pinnen
+  die Indizes (7/8/4) + Roundtrips fest.
+- **Server-Welt (`combat.rs`):** `ZoneLocation { system_id, zone_id }` pro
+  Schiff (Start: `sol_alpha`/`sol_alpha_belt`, im Katalog aufgelöst via
+  `DEFAULT_SYSTEM_ID`/`DEFAULT_ZONE_ID`); der `WorldSnapshot` wird pro
+  Empfänger-Zone gebaut — der Broadcast ist zonen-gefiltert (das ist die
+  AOI). `warp_to_zone()` validiert Zone + gleiches System (Systemwechsel
+  nur per Sprungtor), hebt Kampfaufträge (Lock/Bergbau) auf und setzt die
+  Physik auf den Zonen-Ursprung zurück; `activate_stargate()` verlangt
+  zusätzlich, dass das Tor in der aktuellen Zone des Senders liegt. Wracks
+  erben die Zone ihres Asteroiden. `ship_zone()` liefert die Zone eines
+  Schiffs (Filter-Grundlage).
+- **Server-Netz (`net.rs`, `main.rs`):** `ServerRunConfig` trägt den
+  `GameCatalog`; `run()` prüft Startsystem/-zone fail-fast vor dem Bind
+  (`std::io::Error::other`). Die `WarpToZone`-/`ActivateStargate`-Zweige
+  antworten auf dem zuverlässigen Channel mit `WarpResult`; der
+  Snapshot-Broadcast filtert pro Client-Zone. Die Server-Binary lädt den
+  Katalog aus `assets_data/` und loggt Systeme/Zonen/Sprungtore beim Start
+  (Aggregat + Detailzeilen, deterministische BTreeMap-Reihenfolge).
+- **Client (`net.rs`, `godot_bridge.rs`, `lib.rs`):**
+  `send_warp_to_zone()` / `send_activate_stargate()` (beide
+  `DefaultChannel::ReliableOrdered`) und `recv_warp_result()` (pumpt die
+  Rx-Queue wie `recv_combat_result`); neues Godot-Signal
+  `warp_result_received(success, message)`, neue `#[func]`s
+  `warp_to_zone(zone_id) -> bool` / `activate_stargate(gate_id) -> bool`
+  (`false` wenn nicht verbunden/Encode-Fehler); das
+  `world_snapshot_received`-Payload trägt jetzt `system_id`/`zone_id`
+  (Snapshot-Tuple auf System/Zone/Schiffe/Asteroiden/Wracks erweitert).
+  `respond()` in `lib.rs` kennt die beiden neuen Befehle mit `None`
+  (strikt serverautoritär, asynchrone Antwort).
+- **Tests:** neu `tests/sector_aoi.rs` (Multi-Client, s. Status); 8 neue
+  Server-Unit-Tests (Startzone taggt Schiffe + Startfeld, Warp-
+  Validierung, Sprungtor Hin-und-Zurück, zonen-gefilterte Snapshots,
+  Wrack-Zonen-Erbschaft, Katalog-Auflösung Startzone/Tor, beide
+  Netz-Zweige inkl. Physik-Nullung); 6 neue shared-Unit-Tests
+  (System-Vorlagen-Parse, `validate_systems` Querverweis-Fehler, Laden
+  aus `assets_data/`, Wire-Indizes 7/8/4 + Roundtrips).
+
+### Tests
+
+- **Rust (`cargo test --workspace`):** 99 passed / 0 failed, EXIT 0;
+  `sector_aoi` läuft in 0.47 s durch (Server 30 Hz, echtes UDP,
+  ephemere Ports — parallell-test-safe).
+- **Clippy (`cargo clippy --workspace --all-targets`):** 0 Warnungen
+  (zwei `io_other_error`-Hinweise in `net.rs` wurden mit
+  `std::io::Error::other(...)` behoben).
+- **Godot:** in diesem Schritt keine Skript-Änderungen — die Brücke
+  exponiert die Warp-API, der UI-Trigger folgt als Follow-up (s. Limits).
+
+### Design-Entscheidungen
+
+- **Zone = AOI-Einheit ohne Koordinaten:** Alle Entities einer Zone leben
+  um ihren lokalen Ursprung (0, 0, 0); ein Warp setzt die Physik auf
+  null zurück. Das hält die Positions-Semantik über Systemwechsel
+  hinweg stabil und macht den Broadcast-Filter trivial
+  (Gruppierung nach `zone_id`, keine Distanzberechnung).
+- **Systemwechsel nur per Sprungtor:** Ein nacktes `WarpToZone` in eine
+  Zone eines anderen Systems wird mit deutscher Fehlermeldung
+  abgelehnt („Systemwechsel nur per Sprungtor") — das Sprungtor ist der
+  einzige Pfad mit Ziel-Referenz im Katalog.
+- **Server-Autorität:** Jede Validierung (Zone existiert, gleiches
+  System, Tor in aktueller Zone) läuft serverseitig; Ablehnungen tragen
+  eine menschenlesbare Fehlermeldung im `WarpResult` (gleiches Muster
+  wie Fitting/Kampf). Der Client kann nie einen ungültigen Zustand
+  erzwingen.
+- **Sprungtor ohne Welt-Position (v0.5.0):** Das Tor ist eine reine
+  Katalog-Entität; die Aktivierung erfolgt per ID. Die visuelle 3D-
+  Platzierung folgt mit dem Sektor-Rendering.
+
+### Bewusste Limits / Offene Punkte
+
+- v1 spawnnt das Asteroidenfeld nur in die Startzone
+  (`with_default_asteroid_field`); die Per-Zonen-Generierung nach
+  `ZoneKind` (inkl. `asteroid_count` pro Zone im Katalog) folgt als
+  Follow-up.
+- Kein Godot-UI-Trigger für Warp/Sprungtor bisher (nur Rust-API:
+  `warp_to_zone`/`activate_stargate` + `warp_result_received`-Signal);
+  keine 3D-Darstellung von Sprungtoren, keine System-/Zonen-Anzeige im
+  HUD.
+- Keine Warp-Kosten/Cooldowns (sofortiger Sprung; z. B. Capacitor-Kosten
+  würden gut zum Ökonomie-Teil von Prompt 5.2 passen).
+- `ZoneKind::OpenSpace` existiert im Katalog, hat aber noch keinen
+  Verbraucher (leere Zone = keine statischen Welt-Objekte).
+
+### Nächster Schritt
+
+- Roadmap Prompt 5.2 (`v0.5.1`): Dynamisches Markt-System & SQLite —
+  Buy-/Sell-Orders auf Raumstationen (EVE-Style) sowie Spieler-
+  Inventare, Kontostände und Markt-Daten persistent speichern
+  (`rusqlite`).
+
 ## v0.4.2 — 22.12.2026 (Roadmap Prompt 4.3: „Godot HUD & Fitting-Fenster")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **84 passed,

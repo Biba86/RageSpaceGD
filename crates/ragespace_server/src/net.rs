@@ -39,6 +39,17 @@
 //! [`ServerMessage::WorldSnapshot`] trägt zusätzlich
 //! [`AsteroidSnapshot`](ragespace_shared::AsteroidSnapshot)- und
 //! [`WreckSnapshot`](ragespace_shared::WreckSnapshot)-Listen.
+//!
+//! v0.5.0 (Prompt 5.1, Teil B): Sternsysteme & Zonen —
+//! [`ClientMessage`] `WarpToZone` wechselt zone-gefiltert innerhalb des
+//! eigenen Sternsystems, `ActivateStargate` springt systemübergreifend;
+//! beide werden serverautoritär gegen [`GameCatalog`] + [`CombatWorld`]
+//! geprüft und mit [`ServerMessage::WarpResult`] beantwortet. Nach
+//! einem erfolgreichen Sprung wird die Physik des Schiffes an den
+//! Zonen-Ursprung zurückgesetzt (Ruhezustand). Der
+//! [`ServerMessage::WorldSnapshot`] wird pro Empfänger-Client
+//! zone-gefiltert gebaut und trägt `system_id`/`zone_id` der
+//! abgebildeten Zone.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -57,7 +68,7 @@ use ragespace_shared::{
 };
 
 use crate::admin;
-use crate::combat::CombatWorld;
+use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
 
 /// Server-Tickrate in Hertz.
 pub const TICK_HZ: u32 = 30;
@@ -133,17 +144,34 @@ pub struct ServerRunConfig {
 /// 3. Verbindungs-Events verarbeiten (Logging via `tracing`),
 /// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong, FlightInput
 ///    einsammeln, v0.4.0: UpdateFitting validieren, v0.4.1: Kampf-/
-///    Bergbau-Befehle ausführen),
+///    Bergbau-Befehle ausführen, v0.5.0: Warp-/Sprungtor-Befehle),
 ///    4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
 ///    4c. v0.4.1: Kampfschaden-Welt ticken (Capacitor-Aufladung,
 ///    Bergbau), zerstörte Schiffe aus der Physik entfernen,
-///    4d. v0.2.2: World-Snapshot (inkl. Asteroiden/Wracks) an alle
-///    Clients broadcasten,
+///    4d. v0.2.2/v0.5.0: World-Snapshot (inkl. Asteroiden/Wracks)
+///    zone-gefiltert pro Empfänger-Client broadcasten,
 /// 5. `NetcodeServerTransport::send_packets` – gepufferte Pakete senden.
 ///
 /// Danach Schlaf bis zur nächsten Tick-Deadline (drift-frei via
 /// `Instant`-Deadline) – keine 100-%-CPU-Last.
 pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
+    // v0.5.0 (Prompt 5.1): Fail-fast — Startsystem und Startzone der
+    // Spieler müssen im Katalog (`assets_data/systems/*.ron`)
+    // existieren, bevor der Server lauscht. Ohne sie fielen alle
+    // Warp-/Sprungtor-Befehle ins Leere; der Fehler ist ein Start-
+    // fehler, kein Laufzeitfehler.
+    if cfg.catalog.system(DEFAULT_SYSTEM_ID).is_none() {
+        return Err(std::io::Error::other(format!(
+            "Startsystem '{DEFAULT_SYSTEM_ID}' fehlt im GameCatalog (assets_data/systems/)"
+        ))
+        .into());
+    }
+    if cfg.catalog.zone(DEFAULT_ZONE_ID).is_none() {
+        return Err(std::io::Error::other(format!(
+            "Startzone '{DEFAULT_ZONE_ID}' fehlt im GameCatalog (assets_data/systems/)"
+        ))
+        .into());
+    }
     let socket = UdpSocket::bind(cfg.bind_addr)?;
     // Der Tick-Loop darf beim recv nie blockieren; renet treibt alles
     // über nicht-blockierende update()-Aufrufe.
@@ -239,6 +267,17 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut combat = CombatWorld::with_default_asteroid_field();
     info!(
         asteroids = combat.asteroid_count(),
+        systems = cfg.catalog.system_count(),
+        // Zonen-/Sprungtor-Gesamtzahl über die System-Maps summiert
+        // (der Katalog führt keine separaten Count-Zugriffe).
+        zones = cfg.catalog.systems.values().map(|s| s.zones.len()).sum::<usize>(),
+        stargates = cfg
+            .catalog
+            .systems
+            .values()
+            .map(|s| s.stargates.len())
+            .sum::<usize>(),
+        start_zone = DEFAULT_ZONE_ID,
         "Kampfschaden-Welt gestartet (Asteroidenfeld deterministisch gespawnt)"
     );
 
@@ -289,9 +328,11 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
 
         // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick),
         //    FlightInput einsammeln (Anwendung in Schritt 4b), v0.4.0:
-        //    UpdateFitting validieren und v0.4.1: Kampf-/Bergbau-Befehle
-        //    (LockTarget/FireWeapons/StartMining/StopMining) serverautoritär
-        //    ausführen — Antwort jeweils sofort im selben Tick.
+        //    UpdateFitting validieren, v0.4.1: Kampf-/Bergbau-Befehle
+        //    (LockTarget/FireWeapons/StartMining/StopMining) und v0.5.0:
+        //    Warp-/Sprungtor-Befehle (WarpToZone/ActivateStargate)
+        //    serverautoritär ausführen — Antwort jeweils sofort im selben
+        //    Tick.
         let positions = world_positions(&ship_states);
         {
             let mut ctx = MessageContext {
@@ -300,6 +341,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 base_ship: &cfg.initial_ship,
                 ship_templates: &mut ship_templates,
                 combat: &mut combat,
+                ship_states: &mut ship_states,
             };
             handle_client_messages(&mut server, &positions, &mut ctx);
         }
@@ -421,6 +463,10 @@ struct MessageContext<'a> {
     /// Neuester, noch nicht angewandter `FlightInput` pro Client
     /// (letzter Wert gewinnt).
     pending_flight_inputs: &'a mut HashMap<u64, FlightInput>,
+    /// v0.5.0 (Prompt 5.1): 6-DOF-Physik-Zustand pro Client — nach
+    /// einem erfolgreichen Warp/Sprungtor-Sprung wird der Zustand des
+    /// springenden Schiffes auf den Zonen-Ursprung (Ruhe) zurückgesetzt.
+    ship_states: &'a mut HashMap<u64, ShipPhysicsState>,
     /// Modul-Katalog (Waffen-/Bergbau-Laser-Nachschlag, Fitting-
     /// Validierung).
     catalog: &'a GameCatalog,
@@ -462,6 +508,21 @@ fn send_combat_result(server: &mut RenetServer, client_id: u64, result: &ServerM
     }
 }
 
+/// v0.5.0 (Prompt 5.1): Codiert ein [`ServerMessage::WarpResult`] und
+/// sendet es an den Client auf dem zuverlässig sortierten Channel —
+/// zustandsbehaftet: genau eine Antwort pro Warp-/Sprungtor-Anfrage
+/// (gleiches Muster wie [`send_combat_result`]).
+fn send_warp_result(server: &mut RenetServer, client_id: u64, result: &ServerMessage) {
+    match encode(result) {
+        Ok(bytes) => {
+            server.send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+        }
+        Err(err) => {
+            error!(client_id, %err, "WarpResult konnte nicht codiert werden");
+        }
+    }
+}
+
 /// Prüft bei allen verbundenen Clients beide Standard-Channels
 /// (unzuverlässig + zuverlässig sortiert) und beantwortet jedes
 /// `ClientMessage::Ping` sofort mit `ServerMessage::Pong`.
@@ -484,6 +545,10 @@ fn send_combat_result(server: &mut RenetServer, client_id: u64, result: &ServerM
 /// gegen die [`CombatWorld`] geprüft; der mutable Zustand (Flight-
 /// Inputs, Vorlagen, Kampfschaden-Welt) wird als [`MessageContext`]
 /// mitgegeben, `positions` als Read-Only-Rechnungsgrundlage.
+///
+/// v0.5.0 (Prompt 5.1): `WarpToZone` und `ActivateStargate` werden
+/// ebenfalls serverautoritär gegen [`CombatWorld`] + [`GameCatalog`]
+/// geprüft und mit `ServerMessage::WarpResult` beantwortet.
 ///
 /// Hinweis: `DefaultChannel` ist nicht `Copy`, daher prüft jeder Channel
 /// eine eigene Schleife mit frischem Enum-Wert.
@@ -520,6 +585,12 @@ fn handle_client_messages(
 /// `positions` trägt die Welt-Koordinaten aller Schiffe für die
 /// Reichweiten-Prüfung (Lagen zum Tick-Start, siehe
 /// [`world_positions`]).
+///
+/// v0.5.0 (Prompt 5.1): `WarpToZone` und `ActivateStargate` werden
+/// gegen [`CombatWorld`] + [`GameCatalog`] geprüft und mit
+/// `ServerMessage::WarpResult` beantwortet; bei Erfolg wird die
+/// Physik des springenden Schiffes auf den Zonen-Ursprung
+/// (Ruhezustand) zurückgesetzt.
 fn handle_raw_message(
     server: &mut RenetServer,
     client_id: u64,
@@ -687,6 +758,71 @@ fn handle_raw_message(
                 },
             );
         }
+        Ok(ClientMessage::WarpToZone { zone_id }) => {
+            // v0.5.0 (Prompt 5.1): Direkter Zonenwechsel innerhalb
+            // des eigenen Sternsystems. Serverautoritative Prüfung
+            // gegen Katalog + Kampfschaden-Welt (Zone existiert?
+            // gleiches System?); bei Erfolg wird die Physik an den
+            // Zonen-Ursprung zurückgesetzt (Ruhezustand) und der
+            // nächste Snapshot trägt die neue Zone.
+            let result = match ctx.combat.warp_to_zone(client_id, &zone_id, ctx.catalog) {
+                Ok(zone) => {
+                    if let Some(state) = ctx.ship_states.get_mut(&client_id) {
+                        *state = ShipPhysicsState::new();
+                    }
+                    debug!(
+                        client_id,
+                        zone_id,
+                        system_id = %zone.system_id,
+                        "Warp auf neue Zone ausgeführt"
+                    );
+                    ServerMessage::WarpResult {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Err(err) => {
+                    debug!(client_id, zone_id, %err, "Warp abgelehnt");
+                    ServerMessage::WarpResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            send_warp_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::ActivateStargate { gate_id }) => {
+            // v0.5.0 (Prompt 5.1): Systemübergreifender Sprung — das
+            // Tor muss in der aktuellen Zone des Schiffes liegen.
+            // Wie beim Warp wird die Physik an den Zonen-Ursprung
+            // des Ziels zurückgesetzt.
+            let result = match ctx.combat.activate_stargate(client_id, &gate_id, ctx.catalog) {
+                Ok(zone) => {
+                    if let Some(state) = ctx.ship_states.get_mut(&client_id) {
+                        *state = ShipPhysicsState::new();
+                    }
+                    debug!(
+                        client_id,
+                        gate_id,
+                        system_id = %zone.system_id,
+                        zone_id = %zone.zone_id,
+                        "Sprungtor aktiviert – Systemwechsel"
+                    );
+                    ServerMessage::WarpResult {
+                        ok: true,
+                        error: None,
+                    }
+                }
+                Err(err) => {
+                    debug!(client_id, gate_id, %err, "Sprungtor abgelehnt");
+                    ServerMessage::WarpResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                    }
+                }
+            };
+            send_warp_result(server, client_id, &result);
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }
@@ -730,10 +866,18 @@ fn step_all_ship_physics(
 /// Schiffs-Snapshots enthalten die HP-Kaskade
 /// ([`CombatWorld::build_ship_snapshots`]).
 ///
-/// Deterministisch: alle drei Listen sind nach [`EntityId`] sortiert;
-/// die Bytes werden genau einmal encodiert und pro Client nur geklont.
-/// `tick` ist reine Telemetrie (Logging) und fließt nicht ins
-/// Wire-Format.
+/// v0.5.0 (Prompt 5.1): **Pro Empfänger zone-gefiltert** — jeder
+/// Client erhält nur die Entities seiner eigenen Zone (Schiffe mit
+/// passendem [`ZoneLocation`]-Aufenthalt plus Asteroiden/Wracks
+/// dieser Zone); die Payload führt `system_id`/`zone_id` dieser
+/// Sicht-Zone (authoritative Quelle: [`CombatWorld::ship_zone`],
+/// Fallback die Startzone). Da sich die Zonen der Clients
+/// unterscheiden können, wird pro Client neu encodiert (für eine
+/// gemeinsame Zone bleibt es ein Encodieren + Klonen wie bisher).
+///
+/// Deterministisch: alle drei Listen sind je Client nach
+/// [`EntityId`] sortiert; `tick` ist reine Telemetrie (Logging) und
+/// fließt nicht ins Wire-Format.
 fn broadcast_world_snapshot(
     server: &mut RenetServer,
     combat: &CombatWorld,
@@ -744,34 +888,50 @@ fn broadcast_world_snapshot(
     if ship_states.is_empty() {
         return;
     }
-    let ships = combat.build_ship_snapshots(ship_states, template);
-    let ship_count = ships.len();
-    let asteroids = combat.asteroid_snapshots();
-    let asteroid_count = asteroids.len();
-    let wrecks = combat.wreck_snapshots();
-    let wreck_count = wrecks.len();
-    let snapshot = ServerMessage::WorldSnapshot {
-        ships,
-        asteroids,
-        wrecks,
-    };
-    let bytes = match encode(&snapshot) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            error!(%err, "WorldSnapshot konnte nicht codiert werden");
-            return;
-        }
-    };
     for client_id in server.clients_id() {
-        server.send_message(client_id, DefaultChannel::Unreliable, bytes.clone());
+        // Sicht-Zone des Empfängers: authoritative in der Kampf-
+        // schaden-Welt registriert; Fallback = Startzone (Client
+        // noch nicht als Schiff in der Welt).
+        let zone = combat
+            .ship_zone(client_id)
+            .cloned()
+            .unwrap_or_else(ZoneLocation::start_zone);
+        let ships = combat.build_ship_snapshots_in_zone(ship_states, template, &zone);
+        let asteroids = combat.asteroid_snapshots_in_zone(&zone);
+        let wrecks = combat.wreck_snapshots_in_zone(&zone);
+        // Zaehlungen VOR dem Move in das Snapshot-Struct erfassen
+        // (die Vektoren selbst gehort danach dem codierten Snapshot).
+        let ship_count = ships.len();
+        let asteroid_count = asteroids.len();
+        let wreck_count = wrecks.len();
+        let snapshot = ServerMessage::WorldSnapshot {
+            // Klonen, damit `zone.system_id`/`zone.zone_id` im
+            // Erfolgs-Log unterhalb noch referenzierbar bleiben.
+            system_id: zone.system_id.clone(),
+            zone_id: zone.zone_id.clone(),
+            ships,
+            asteroids,
+            wrecks,
+        };
+        match encode(&snapshot) {
+            Ok(bytes) => {
+                server.send_message(client_id, DefaultChannel::Unreliable, bytes);
+                debug!(
+                    tick,
+                    client_id,
+                    system_id = %zone.system_id,
+                    zone_id = %zone.zone_id,
+                    ships = ship_count,
+                    asteroids = asteroid_count,
+                    wrecks = wreck_count,
+                    "WorldSnapshot (zone-gefiltert) an Client gesendet"
+                );
+            }
+            Err(err) => {
+                error!(client_id, %err, "WorldSnapshot konnte nicht codiert werden");
+            }
+        }
     }
-    debug!(
-        tick,
-        ships = ship_count,
-        asteroids = asteroid_count,
-        wrecks = wreck_count,
-        "WorldSnapshot an alle Clients gesendet"
-    );
 }
 
 #[cfg(test)]
@@ -915,6 +1075,138 @@ mod tests {
         assert!(
             light - heavy < -0.05,
             "Massedifferenz muss die Strecke messbar verkürzen: light={light}, heavy={heavy}"
+        );
+    }
+
+    /// v0.5.0 (Prompt 5.1, Schritt B.2): Kleinste Realistik-Harness
+    /// für die Warp-/Sprungtor-Zweige der Server-Message-Schleife:
+    /// echter Server (`bind 127.0.0.1:0`), ein registrierter Client
+    /// (Entity-ID 7) und dieselben Helfer wie der Tick-Loop
+    /// (`world_positions`, `handle_raw_message`) — so fließen die
+    /// neuen `ClientMessage`-Varianten exakt über den Codepfad, den
+    /// auch der echte Server-Fahrplan fährt.
+    struct WarpRig {
+        server: RenetServer,
+        pending_flight_inputs: HashMap<u64, FlightInput>,
+        combat: CombatWorld,
+        catalog: GameCatalog,
+        base_ship: ShipTemplate,
+        ship_templates: HashMap<u64, ShipTemplate>,
+        ship_states: HashMap<u64, ShipPhysicsState>,
+    }
+
+    impl WarpRig {
+        fn new() -> Self {
+            // Kein echter Transport noetig: `handle_raw_message`
+            // braucht nur eine `RenetServer`-Instanz, um die
+            // (hier unbeantwortete) `WarpResult`-Nachricht "zu
+            // senden" — `send_message` auf einem nicht verbundenen
+            // Client ist ein No-op (renet loggt nur einen Fehler).
+            // Die Assertionen pruefen den combat-/physics-Zustand.
+            let server = RenetServer::new(Default::default());
+
+            let base_ship = test_ship_template();
+            let mut rig = Self {
+                server,
+                pending_flight_inputs: HashMap::new(),
+                combat: CombatWorld::new(),
+                catalog: test_catalog(),
+                base_ship,
+                ship_templates: HashMap::new(),
+                ship_states: HashMap::new(),
+            };
+            // Schiff des Clients in der Startzone registrieren
+            // (start_zone: sol_alpha / sol_alpha_belt) — wie der
+            // echte Run-Loop beim Client-Connect (`ensure_ship`).
+            rig.combat.ensure_ship(7, &rig.base_ship);
+            let mut state = ShipPhysicsState::new();
+            state.velocity = Vec3::new(0.0, 0.0, -40.0);
+            rig.ship_states.insert(7, state);
+            rig
+        }
+
+        /// Client-Nachricht durch den v0.4.1-Handler jagen — exakt
+        /// der Codepfad des Tick-Loops (`handle_raw_message`).
+        fn send(&mut self, msg: &ClientMessage) {
+            let raw = encode(msg).expect("Testnachricht muss encodierbar sein");
+            let positions = world_positions(&self.ship_states);
+            let mut ctx = MessageContext {
+                pending_flight_inputs: &mut self.pending_flight_inputs,
+                catalog: &self.catalog,
+                base_ship: &self.base_ship,
+                ship_templates: &mut self.ship_templates,
+                combat: &mut self.combat,
+                ship_states: &mut self.ship_states,
+            };
+            handle_raw_message(&mut self.server, 7, &raw, &positions, &mut ctx);
+        }
+    }
+
+    #[test]
+    fn warp_zweig_wechselt_zone_und_nullt_physik() {
+        let mut rig = WarpRig::new();
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            Some(ZoneLocation::start_zone())
+        );
+
+        // Unbekannte Zone: Ablehnung, Zone und Physik bleiben
+        // unangetastet (keine Stilllegung des Schiffes).
+        rig.send(&ClientMessage::WarpToZone {
+            zone_id: "tau_ceti_belt".into(),
+        });
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            Some(ZoneLocation::start_zone()),
+            "fremdes System darf nicht Adoptiert werden"
+        );
+        assert_eq!(rig.ship_states[&7].velocity, Vec3::new(0.0, 0.0, -40.0));
+
+        // Eigene Zone (sol_alpha_belt, gleiches System): Erfolg —
+        // Physik geht auf den Zonen-Ursprung (Ruhezustand) zurück.
+        rig.send(&ClientMessage::WarpToZone {
+            zone_id: DEFAULT_ZONE_ID.into(),
+        });
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            Some(ZoneLocation::start_zone()),
+            "Warp in die eigene Zone bleibt in der Startzone"
+        );
+        assert_eq!(
+            rig.ship_states[&7],
+            ShipPhysicsState::new(),
+            "Erfolgreicher Warp setzt die Physik auf den Ruhezustand"
+        );
+    }
+
+    #[test]
+    fn stargate_zweig_springt_systemueber_und_zurueck() {
+        let mut rig = WarpRig::new();
+
+        // Sprungtor der Startzone -> tau_ceti_belt (System tau_ceti).
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".into(),
+        });
+        let forward = rig.combat.ship_zone(7).cloned().expect("Zone");
+        assert_eq!(forward.system_id, "tau_ceti");
+        assert_eq!(forward.zone_id, "tau_ceti_belt");
+        assert_eq!(rig.ship_states[&7], ShipPhysicsState::new());
+
+        // Dasselbe Tor erneut: liegt nicht mehr in der aktuellen
+        // Zone -> Ablehnung, Zone bleibt die von tau_ceti.
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".into(),
+        });
+        assert_eq!(rig.combat.ship_zone(7).cloned(), Some(forward.clone()));
+
+        // Rück-Tor der Zielzone -> zurück zur Startzone.
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "tau_ceti_gate_sol_alpha".into(),
+        });
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            Some(ZoneLocation::start_zone()),
+            "Rück-Sprung muss in die Startzone führen"
         );
     }
 }

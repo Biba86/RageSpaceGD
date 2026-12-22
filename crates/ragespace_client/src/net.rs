@@ -303,6 +303,49 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.5.0 (Prompt 5.1): Reiht `ClientMessage::WarpToZone { zone_id }`
+    /// auf den **zuverlässig sortierten** Channel ein (Flush erst im
+    /// nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server validiert `zone_id` gegen den Zonen-
+    /// Katalog (muss existieren), hebt aktive Kampf-Aufträge des Clients
+    /// auf, setzt die Physik-Geschwindigkeit zurück (das Schiff wird
+    /// „umplatziert\") und antwortet mit [`ServerMessage::WarpResult`].
+    /// Ein Warp ist zustandsbehaftet und darf nicht verloren gehen, daher
+    /// zuverlässiger Channel (anders als `FlightInput`).
+    pub fn send_warp_to_zone(
+        &mut self,
+        zone_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::WarpToZone {
+            zone_id: zone_id.to_string(),
+        })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.5.0 (Prompt 5.1): Reiht `ClientMessage::ActivateStargate
+    /// { gate_id }` auf den **zuverlässig sortierten** Channel ein
+    /// (Flush erst im nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server löst `gate_id` gegen den Sprungtor-
+    /// Katalog auf (muss existieren), validiert dass der Client in der
+    /// Zone des Tores steht, setzt die Physik-Geschwindigkeit zurück und
+    /// springt das Schiff in Ziel-System/Ziel-Zone — Antwort mit
+    /// [`ServerMessage::WarpResult`].
+    pub fn send_activate_stargate(
+        &mut self,
+        gate_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::ActivateStargate {
+            gate_id: gate_id.to_string(),
+        })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.2.2: Holt **alle** aktuell in der [`NetClient::rx_queue`]
     /// liegenden, decodierten `ServerMessage`s ab (die Queue wird danach
     /// geleert) — einschliesslich Pong-Antworten und World-Snapshots.
@@ -358,6 +401,24 @@ impl NetClient {
             .rx_queue
             .iter()
             .position(|msg| matches!(msg, ServerMessage::CombatResult { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// v0.5.0 (Prompt 5.1): Holt den ersten eingehenden
+    /// [`ServerMessage::WarpResult`] aus der [`NetClient::rx_queue`]
+    /// (dort entfernen). `None` = noch keines eingegangen; im Zweifel
+    /// nach dem nächsten [`NetClient::update`] erneut pollen.
+    ///
+    /// Symmetrisch zu [`NetClient::recv_combat_result`]: fremde
+    /// Nachrichten (z. B. World-Snapshots) bleiben in der Queue und
+    /// werden von deren Accessor abgeholt. Die Godot-Brücke konsumiert
+    /// `WarpResult` seit Prompt 5.1 (Warp-/Sprungtor-HUD-Feedback).
+    pub fn recv_warp_result(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::WarpResult { .. }))?;
         self.rx_queue.remove(index)
     }
 

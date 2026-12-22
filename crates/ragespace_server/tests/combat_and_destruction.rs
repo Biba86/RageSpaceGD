@@ -252,6 +252,7 @@ fn recv_snapshot_matching(
             ships,
             asteroids,
             wrecks,
+            ..
         }) = client.recv_world_snapshot()
         {
             if predicate(&ships, &asteroids, &wrecks) {
