@@ -1,5 +1,66 @@
 # VERSION.md — RageSpace
 
+## v0.3.2 — 22.12.2026 (Roadmap Schritt 3.3: „3D-Visualisierung & Interpolation")
+
+**Status: ✅ Abgeschlossen** — `cargo build --workspace`: EXIT 0. `cargo test --workspace`: EXIT 0, **33 passed, 0 failed** (client lib 2, `handshake_binary` 1, server lib 3, server bin 1, `admin_api` 1, `ping_pong` 1, `world_snapshot` 1, shared 23). Zwei Headless-Smoke-Tests (Godot ↔ auto-gestarteter Dedikations-Server): **bestanden** — Handshake im 1. Verbindungsversuch, Schiff-Spawn, temporaerer Auto-Flug (3 s Vollschub) fuhr das Schiff von `(0,0,0)` auf `(0,0,-17.1)`; nach Entfernung des Auto-Flugs: Schiff steht stationary, in beiden Laeufen `GODOT_EXIT=0`, keine Waisen-Prozesse, keine Skript-Fehler.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **`godot/scenes/ship.tscn` (neu)** — Platzhalter-Schiff als Box-Komposit: Root `Node3D` + `scripts/ship.gd`; Kinder Hull/Nose/Wing/Cockpit/EngineLeft/EngineRight (5 `BoxMesh`-Subressourcen) und 3 `StandardMaterial3D` (metallischer Rumpf `metallic=0.7`, emittierendes blaues Cockpit, emittierende orange Antriebs-Gloehe).
+- **`godot/scripts/ship.gd` (neu)** — weiche Darstellung des Server-Zustands zwischen den 30-Hz-Snapshots:
+  - `set_target(entry)` übernimmt den Snapshot-Zustand (Position/Rotation/Velocity/`template_id`) und setzt das Dead-Reckoning-Alter zurueck.
+  - **Dead Reckoning:** zwischen zwei Snapshots wird blind mit der gemeldeten Geschwindigkeit weitergerechnet, begrenzt auf `MAX_DEAD_RECKONING_S = 0.25` (kein Driften bei Pakverlust).
+  - **Frame-ratenunabhaengige exponentielle Glaettung** (`w = 1 - exp(-rate·delta)`): Positionsrate 12/s, Rotation per **Slerp** mit 14/s.
+  - `snap_to_target()` fuer den Spawn: kein Hineingleitern vom Ursprung.
+- **`godot/scripts/starfield.gd` (neu)** — deterministischer Sternenhimmel: 1200 unshaded weisse Wuerfel (Kantenlaenge 4–14 m), gleichmaessig auf einer Kugelschale (Radius 3000–7000 m, Archimedes-Verteilung), fester Seed `20261222`; welt-statisch → echtes Parallax-/Rotationsgefuehl beim Fliegen. Mesh + Material werden im Code erzeugt (`MultiMesh.TRANSFORM_3D`, Material via `material_override`).
+- **`godot/scripts/space_environment.gd` (neu)** — `Environment` im Code: fast schwarzer Hintergrund (`BG_COLOR`), dunkelblaues Ambient-Licht (`AMBIENT_SOURCE_COLOR`, Energie 0.35) als Fuelllicht, dezentes **Glow** (Intensitaet 0.7), damit Antriebs-/Cockpit-Emissionen weich aufleuchten.
+- **`godot/scenes/main.tscn` (ausgebaut):** neue Kinder `SpaceEnvironment`, `Starfield`, `Sun` (`DirectionalLight3D`, Energie 1.3, Schatten an), `Camera` (`Camera3D`, far=20000, `current`), `Ships` (Container), `Hud`/`InfoLabel` (`Label` mit `LabelSettings`: Groesse 15, Outline 3).
+- **`godot/scenes/main.gd` (ausgebaut):**
+  - **Spawn/Despawn:** pro `entity_id` aus `world_snapshot_received` wird `ship.tscn` instanziiert (mit Spawn-Log); nicht mehr im Snapshot enthaltene Schiffe werden entfernt; `_clear_ships()` beim Abbruch.
+  - **Eigenes Schiff:** `own_entity_id = network.get_client_id()` (renet-Client-ID == serverseitige `entity_id`); die Kamera folgt dem eigenen Schiff, sonst dem ersten im Snapshot.
+  - **Verfolgekamera:** Versatz `(0, 3.5, 12)` im Schiffsraum (hinter/ueber dem Bug), mit der Schiffsausrichtung ausgerichtet (rollt bei 6-DOF-Manoevern mit); exponentielle Glaettung 6/s (Position) und 5/s (Rotation), frame-ratenunabhaengig.
+  - **6-DOF-Tasten-Input → Server:** pro Frame `send_flight_input(thrust, rotation)`. Der Server fhrt einen Last-Value-Wins-Slot pro Client und wendet ihn genau einmal pro Tick an → Frame-Weise-Senden ist korrekt und deckt Tastentaps zwischen zwei Ticks lueckenlos ab.
+  - **HUD:** Verbindungsstatus + eigene `entity_id`, Schiffsanzahl, gefolgtes Schiff (Vorlage, Tempo, Position) und Tastenuebersicht; Snapshot-Log von 30 Hz auf 1 Hz gedrosselt.
+- **ASCII-Normalisierung:** `starfield.gd`/`space_environment.gd` sind wieder pure ASCII (enthielten zuvor ein CJK-Token und Tippfehler); Scan ueber alle `.gd`/`.tscn`-Dateien: **clean**. Alle Skripte bewusst **ohne `class_name`** (Global-Class-Cache bleibt unveraendert → Headless-Laeufe ohne Re-Import, wie in v0.3.1).
+
+### Steuerung — Erster Probeflug
+
+| Taste | Aktion | Input |
+| --- | --- | --- |
+| W / S | Schub vorwaerts/rueckwaerts | `thrust.z` −1/+1 |
+| A / D | Seitenschub backbord/steuerbord | `thrust.x` −1/+1 |
+| R / F | Auf-/Abwaerts | `thrust.y` +1/−1 |
+| ↑ / ↓ | Nick (Nase hoch/runter) | `rotation.x` +1/−1 |
+| ← / → | Gier (Nase backbord/steuerbord) | `rotation.y` +1/−1 |
+| Q / E | Roll backbord/steuerbord | `rotation.z` +1/−1 |
+| ENTER | Verbindung toggeln | — |
+
+**Test-Anleitung:** `cargo build -p ragespace_server` (Server-Binary muss in `target/debug/` liegen) → Projekt `godot/` in Godot 4.8 oeffnen → **F5**. Der Client startet den Server automatisch (`ServerLauncher`), verbindet sich und spawnnt die `frigate_01`-Platzhalter-Fregatte; HUD zeigt Verbindung, `entity_id`, Tempo und Position. Headless-Variante: `godot --headless --path godot` (**ohne `--fixed-fps`**, gem. Befund aus v0.3.1); Beenden via `--quit-after N` oder Fenster-Schluss — `_exit_tree()` trennt die Verbindung und beendet den Server sauber.
+
+### Verifikation (Headless-Smoke-Tests, 22.12.2026)
+
+- **Lauf 1 (mit temporaerem Auto-Flug):** `godot --headless --path godot --quit-after 2400`. Log-Reihenfolge: `ServerLauncher: Server gestartet (PID …)` → Server-Logs (`Spieldaten-Katalog geladen`, `RageSpace-Server lauscht auf UDP bind=127.0.0.1:5000 tick_hz=30`) → `Verbindungsversuch 1/15` → `Client verbunden client_id=… ship=frigate_01` → `RageSpace: Schiff entity_id=… (frigate_01) gespawnt.` → `RageSpace: verbunden mit dem Server (eigene entity_id=…).` → Snapshot-Logs `#30 @ (0.0, 0.0, -1.6)` → `#60 @ -5.5` → `#90 @ -10.5` → `#120 @ -14.3` → `#150 @ -16.0` → `#180 @ -16.6` → `#240 @ -17.1` → `#480 @ (0.0, 0.0, -17.1)` (Ruhe) → `ServerLauncher: Beende Server (PID …)` → `GODOT_EXIT=0`; `pgrep -x ragespace_serve` → Exit-Code 1 (**keine Waisen**). Die 3-s-Vollschub-Kurve passt zur serverseitigen Physik (Spitzentempo ≈ 5 m/s am Schub-Ende, danach ≈ 6,6 m Coasting durch Traegheitsdaempfung).
+- **Lauf 2 (nach Entfernen des Auto-Flugs):** `--quit-after 900`: Schiff-Spawn, alle Snapshots stationary bei `(0.0, 0.0, 0.0)` (kein Input), sauberer Shutdown, `GODOT_EXIT=0`, keine Waisen, **null** Skript-/Parse-Fehler.
+- **Suite:** `cargo build --workspace` EXIT 0 (`.so` neuer als `godot_bridge.rs`, enthaelt `get_client_id`); `cargo test --workspace` EXIT 0, 33 passed / 0 failed.
+
+### Godot-4.8-API-Befunde (per Probe-Skripte verifiziert, danach entfernt)
+
+- `Environment`: Hintergrund via `BG_COLOR` (nicht das aelter dokumentierte `BG_MODE_COLOR`), Ambient via `AMBIENT_SOURCE_COLOR` + `AMBIENT_LIGHT_COLOR`/`AMBIENT_LIGHT_ENERGY`.
+- `Node3D` hat kein `global_rotation_quaternion` — Lesen via `global_basis.get_rotation_quaternion()`, Setzen via `Transform3D(Basis(quat), origin)`.
+- `MultiMeshInstance3D` hat kein `mesh`-Property — das Mesh gehoert in die `MultiMesh`-Ressource, das Material via `material_override`.
+- `Label` hat kein `outline_size` — `LabelSettings`-Subressource verwenden.
+
+### Bewusste Limits / Offene Punkte
+
+- Platzhalter-Schiff ist ein Box-Komposit (kein echtes Modell/keine Animationen); die Glaettung ist exponentiell zum neuesten Snapshot + Dead Reckoning (kein Interpolations-Puffer zwischen den letzten zwei Snapshots — bei 30 Hz auf Loopback mit ≈ 33 ms Abstand ausreichend).
+- Keine clientseitige Prediction: Input wird forwardgeleitet, das visuelle Feedback kommt per Snapshot (RTT ≈ 20 ms auf Loopback kaum spuerbar).
+- Sternfeld statisch (keine Nebel/Skybox); Kamera-Far-Plane 20000 m.
+- HUD ist ein reines `Label`; das echte HUD/Fitting-UI folgt mit Prompt 4.3 (v0.4.2).
+
+### Nächster Schritt
+
+- Roadmap Prompt 4.1 (`v0.4.0`): Fitting-Logik — High/Mid/Low-Slots, Energiehaushalt (Capacitor) und CPU/Powergrid-Limits mit strikter serverseitiger Validierung.
+
 ## v0.3.1 — 22.12.2026 (Roadmap Schritt 3.2: „Auto-Start für lokalen Server")
 
 **Status: ✅ Abgeschlossen** — `cargo check --workspace --all-targets`: EXIT 0,

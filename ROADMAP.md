@@ -75,7 +75,7 @@
   - **Auto-Check & Debug:** KI prüft Pfade und Prozess-Handling-Logik und dokumentiert die Start-Anweisung.
   - **Historie & Report:** `VERSION.md` (`v0.3.1`) aktualisieren + Report senden.
 
-- [ ] **Prompt 3.3: 3D-Visualisierung & Interpolation (`v0.3.2`)**
+- [x] **Prompt 3.3: 3D-Visualisierung & Interpolation (`v0.3.2`)**
   - **Aufgabe:** Einfache Godot-Szene (Sternenhimmel, Kamera, Platzhalter-Raumschiff) mit weicher Interpolation zwischen den 30-Hz-Server-Ticks erstellen.
   - **Auto-Check & Debug:** KI prüft alle GDScript-Syntaxen und Szenen-Referenzen auf Fehlerfreiheit.
   - **Historie & Report:** `VERSION.md` (`v0.3.2`) aktualisieren + Test-Anleitung für den ersten Probeflug ausgeben.

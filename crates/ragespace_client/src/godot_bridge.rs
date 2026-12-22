@@ -11,8 +11,8 @@
 //!     (siehe [`snapshot_dictionary`]), damit GDScript das Ergebnis ohne
 //!     eigenen Custom-Type konsumieren kann.
 //! * **`#[func]`-Methoden:** `connect_to_server()`,
-//!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)` und
-//!   `is_server_connected()`.
+//!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)`,
+//!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`.
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -226,6 +226,21 @@ impl NetworkNode {
         self.client
             .as_ref()
             .is_some_and(|client| client.is_connected())
+    }
+
+    /// v0.3.2 (Prompt 3.3): Die vom Server uebernommene Client-ID —
+    /// gleichbedeutend mit der `entity_id` des eigenen Schiffs in einem
+    /// `WorldSnapshot` (serverseitig fuehrt `ragespace_server::net` den
+    /// Physik-Zustand pro renet-Client-ID und setzt sie als `entity_id`
+    /// ein). `-1` = noch kein Client vorhanden/verbunden — GDScript kann
+    /// das eigene Schiff dann (z. B. fuer die Verfolgekamera) noch nicht
+    /// zuordnen.
+    #[func]
+    pub fn get_client_id(&self) -> i64 {
+        match &self.client {
+            Some(client) => client.client_id() as i64,
+            None => -1,
+        }
     }
 }
 
