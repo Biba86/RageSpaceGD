@@ -9,13 +9,21 @@
 //!   * `world_snapshot_received(snapshot)` — pro empfangenem 30-Hz-World-
 //!     Snapshot des Servers; Payload als ungetyptes Godot-`Dictionary`
 //!     (siehe [`snapshot_dictionary`]), damit GDScript das Ergebnis ohne
-//!     eigenen Custom-Type konsumieren kann.
+//!     eigenen Custom-Type konsumieren kann; v0.4.2 (Prompt 4.3) traegt
+//!     zusaetzlich den Schluessel `locked_target` (lokal gesperrtes Ziel),
+//!   * `fitting_result_received(success, message)` und
+//!     `combat_result_received(success, message)` — v0.4.2 (Prompt 4.3):
+//!     Serverantworten auf `send_fitting` bzw. die Kampf-/Bergbau-Befehle;
+//!     `message` ist die Fehlermeldung des Servers (bei Erfolg leer).
 //! * **`#[func]`-Methoden:** `connect_to_server()`,
 //!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)`,
 //!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`;
 //!   v0.4.1 (Prompt 4.2): `lock_target(target)`, `fire_weapons()`,
 //!   `start_mining()` und `stop_mining()` (serverautoritativer Kampf-/
-//!   Bergbau-Befehl, Antwort des Servers via `CombatResult`).
+//!   Bergbau-Befehl, Antwort des Servers via `CombatResult`);
+//!   v0.4.2 (Prompt 4.3): `send_fitting(high, mid, low)`,
+//!   `get_locked_target()`, `get_module_catalog()` und
+//!   `get_ship_slot_counts(template_id)` (Fitting-Fenster + Kampf-HUD).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -25,13 +33,17 @@
 //! [`gdextension`]-Makros; siehe [`RageSpaceExtension`] unten).
 
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use glam::Vec3;
 use godot::classes::INode;
 use godot::prelude::*;
 
-use ragespace_shared::{AsteroidSnapshot, ServerMessage, ShipSnapshot, WreckSnapshot};
+use ragespace_shared::{
+    AsteroidSnapshot, GameCatalog, ModuleKind, ServerMessage, ShipFitting, ShipSnapshot, SlotType,
+    WreckSnapshot,
+};
 
 use crate::net::NetClient;
 
@@ -121,6 +133,17 @@ pub struct NetworkNode {
     /// `disconnected` genau einmal pro Uebergang emittiert werden.
     was_connected: bool,
 
+    /// v0.4.2 (Prompt 4.3): `entity_id` des lokal gesperrten Ziels
+    /// (`-1` = keines).
+    ///
+    /// Bewusst client-lokal: Der Server-Snapshot traegt kein
+    /// Ziel-Lock-Feld (der Lock wirkt serverseitig nur bei
+    /// `FireWeapons`/`StartMining`). Die Bridge merkt sich das Ziel
+    /// nach erfolgreichem `lock_target()` und spiegelt es als
+    /// `"locked_target"`-Schluessel jedes Snapshots (siehe
+    /// [`snapshot_dictionary`]); bei Trennung zurueckgesetzt.
+    locked_target: i64,
+
     /// Wall-Clock-Zeitstempel des letzten `process`-Aufrufs.
     ///
     /// renet/renetcode zaehlen das an [`NetClient::update`] uebergebene
@@ -151,9 +174,29 @@ impl NetworkNode {
     /// "asteroids": [ ... ], "wreck_count": int, "wrecks": [ ... ] }`
     /// (Details siehe [`snapshot_dictionary`]); v0.4.1 (Prompt 4.2)
     /// ergänzen die HP-Kaskade pro Schiff sowie die Asteroiden- und
-    /// Wrack-Listen.
+    /// Wrack-Listen; v0.4.2 (Prompt 4.3) ergänzt den Schlüssel
+    /// `locked_target` (lokal gesperrtes Ziel, `-1` = keines).
     #[signal]
     fn world_snapshot_received(snapshot: VarDictionary);
+
+    /// Signal: Server-Antwort auf [`NetworkNode::send_fitting`]
+    /// (`ServerMessage::FittingResult`).
+    ///
+    /// `success` = Fitting serverseitig validiert und übernommen;
+    /// `message` = Fehlermeldung des Servers bei Ablehnung (sonst
+    /// leer). v0.4.2 (Prompt 4.3) — Datenquelle für das Fitting-Fenster.
+    #[signal]
+    fn fitting_result_received(success: bool, message: String);
+
+    /// Signal: Server-Antwort auf die Kampf-/Bergbau-Befehle
+    /// (`ServerMessage::CombatResult`).
+    ///
+    /// `success` = Befehl serverseitig übernommen/ausgeführt;
+    /// `message` = Fehlermeldung des Servers bei Ablehnung (z. B. Ziel
+    /// zerstört/außer Reichweite, Capacitor leer; sonst leer).
+    /// v0.4.2 (Prompt 4.3) — Datenquelle für das Kampf-HUD.
+    #[signal]
+    fn combat_result_received(success: bool, message: String);
 
     /// Verbindet (asynchron) mit [`SERVER_ADDR`].
     ///
@@ -179,6 +222,8 @@ impl NetworkNode {
             Ok(client) => {
                 self.client = Some(client);
                 self.was_connected = false;
+                // v0.4.2: Neue Sitzung — ein alter Ziel-Lock waere weg.
+                self.locked_target = -1;
                 // Frischen Wall-Clock-Referenzpunkt setzen, damit der erste
                 // `update` nach dem Connect ein kleines delta sieht (siehe
                 // `process` / `last_update`).
@@ -253,9 +298,14 @@ impl NetworkNode {
     /// `target` ist die `entity_id` eines Schiffes oder Asteroiden aus
     /// dem letzten `WorldSnapshot`. Der Server validiert (Existenz,
     /// nicht das eigene Schiff) und antwortet mit `CombatResult` —
-    /// dessen Konsum über die Godot-Brücke folgt mit Prompt 4.3
-    /// (Kampf-HUD). `false` = nicht verbunden, ungültige ID oder
-    /// Encode-Fehler.
+    /// dessen Konsum erfolgt seit v0.4.2 (Prompt 4.3) über das Signal
+    /// `combat_result_received`. `false` = nicht verbunden, ungültige
+    /// ID oder Encode-Fehler.
+    ///
+    /// v0.4.2 (Prompt 4.3): Bei Erfolg wird `target` als lokal
+    /// gesperrtes Ziel vormerkt (`get_locked_target()` bzw. Snapshot-
+    /// Schluessel `"locked_target"`). Der serverautoritative Lock
+    /// besteht bis zum naechsten `lock_target()`.
     #[func]
     pub fn lock_target(&mut self, target: i64) -> bool {
         if target < 0 {
@@ -265,7 +315,11 @@ impl NetworkNode {
         let Some(client) = &mut self.client else {
             return false;
         };
-        client.send_lock_target(target as u64).is_ok()
+        let ok = client.send_lock_target(target as u64).is_ok();
+        if ok {
+            self.locked_target = target;
+        }
+        ok
     }
 
     /// v0.4.1 (Prompt 4.2): Feuert alle Waffen-Module in Reichweite
@@ -305,6 +359,99 @@ impl NetworkNode {
         };
         client.send_stop_mining().is_ok()
     }
+
+    /// v0.4.2 (Prompt 4.3): Sendet ein neues Fitting an den Server
+    /// (`ClientMessage::UpdateFitting`, zuverlässiger Channel). Der
+    /// Server validiert strikt (Slot-Typen/-Anzahl, Powergrid, CPU,
+    /// Capacitor) und antwortet asynchron mit `FittingResult` —
+    /// Konsum über das Signal `fitting_result_received`.
+    ///
+    /// Jedes Array trägt die Modul-IDs der jeweiligen Slot-Kategorie
+    /// (`""` = Slot bleibt frei); Listen dürfen kürzer sein als die
+    /// Slot-Anzahl des eigenen Schiffes (fehlende Slots zählen als
+    /// frei), längere Listen lehnt der Server ab. `false` = nicht
+    /// verbunden oder Encode-Fehler.
+    #[func]
+    pub fn send_fitting(
+        &mut self,
+        high_slots: PackedStringArray,
+        mid_slots: PackedStringArray,
+        low_slots: PackedStringArray,
+    ) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        let fitting = build_fitting(
+            &packed_to_strings(&high_slots),
+            &packed_to_strings(&mid_slots),
+            &packed_to_strings(&low_slots),
+        );
+        client.send_update_fitting(&fitting).is_ok()
+    }
+
+    /// v0.4.2 (Prompt 4.3): `entity_id` des lokal gesperrten Ziels
+    /// (siehe [`NetworkNode::lock_target`]); `-1` = kein Ziel gesperrt.
+    ///
+    /// Client-lokal gemerkt und zusaetzlich als `"locked_target"`-
+    /// Schluessel jedes `world_snapshot_received`-Payloads gespiegelt,
+    /// damit das Kampf-HUD beides aus einer Quelle lesen kann.
+    #[func]
+    pub fn get_locked_target(&self) -> i64 {
+        self.locked_target
+    }
+
+    /// v0.4.2 (Prompt 4.3): Kompletter Modul-Katalog als Array aus
+    /// Dictionaries — Datenquelle für das Fitting-Fenster:
+    /// `{ "id", "name", "slot_type" ("High"/"Mid"/"Low"),
+    /// "module_kind" ("Weapon"/"Mining"/"Utility"),
+    /// "powergrid_usage_mw", "cpu_usage_tf", "capacitor_cost_gj",
+    /// "mass_kg", "damage", "range_m" }`.
+    ///
+    /// Laedt `assets_data/` einmalig (Compile-Zeit-Pfad, [`OnceLock`]-
+    /// Cache); ein Ladefehler wird per `godot_error!` gemeldet und
+    /// liefert einen leeren Katalog (das Fitting-Fenster zeigt dann
+    /// schlicht keine Module).
+    #[func]
+    pub fn get_module_catalog(&self) -> VarArray {
+        let mut entries = VarArray::new();
+        for (id, module) in &module_catalog().modules {
+            let mut entry = VarDictionary::new();
+            entry.set("id", id.as_str());
+            entry.set("name", module.name.as_str());
+            entry.set("slot_type", slot_type_name(module.slot_type));
+            entry.set("module_kind", module_kind_name(module.module_kind));
+            entry.set("powergrid_usage_mw", f64::from(module.powergrid_usage_mw));
+            entry.set("cpu_usage_tf", f64::from(module.cpu_usage_tf));
+            entry.set("capacitor_cost_gj", f64::from(module.capacitor_cost_gj));
+            entry.set("mass_kg", f64::from(module.mass_kg));
+            entry.set("damage", f64::from(module.damage));
+            entry.set("range_m", f64::from(module.range_m));
+            entries.push(&entry);
+        }
+        entries
+    }
+
+    /// v0.4.2 (Prompt 4.3): Slot-Anzahlen eines Schiffstemplates als
+    /// Dictionary `{ "high": int, "mid": int, "low": int }` —
+    /// Datenquelle für die Slot-Reihen des Fitting-Fensters.
+    /// Unbekannte IDs: leeres Dictionary + `godot_error!`.
+    #[func]
+    pub fn get_ship_slot_counts(&self, template_id: String) -> VarDictionary {
+        let mut counts = VarDictionary::new();
+        match module_catalog().ship(&template_id) {
+            Some(ship) => {
+                counts.set("high", i64::from(ship.slots.high));
+                counts.set("mid", i64::from(ship.slots.mid));
+                counts.set("low", i64::from(ship.slots.low));
+            }
+            None => {
+                godot_error!(
+                    "NetworkNode: Unbekanntes Schiffstemplate \"{template_id}\" — keine Slot-Anzahlen."
+                );
+            }
+        }
+        counts
+    }
 }
 
 #[godot_api]
@@ -321,13 +468,15 @@ impl INode for NetworkNode {
             base,
             client: None,
             was_connected: false,
+            locked_target: -1,
             last_update: Instant::now(),
         }
     }
 
     /// Frame-Loop-Treiber: treibt [`NetClient::update`] um `delta` weiter,
     /// signalisiert Verbindungsuebergaenge und uebermittelt eingetroffene
-    /// World-Snapshots an GDScript.
+    /// World-Snapshots sowie (v0.4.2, Prompt 4.3) Fitting-/Kampf-
+    /// Ergebnisse an GDScript.
     fn process(&mut self, _delta: f64) {
         // Wall-Clock-Delta statt Godots `delta` verwenden: renet/renetcode
         // zaehlen das uebergebene delta in ihre interne Zeit hoch. Taktet der
@@ -343,7 +492,7 @@ impl INode for NetworkNode {
         // 1) Client antreiben und Snapshots abholen. Der Borrow auf
         //    `self.client` endet mit dem Block, damit `self.signals()`
         //    im Folgenden verwendet werden kann.
-        let (update_ok, now_connected, snapshots) = {
+        let (update_ok, now_connected, snapshots, fitting_results, combat_results) = {
             let Some(client) = &mut self.client else {
                 return; // Noch kein Verbindungsversuch — nichts zu tun.
             };
@@ -363,6 +512,11 @@ impl INode for NetworkNode {
             // Asteroiden + Wracks (drei deterministisch sortierte
             // Listen, serverseitig nach EntityId).
             let mut snapshots = Vec::new();
+            // v0.4.2 (Prompt 4.3): Fitting- und Kampf-Ergebnisse aus der
+            // internen Queue leeren; der Block unten reicht sie als
+            // Signale an GDScript weiter (Fitting-Fenster bzw. Kampf-HUD).
+            let mut fitting_results: Vec<(bool, Option<String>)> = Vec::new();
+            let mut combat_results: Vec<(bool, Option<String>)> = Vec::new();
             if update_ok {
                 while let Some(ServerMessage::WorldSnapshot {
                     ships,
@@ -372,9 +526,28 @@ impl INode for NetworkNode {
                 {
                     snapshots.push((ships, asteroids, wrecks));
                 }
+                // `stats` (EffectiveShipStats bei Erfolg) bleibt bewusst
+                // unverbraucht: Die HP-/Fitting-Werte stehen im naechsten
+                // WorldSnapshot (serverautoritaer).
+                while let Some(ServerMessage::FittingResult { ok, error, .. }) =
+                    client.recv_fitting_result()
+                {
+                    fitting_results.push((ok, error));
+                }
+                while let Some(ServerMessage::CombatResult { ok, error }) =
+                    client.recv_combat_result()
+                {
+                    combat_results.push((ok, error));
+                }
             }
 
-            (update_ok, now_connected, snapshots)
+            (
+                update_ok,
+                now_connected,
+                snapshots,
+                fitting_results,
+                combat_results,
+            )
         };
 
         // 2) Verbindungsuebergang: genau einmal pro Wechsel emittieren.
@@ -384,6 +557,9 @@ impl INode for NetworkNode {
                 self.signals().connected().emit();
             } else {
                 self.signals().disconnected().emit();
+                // v0.4.2: Der serverautoritative Ziel-Lock ist mit der
+                // Verbindung weg — lokal ebenfalls zuruecksetzen.
+                self.locked_target = -1;
             }
         }
 
@@ -394,11 +570,29 @@ impl INode for NetworkNode {
         }
 
         // 4) Snapshots als Dictionary an GDScript uebermitteln.
+        //    `locked_target` vorher in ein lokales Lesekopie holen:
+        //    `self.signals()` borrows `self` mutabel, das Argument
+        //    duerfte dann nicht mehr auf Felder zugreifen.
+        let locked_target = self.locked_target;
         for (ships, asteroids, wrecks) in snapshots {
             self.signals()
                 .world_snapshot_received()
                 // Dictionary hat ToGodot<Pass = ByRef> -> AsArg nur per Referenz.
-                .emit(&snapshot_dictionary(&ships, &asteroids, &wrecks));
+                .emit(&snapshot_dictionary(&ships, &asteroids, &wrecks, locked_target));
+        }
+
+        // 5) v0.4.2 (Prompt 4.3): Fitting- und Kampf-Ergebnisse als
+        //    Signale an GDScript — `message` ist die Fehlermeldung des
+        //    Servers (bei Erfolg leerer String).
+        for (ok, error) in fitting_results {
+            self.signals()
+                .fitting_result_received()
+                .emit(ok, error.unwrap_or_default());
+        }
+        for (ok, error) in combat_results {
+            self.signals()
+                .combat_result_received()
+                .emit(ok, error.unwrap_or_default());
         }
     }
 }
@@ -431,7 +625,10 @@ impl INode for NetworkNode {
 ///   "wrecks": [
 ///     { "entity_id": int, "position": Vector3, "contents": [String] }
 ///     // Schiffswracks: IDs der geborgenen Module; Erz-Container: ["ore"]
-///   ]
+///   ],
+///   "locked_target": int
+///   // v0.4.2 (Prompt 4.3): lokal gesperrtes Ziel (client-lokal gemerkt,
+///   // siehe [`NetworkNode::get_locked_target`]); -1 = keines
 /// }
 /// ```
 ///
@@ -448,6 +645,7 @@ fn snapshot_dictionary(
     ships: &[ShipSnapshot],
     asteroids: &[AsteroidSnapshot],
     wrecks: &[WreckSnapshot],
+    locked_target: i64,
 ) -> VarDictionary {
     let mut ship_entries = VarArray::new();
     for ship in ships {
@@ -522,5 +720,110 @@ fn snapshot_dictionary(
     snapshot.set("asteroids", &asteroid_entries);
     snapshot.set("wreck_count", wrecks.len() as i64);
     snapshot.set("wrecks", &wreck_entries);
+    // v0.4.2 (Prompt 4.3): lokal gesperrtes Ziel — client-lokal gemerkt
+    // (der Server-Snapshot hat kein eigenes Lock-Feld), -1 = keines.
+    snapshot.set("locked_target", locked_target);
     snapshot
+}
+
+/// v0.4.2 (Prompt 4.3): Modul-Katalog der GDExtension — Datenquelle für
+/// `get_module_catalog()` / `get_ship_slot_counts()`.
+///
+/// Laedt `assets_data/` einmalig (Compile-Zeit-Pfad relativ zum Crate —
+/// unabhaengig vom Arbeitsverzeichnis, in dem Godot startet) und cached
+/// das Ergebnis in einer [`OnceLock`]. Ein Ladefehler (fehlende Dateien/
+/// defektes RON) wird beim ersten Aufruf per `godot_error!` gemeldet;
+/// zurueckgegeben wird dann ein leerer Katalog.
+fn module_catalog() -> &'static GameCatalog {
+    static CATALOG: OnceLock<GameCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets_data");
+        match GameCatalog::load_from_dir(&assets_dir) {
+            Ok(catalog) => catalog,
+            Err(err) => {
+                godot_error!(
+                    "NetworkNode: Laden von assets_data fehlgeschlagen ({err}) — \
+                     leere Modul-Kataloge fuer die Fitting-UI."
+                );
+                GameCatalog::new()
+            }
+        }
+    })
+}
+
+/// Anzeigename einer Slot-Kategorie (Fitting-UI; stabil als
+/// `"High"`/`"Mid"`/`"Low"`).
+fn slot_type_name(slot: SlotType) -> &'static str {
+    match slot {
+        SlotType::High => "High",
+        SlotType::Mid => "Mid",
+        SlotType::Low => "Low",
+    }
+}
+
+/// Anzeigename einer Modul-Funktion (Fitting-UI/Kampf-HUD:
+/// `"Weapon"`/`"Mining"`/`"Utility"`).
+fn module_kind_name(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::Weapon => "Weapon",
+        ModuleKind::Mining => "Mining",
+        ModuleKind::Utility => "Utility",
+    }
+}
+
+/// v0.4.2 (Prompt 4.3): Mappt die drei GDScript-Slot-Arrays aus dem
+/// Fitting-Fenster auf ein [`ShipFitting`].
+///
+/// Reine Funktion (kein Godot-IO) — dadurch unit-testbar. `""` in
+/// einem Array bedeutet „Slot bleibt frei" (`None`). Listen duerfen
+/// kuerzer sein als die Slot-Anzahl der Vorlage (fehlende Slots zaehlen
+/// als frei); laengere Listen lehnt die serverseitige `validate_fitting`
+/// mit `FittingError::SlotOutOfBounds` ab.
+fn build_fitting(high: &[String], mid: &[String], low: &[String]) -> ShipFitting {
+    fn slots(items: &[String]) -> Vec<Option<String>> {
+        items
+            .iter()
+            .map(|id| if id.is_empty() { None } else { Some(id.clone()) })
+            .collect()
+    }
+    ShipFitting {
+        high: slots(high),
+        mid: slots(mid),
+        low: slots(low),
+    }
+}
+
+/// v0.4.2: `PackedStringArray` (Godot) -> `Vec<String>` (Rust) fuer
+/// [`build_fitting`]. Leere Eintraege bleiben erhalten (`""` = freier
+/// Slot) — die Laenge zaehlt fuer die Slot-Grenzen-Validierung.
+fn packed_to_strings(arr: &PackedStringArray) -> Vec<String> {
+    (0..arr.len())
+        .filter_map(|index| arr.get(index))
+        .map(String::from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_fitting;
+
+    #[test]
+    fn build_fitting_mappt_modul_ids_auf_slots_und_leere_strings_auf_nichts() {
+        let fitting = build_fitting(
+            &["laser_01".to_string(), String::new()],
+            &["mining_laser_01".to_string()],
+            &[],
+        );
+        assert_eq!(fitting.high, vec![Some("laser_01".to_string()), None]);
+        assert_eq!(fitting.mid, vec![Some("mining_laser_01".to_string())]);
+        assert!(fitting.low.is_empty());
+        assert_eq!(fitting.filled_count(), 2);
+    }
+
+    #[test]
+    fn build_fitting_von_leeren_listen_liefert_leeres_fitting() {
+        let fitting = build_fitting(&[], &[], &[]);
+        assert!(fitting.is_empty());
+        assert_eq!(fitting, ragespace_shared::ShipFitting::default());
+    }
 }

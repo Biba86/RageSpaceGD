@@ -1,5 +1,147 @@
 # VERSION.md — RageSpace
 
+## v0.4.2 — 22.12.2026 (Roadmap Prompt 4.3: „Godot HUD & Fitting-Fenster")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **84 passed,
+0 failed** (client lib 6, `handshake_binary` 1, server lib 15, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2,
+`ping_pong` 1, `world_snapshot` 1, shared 54). Dieser Schritt ist Godot-
+rein: das Rust-Gate wurde unveraendert nachgefahren (die zwei neuen Client-
+Lib-Tests stammen aus dem frueheren Teil-Schritt desselben Prompts:
+`build_fitting`-Mapping-Helfer). Zwei Godot-Headless-Laeufe **bestanden**:
+(1) Normal-Lauf — Server-Autostart, Verbindung im 1. Versuch, Schiff-Spawn
+(`frigate_01`), Snapshot-Fluss, keine Skript-Fehler, `EXIT=0`;
+(2) `RAGESPACE_UI_SMOKE=1` — die UI-Smoke-Kette weist `laser_01` +
+`mining_laser_01` zu, der Server akzeptiert das Fitting
+(`FittingResult ok=true`), Ziel-Lock (`entity_id=1000001`), Feuerbefehl
+(`CombatResult ok=true` + die erwartete `ok=false`-Ablehnung „Waffen
+treffen nur Schiffe…"), das Spiel beendet sich selbst (`SMOKE_EXIT=0`),
+der Server wird sauber heruntergefahren. `godot --headless --import`:
+keine Parse-Fehler mehr nach Behebung der dort gefundenen zwei
+Typ-Inferenz-Fehler (`var ok := ungetypter_call()` → expliziter Typ).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Godot-Brücke (`godot_bridge.rs`, +329 Zeilen; im frueheren Teil-Schritt
+  desselben Prompts fertiggestellt, hier nachverifiziert):** neue `#[func]`s
+  `lock_target`, `fire_weapons`, `start_mining`, `stop_mining` (je `bool` =
+  „in Queue gelegt"), `send_fitting(high, mid, low: PackedStringArray) ->
+  bool` (`""` = Slot bleibt frei; ueber den `build_fitting`-Helfer, zwei
+  neue Unit-Tests), `get_locked_target() -> i64` (`-1` = keines),
+  `get_module_catalog() -> VarArray`, `get_ship_slot_counts(template_id) ->
+  VarDictionary`; neue Signale `fitting_result_received(ok, message)` und
+  `combat_result_received(ok, message)` (werden wie Snapshots aus der
+  Client-Rx-Queue gepumpt); das `world_snapshot_received`-Payload spiegelt
+  jetzt `locked_target` und traegt pro Schiff die HP-Kaskade
+  (`shield_hp/max_shield_hp`, `armor_hp/max_armor_hp`,
+  `hull_hp/max_hull_hp`) plus `asteroids`/`wrecks`.
+- **`godot/scripts/fitting_module_list.gd` (neu):** `ItemList` als
+  Drag-Quelle — `add_module_entry(entry)` legt das Katalog-Dict als Item-
+  Metadaten ab; Doppelklick/Enter emittiert `module_activated(entry)`
+  (zuweisbarer Pfad ohne Maus); `_get_drag_data()` liefert das Katalog-Dict
+  (`null` auf leerem Flaeche) mit einem Namens-Label als Drag-Preview.
+- **`godot/scripts/fitting_slot.gd` (neu):** `Button` als Drop-Ziel —
+  `category` ("high"/"mid"/"low") + `slot_index`, `entry = {}` = frei;
+  `_can_drop_data()` akzeptiert nur Katalog-Dicts, deren `slot_type` zur
+  Slot-Kategorie passt; Signale `slot_dropped` / `slot_cleared`;
+  Rechtsklick auf einen belegten Slot raeumt ihn (kein separater Loeschen-
+  Button noetig).
+- **`godot/scripts/fitting_window.gd` (neu):** das komplette Fitting-
+  Fenster, im Code gebaut (`_build_ui()`): dunkler backdrop + zentriertes
+  840×560-Panel, Modul-Katalog links (`FittingModuleList`), scrollbare
+  Slot-Reihen rechts (`_rebuild_slots()` aus `get_ship_slot_counts()`),
+  Live-Summen (Modulzahl, Powergrid, CPU, Masse — nur Anzeige) + Status-
+  Label, Buttons Reset/Apply/Close. Oeffentliche API: `setup(network)`,
+  `open_window(template_id)`, `close_window()`, `assign_module_by_id(id)`,
+  `apply_fitting()`, `show_fitting_result(success, message)`. `Apply`
+  baut drei `PackedStringArrays` und ruft `send_fitting`; das Ergebnis
+  kommt asynchron per `fitting_result_received`-Signal. By design
+  zustandslos (der Server ist die Autoritaet).
+
+- **`godot/scenes/main.tscn`:** neues `Hud/StatusPanel` (VBoxContainer) mit
+  `ShieldLabel/ShieldBar/ArmorLabel/ArmorBar/HullLabel/HullBar`
+  (`ProgressBar`, `max_value=1.0`, `show_percentage=false`); neues
+  `Hud/FittingWindow` (Vollflaichen-Control, `mouse_filter=0`, anfaenglich
+  `visible=false`, Skript `fitting_window.gd`); InfoLabel verbreitert
+  (240→330) mit v0.4.2-Text; `load_steps` 6→7.
+- **`godot/scenes/main.gd` (≈600 Zeilen):** Steuerung erweitert — `T`
+  sperrt das naechste Ziel (Schiff oder Asteroid aus dem letzten Snapshot),
+  `Y` wechselt zum naechsten *anderen* Ziel, `G` feuert eine Salve, `B`
+  toggelt Bergbau (Asteroid-Lock noetig; Stop idempotent), `N` toggelt das
+  Fitting-Fenster, `ESC` schliesst es, `ENTER` toggelt die Verbindung (im
+  Fenster: zu). `_update_hud()` ergänzt die Ziel-Lock-Zeile (mit Distanz)
+  und eine 4-Sekunden-Kampf-Statuszeile; `_update_status_bars()` bildet die
+  HP-Kaskade des gefolgten Schiffs auf die drei Balken ab. Die beiden
+  Ergebnis-Signale laufen ueber `_on_fitting_result` / `_on_combat_result`
+  (Konsole + Status-Label; bei Kampf-Fehler wird das lokale Bergbau-Flag
+  konservativ geloescht — `CombatResult` traegt keinen Befehlstyp). Solange
+  das Fitting-Fenster offen ist, wird kein Flug-Input gesendet. Neuer
+  Opt-in-Smoke-Test (`RAGESPACE_UI_SMOKE=1`): die Kette Fitting → Kampf →
+  Abschluss beendet das Spiel selbst per `get_tree().quit()` (die Timer-
+  Kette haengt damit nicht an `--quit-after`; Headless-Framerate ist von
+  der Echtzeit entkoppelt).
+
+### Tests
+
+- **Rust (`cargo test --workspace`, nachgefahren unveraendert):** 84
+  passed / 0 failed; Delta zu v0.4.1 (82) = die zwei neuen `build_fitting`-
+  Unit-Tests der Client-Lib (leere Listen → leeres Fitting; Modul-IDs →
+  Slot-Zuordnung, `""` → `None`).
+- **Godot-Headless-Smoke (`RAGESPACE_UI_SMOKE=1`, `--quit-after 20000`):**
+  `laser_01 zugewiesen=true, mining_laser_01 zugewiesen=true` →
+  `FittingResult ok=true ()` → `Ziel-Lock angefordert: entity_id=1000001`
+  → `CombatResult ok=true ()` → `CombatResult ok=false (Waffen treffen nur
+  Schiffe — Asteroiden werden mit StartMining abgebaut)` (das gesperrte
+  Ziel war ein Asteroid — der erwartete Ablehnungs-Pfad beweist den
+  Fehler-Zweig) → `[UI-SMOKE] Abgeschlossen`, `SMOKE_EXIT=0`, keine
+  `SCRIPT ERROR`-/`ERROR:`-Zeilen im Log.
+- **Normaler Headless-Lauf (`--quit-after 300`):** Verbindung im 1.
+  Versuch, `frigate_01` gespawnt, `Snapshot #30`, `NORMAL_EXIT=0`, keine
+  Skript-Fehler.
+- **Import:** `godot --headless --import` erzeugt fuer alle Skripte
+  `.uid`-Dateien (Godot-4.8-Verhalten; die sieben neuen `.uid`-Dateien sind
+  untracked — bewusst so belassen, nicht in der `.gitignore`). Die dabei
+  gefundenen zwei Parse-Fehler (`Cannot infer the type of "ok_laser"`)
+  wurden durch explizite `bool`-Typen behoben.
+
+### Design-Entscheidungen
+
+- **Das Fitting-Fenster ist zustandslos:** der Snapshot spiegelt das
+  serverseitige Fitting nicht; das Fenster startet immer aus den Slot-
+  Anzahlen des Schiffs + leerem Fitting, und der Server validiert bei
+  `Apply` strikt (wie in v0.4.0). Abgelehnte Fittings lassen den
+  Serverzustand unveraendert — das Fenster zeigt den Fehler ueber
+  `show_fitting_result` und behaelt den lokalen Entwurf bei.
+- **Drag-and-drop = Godot nativ** (`_get_drag_data`/`_can_drop_data`/
+  `_drop_data`) plus Doppelklick/Enter als pfad ohne Maus — Letzterer
+  macht die Zuordnung ausserdem headless testbar.
+- **Summen nur zur Anzeige:** Powergrid-/CPU-/Massen-Ueberlast wird
+  angezeigt, aber nicht lokal blockiert — die Validierung passiert
+  ausschliesslich serverseitig (eine Quelle der Wahrheit, keine
+  duplizierten Regeln im Client).
+- **Alle Skripte ohne `class_name`** (Repo-Konvention seit v0.3.x →
+  Headless-Laeufe ohne rebuild des globalen Klassen-Caches).
+
+### Bewusste Limits / Offene Punkte
+
+- Asteroiden/Wracks werden in Godot noch nicht 3D-gerendert (der Snapshot
+  traegt beide; das HUD zeigt nur Ziel-Lock + Anzahlen) — visueller
+  Follow-up.
+- Keine visuellen Treffer-Tracer (Hitscan; in v0.4.1 bereits notiert).
+- `CombatResult` traegt keinen Befehlstyp → der Client kann nicht exakt
+  unterscheiden, welcher Befehl fehlschlug (Bergbau-Flag wird konservativ
+  geloescht).
+- Das aktuelle Fitting wird nicht server→client gespiegelt (nach einem
+  Reconnect zeigt das Fenster ein leeres Fitting bis zum naechsten Apply).
+- Kein Modul-Quantitaets-/Inventar-Konzept (Katalog = alle Module,
+  unbegrenzt verfuegbar; Inventar folgt mit Prompt 5.2).
+
+### Nächster Schritt
+
+- Roadmap Prompt 5.1 (`v0.5.0`): Sektoren & Area of Interest (AOI) —
+  Server-Welt in Sektoren aufteilen (AOI-Filterung) und Sprungtore
+  implementieren.
+
 ## v0.4.1 — 22.12.2026 (Roadmap Prompt 4.2: „Waffen, Mining & Schaden")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **82 passed,

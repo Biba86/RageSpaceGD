@@ -1,9 +1,10 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://scenes/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/server_launcher.gd" id="2_launcher"]
 [ext_resource type="Script" path="res://scripts/space_environment.gd" id="3_env"]
 [ext_resource type="Script" path="res://scripts/starfield.gd" id="4_starfield"]
+[ext_resource type="Script" path="res://scripts/fitting_window.gd" id="5_fitting"]
 
 [sub_resource type="LabelSettings" id="ls_hud"]
 font_size = 15
@@ -43,6 +44,50 @@ current = true
 offset_left = 16.0
 offset_top = 12.0
 offset_right = 980.0
-offset_bottom = 240.0
+offset_bottom = 330.0
 label_settings = SubResource("ls_hud")
-text = "RageSpace v0.3.2 - starte ..."
+text = "RageSpace v0.4.2 - starte ..."
+
+[node name="StatusPanel" type="VBoxContainer" parent="Hud"]
+offset_left = 16.0
+offset_top = 340.0
+offset_right = 356.0
+offset_bottom = 540.0
+theme_override_constants/separation = 2
+
+[node name="ShieldLabel" type="Label" parent="Hud/StatusPanel"]
+label_settings = SubResource("ls_hud")
+text = "Schild"
+
+[node name="ShieldBar" type="ProgressBar" parent="Hud/StatusPanel"]
+custom_minimum_size = Vector2(320, 16)
+max_value = 1.0
+show_percentage = false
+
+[node name="ArmorLabel" type="Label" parent="Hud/StatusPanel"]
+label_settings = SubResource("ls_hud")
+text = "Panzerung"
+
+[node name="ArmorBar" type="ProgressBar" parent="Hud/StatusPanel"]
+custom_minimum_size = Vector2(320, 16)
+max_value = 1.0
+show_percentage = false
+
+[node name="HullLabel" type="Label" parent="Hud/StatusPanel"]
+label_settings = SubResource("ls_hud")
+text = "Rumpf"
+
+[node name="HullBar" type="ProgressBar" parent="Hud/StatusPanel"]
+custom_minimum_size = Vector2(320, 16)
+max_value = 1.0
+show_percentage = false
+
+[node name="FittingWindow" type="Control" parent="Hud"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+visible = false
+script = ExtResource("5_fitting")

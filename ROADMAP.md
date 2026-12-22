@@ -95,7 +95,7 @@
   - **Auto-Check & Debug:** KI simuliert ein Gefecht im Unit-Test (Schiff A zerstört Schiff B -> Wrack spawnt) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.4.1`) aktualisieren + Report senden.
 
-- [ ] **Prompt 4.3: Godot HUD & Fitting-Fenster (`v0.4.2`)**
+- [x] **Prompt 4.3: Godot HUD & Fitting-Fenster (`v0.4.2`)**
   - **Aufgabe:** UI in Godot für Zielerfassung, Schild/Energie-Anzeige und das Drag-and-Drop Fitting-Menü bauen.
   - **Auto-Check & Debug:** KI baut Client & Server neu und prüft alle UI-Skripte auf Fehler.
   - **Historie & Report:** `VERSION.md` (`v0.4.2`) aktualisieren + Report senden.
