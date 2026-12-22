@@ -43,6 +43,14 @@
 //! [`ServerMessage::CombatResult`]); [`NetClient::recv_combat_result`]
 //! holt das Ergebnis aus der internen Queue. Die Godot-Brücke konsumiert
 //! `CombatResult` erst ab Prompt 4.3 (Kampf-HUD).
+//!
+//! v0.5.2 (Prompt 5.3): [`NetClient::send_hangar_transfer`] reiht
+//! [`ClientMessage::HangarTransfer`] auf den zuverlässigen Channel ein
+//! (der Server prüft andockbare Zone, Quellen-Bestand und
+//! Frachtraum-Kapazität und antwortet mit
+//! [`ServerMessage::HangarResult`]); [`NetClient::recv_hangar_result`]
+//! holt das Ergebnis aus der internen Queue. Die Godot-Brücke konsumiert
+//! `HangarResult` seit Prompt 5.3 (Signal `hangar_result_received`).
 
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
@@ -95,6 +103,13 @@ const LOCAL_BIND_ADDR: &str = "127.0.0.1:0";
 ///     — Bergbau-Aktivierung/-Stopp (Ziel muss ein Asteroid sein),
 /// 12. [`NetClient::recv_combat_result`] holt
 ///     [`ServerMessage::CombatResult`] aus der [`NetClient::rx_queue`].
+///
+/// v0.5.2 (Prompt 5.3) ergaenzen:
+/// 13. [`NetClient::send_hangar_transfer`] — Hangar-Transfer
+///     (Laderaum <-> stationsgebundener Hangar) auf dem zuverlässigen
+///     Channel (Server prüft andockbar + Bestand + Frachtraum),
+/// 14. [`NetClient::recv_hangar_result`] holt
+///     [`ServerMessage::HangarResult`] aus der [`NetClient::rx_queue`].
 pub struct NetClient {
     client: RenetClient,
     transport: NetcodeClientTransport,
@@ -346,6 +361,34 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.5.2 (Prompt 5.3): Reiht `ClientMessage::HangarTransfer
+    /// { item_id, quantity, to_hangar }` auf den **zuverlässig
+    /// sortierten** Channel ein (Flush erst im nächsten
+    /// [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server verlangt, dass das Schiff in einer
+    /// Raumstation-Zone (andockbar) steht, prüft den Quellen-Bestand
+    /// (Laderaum bzw. Hangar der Station) und beim Transfer in den
+    /// Laderaum die Frachtraum-Kapazität der Schiffsvorlage — Antwort
+    /// mit [`ServerMessage::HangarResult`]. Ein Transfer ist
+    /// zustandsbehaftet und darf nicht verloren gehen, daher
+    /// zuverlässiger Channel (anders als `FlightInput`).
+    pub fn send_hangar_transfer(
+        &mut self,
+        item_id: &str,
+        quantity: i64,
+        to_hangar: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::HangarTransfer {
+            item_id: item_id.to_string(),
+            quantity,
+            to_hangar,
+        })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.2.2: Holt **alle** aktuell in der [`NetClient::rx_queue`]
     /// liegenden, decodierten `ServerMessage`s ab (die Queue wird danach
     /// geleert) — einschliesslich Pong-Antworten und World-Snapshots.
@@ -419,6 +462,24 @@ impl NetClient {
             .rx_queue
             .iter()
             .position(|msg| matches!(msg, ServerMessage::WarpResult { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// v0.5.2 (Prompt 5.3): Holt den ersten eingehenden
+    /// [`ServerMessage::HangarResult`] aus der [`NetClient::rx_queue`]
+    /// (dort entfernen). `None` = noch keines eingegangen; im Zweifel
+    /// nach dem nächsten [`NetClient::update`] erneut pollen.
+    ///
+    /// Symmetrisch zu [`NetClient::recv_warp_result`]: fremde
+    /// Nachrichten (z. B. World-Snapshots) bleiben in der Queue und
+    /// werden von deren Accessor abgeholt. Die Godot-Brücke konsumiert
+    /// `HangarResult` seit Prompt 5.3 (Hangar-UI-Feedback).
+    pub fn recv_hangar_result(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::HangarResult { .. }))?;
         self.rx_queue.remove(index)
     }
 

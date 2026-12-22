@@ -95,6 +95,8 @@ fn kobold() -> ShipTemplate {
         max_shield_hp: SCHICHT_HP,
         max_armor_hp: SCHICHT_HP,
         max_hull_hp: SCHICHT_HP,
+        // v0.5.2 (Prompt 5.3): Kampftest ohne Frachtraum.
+        cargo_capacity_kg: 0.0,
         slots: ShipSlots {
             high: 3,
             mid: 2,

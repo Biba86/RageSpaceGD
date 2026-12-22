@@ -1,5 +1,119 @@
 # VERSION.md — RageSpace
 
+## v0.5.2 — 22.12.2026 (Roadmap Prompt 5.3: „Admin-Web-Dashboard & Live-Administration")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **120 passed,
+0 failed** (client lib 6, `handshake_binary` 1, server lib 34, server bin 1,
+`admin_api` 1, `combat_and_destruction` 2, `fitting_authority` 2, `ping_pong` 1,
+`sector_aoi` 1, `world_persistence` 2, `world_snapshot` 1, shared 68).
+`cargo clippy --workspace --all-targets`: **0 Warnungen** (EXIT 0). Die
+Ökonomie-Konfiguration kommt jetzt aus `assets_data/economy.ron`
+(`EconomyConfig`: Broker-Gebühr, Umsatzsteuer, Startguthaben) und wird bei
+jedem Öffnen/Wechsel validiert; sell-Orders werden **netto** nach Gebühr und
+Steuer gutgeschrieben. Hangar-Transfers sind an Stations-Zonen gebunden und
+prüfen die Frachtkapazität des Schiffs. Die Admin-API erhält Live-Endpunkte
+(Spielerliste, Kick, Broadcast, Sektoren, Ökonomie GET/PUT, Hangar), und
+`GET /` liefert ein HTML-Dashboard. Delta zu v0.5.1 (107) = +13: server lib
++5 (Ökonomie-Validierung, netto-Sell-Order, Hangar-Inventar, 2 Hangar-Transfer-
+Tests), shared +8 (Ökonomie-Config, Stations-Zone, Hangar-Transfer- &
+Broadcast-Wire-Format, optionale Frachtkapazität).
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Ökonomie-Konfiguration (`templates.rs` + `assets_data/economy.ron`):**
+  `EconomyConfig { broker_fee_percent, sales_tax_percent, starting_credits }`
+  mit `validate` (Gebühren in `0.0..=100.0`, Startguthaben `≥ 0`),
+  `new_default()` (0 % / 0 % / 1 000 — neutraler Fallback) und RON-Parsing.
+  `Store::open_with_economy` / `set_economy` validieren erneut
+  (`StoreError::InvalidEconomy`); `ensure_player` bucht das konfigurierte
+  Startguthaben; `execute_sell_order` liefert das `OrderExecution`-Ergebnis
+  mit Aufschlüsselung (`gross`, `broker_fee`, `sales_tax`, `credits`,
+  `new_balance`) — Gebühr und Steuer werden auf ganze Credits gerundet
+  (.5 von null weg), die Steuer auf den Netto-Betrag nach Gebührenabzug.
+- **Hangar & Stations-Zonen:** neuer Zonen-Typ `Station` (Katalog:
+  `sol_alpha_station`), Schiffsvorlagen erhalten ein optionales
+  Frachtkapazitäts-Feld (Fregatte: 5 000 kg). Neue SQLite-Tabelle
+  `hangar_inventory` (eindeutig pro Spieler + Station + Item), API:
+  `adjust_hangar_inventory` (Unterlauf wird ruhig abgelehnt, ein
+  Vollabzug löscht die Zeile), `hangar_inventory` (nach Item-ID sortiert)
+  und `all_hangar_inventory` (nach Spieler, Station, Item sortiert).
+  Wire: `HangarTransfer` (Index 9) + `HangarResult` (Index 5).
+- **Hangar-Transfers (`net.rs`):** `HandleHangarTransfer` funktioniert nur
+  in Stations-Zonen (beide Richtungen); beim Buchen vom Hangar in das
+  Schiff wird die Gesamtmasse der Ware gegen die Frachtkapazität des
+  Schiffs geprüft — Überladung wird **vor** der Buchung abgelehnt (kein
+  Teil-Zustand); die Rückgabe in den Hangar hat keine Kapazitätsprüfung
+  (DB-Bestand ist unbegrenzt).
+- **Admin-API (`admin.rs`):** sechs neue Endpunkte: `GET /api/players`
+  (Live-Client-Liste), `POST /api/players/{client_id}/kick`,
+  `POST /api/broadcast`, `GET /api/sectors` (Katalog: Systeme, Zonen,
+  Sprungtore), `GET`/`PUT /api/world/economy` und `GET /api/world/hangar`.
+  Kick und Broadcast werden über den `AdminCommand`-Kanal in den Tick-Loop
+  eingereiht (der HTTP-Thread darf den renet-Server nicht selbst anfassen);
+  geschlossener Kanal → `503`. `GET /` serviert ein eingebettetes
+  HTML-Dashboard.
+- **Tests:** server lib +5, `admin_api.rs` und `world_persistence.rs`
+  erweitert (keine neuen Dateien); der `world_persistence`-Store läuft jetzt
+  mit den Werten aus `assets_data/economy.ron` (1,5 % / 2,0 % / 10 000).
+
+### Tests
+
+- **Rust (`cargo test --workspace`):** 120 passed / 0 failed, EXIT 0. Neue
+  Server-Unit-Tests (5): Ökonomie-Validierung beim Öffnen und Wechseln
+  (ungültig → `InvalidEconomy` auf `open_with_economy` und `set_economy`;
+  gültige Werte gibt `economy()` zurück und gelten für `ensure_player`;
+  neutraler Default = `new_default()`/`STARTING_CREDITS`), netto-Sell-Order
+  bei 1,5 % / 2,0 % (400 brutto → Gebühr 6, Steuer 8, Credits 386; 1,5 → 2
+  rundet .5 von null weg; neutrale Ökonomie: brutto == Credits),
+  Hangar-Inventar (Eindeutigkeit pro Spieler/Station/Item, ruhige Ablehnung
+  von Unterlauf und negativen Beträgen, deterministische Sortierung,
+  `all_hangar_inventory`-Reihenfolge) sowie zwei Hangar-Transfer-Tests
+  (Nicht-Station-Zone lehnt beide Richtungen ab, Persistenz bleibt
+  unberührt; Station: Menge ≤ 0 abgelehnt, 2×50 Erze = exakt 5 000 kg
+  passt, +1 Einheit Überladung abgelehnt ohne Teil-Buchung, Rückgabe in den
+  Hangar ohne Kapazitätsprüfung).
+- **`admin_api.rs` erweitert:** Spielerliste (200, leer), Sektor-Liste
+  (sol_alpha mit Gürtel + Raumstation + Sprungtor), Kick/Broadcast (200 +
+  `kick_queued`/`broadcast_queued`), Ökonomie GET (Default-Werte) + PUT
+  (200 mit Echo, danach im Store wirksam; 400 mit `error`-Feld, Store
+  unverändert), Hangar (200, leer) und Dashboard (`GET /` → 200 +
+  `RageSpace Admin`-Marker).
+- **`world_persistence.rs` angepasst:** Store läuft über
+  `open_with_economy` mit 1,5 % / 2,0 % / 10 000; die Sell-Ausführung
+  prüft jetzt die Netto-Buchung (brutto 100, Gebühr 2, Steuer 2, Credits
+  96, `new_balance = Startguthaben + 96`).
+- **Clippy (`cargo clippy --workspace --all-targets`):** 0 Warnungen
+  (EXIT 0).
+- **Godot:** in diesem Schritt keine Skript-Änderungen — Ökonomie- und
+  Hangar-Logik ist rein serverseitig; das Dashboard läuft im Browser.
+
+### Design-Entscheidungen
+
+- **Validierung an beiden Eingängen:** die Ökonomie-Konfiguration wird beim
+  Öffnen des Stores und bei jedem Laufzeit-Wechsel validiert — eine
+  ungültige Konfiguration kann weder den Server starten noch in den Markt
+  gelangen.
+- **Deterministische Rundung:** Gebühr und Steuer werden auf ganze Credits
+  gerundet (.5 von null weg), die Steuer auf den Netto-Betrag nach
+  Gebührenabzug — gleiche Basis für alle Verkäufer, keine Floating-Point-
+  Crumbs im Wallet.
+- **Kapazitätsprüfung vor der Buchung:** der Transfer vom Hangar in das
+  Schiff wird nur gebucht, wenn die Gesamtmasse in die Frachtkapazität
+  passt — Überladung lässt beide Bestände unverändert. Das Feld ist in der
+  Schiffsvorlage optional (wärtskompatibel zu alten Vorlagen).
+- **Zwei Transaktionen ohne Rollback (bewusst offene Punkte):** Fracht-Abzug
+  und Hangar-Buchung laufen in getrennten SQLite-Transaktionen; ein Crash
+  dazwischen könnte theoretisch Ware verlieren. Für v0.5.x akzeptiert
+  (Einzelserver, keine parallelen Transfers pro Konto); eine vereinheitlichte
+  Transaktion würde die Frachtkapazitätsprüfung in die DB-Ebene ziehen müssen.
+- **Laufzeit-Ökonomie-Wechsel ist nicht persistent (bewusst offener Punkt):**
+  `PUT /api/world/economy` ändert nur den laufenden Store — Quelle der
+  Wahrheit bleibt `assets_data/economy.ron`, ein Neustart stellt die
+  Datei-Werte wieder her.
+- **Kick/Broadcast über Kanal:** der HTTP-Thread reiht nur Kommandos ein
+  (`AdminCommand`); nur der Tick-Loop fasst den renet-Server an — kein
+  Cross-Thread-Zustand, geschlossener Kanal (Shutdown) → sauberes `503`.
+
 ## v0.5.1 — 22.12.2026 (Roadmap Prompt 5.2: „Dynamisches Markt-System & SQLite")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **107 passed,

@@ -76,6 +76,8 @@ fn powergrid_eng() -> ShipTemplate {
     ShipTemplate {
         id: "grid_eng_01".to_string(),
         name: "Grid Eng".to_string(),
+        // v0.5.2: Frachtraum für den Powergrid-Test irrelevant.
+        cargo_capacity_kg: 0.0,
         mass_kg: 1000.0,
         max_thrust_n: 1000.0,
         angular_accel_rad_s2: 1.0,

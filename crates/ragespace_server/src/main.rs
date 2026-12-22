@@ -51,6 +51,14 @@
 //! öffnbarer DB endet sauber mit Exit 1 (Fail-fast wie bei Bind-Adresse
 //! und Katalog).
 //
+//! v0.5.2 (Prompt 5.3): Die Ökonomie-Konfiguration aus
+//! `assets_data/economy.ron` (Broker-Gebühr, Umsatzsteuer,
+//! Startguthaben) wird über [`Store::open_with_economy`] in die Welt-DB
+//! gegeben und beim Start geloggt; ungültige Werte enden fail-fast mit
+//! Exit 1. Zur Laufzeit lässt sie sich per `PUT /api/world/economy`
+//! der Admin-API ändern (nicht persistent — Quelle der Wahrheit bleibt
+//! die RON-Datei).
+//
 //! ## CLI
 //
 //! - `--max-ticks <N>`: beendet sich nach `N` Ticks sauber (alternativ
@@ -222,6 +230,9 @@ fn resolve_assets_dir() -> PathBuf {
 /// (serverautoritative Fitting-Validierung, siehe `crate::net::run`).
 /// v0.5.1 (Prompt 5.2): Die Welt-DB (`DEFAULT_WORLD_DB_FILE`) wird hier
 /// geöffnet/migriert und als `world_store` mitgegeben.
+/// v0.5.2 (Prompt 5.3): Der Store erhält die Ökonomie-Konfiguration aus
+/// dem Katalog (`catalog.economy`, geladen aus `assets_data/economy.ron`)
+/// — `Store::open_with_economy` validiert sie fail-fast.
 fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
@@ -239,13 +250,24 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     // v0.5.1 (Prompt 5.2): Welt-DB (Spielerkonten + Markt-Orders) öffnen
     // und idempotent migrieren — Fail-fast wie bei Bind-Adresse und
     // Katalog: eine nicht öffnbare DB beendet den Start mit Exit 1.
+    // v0.5.2 (Prompt 5.3): Der Store erhält die Ökonomie-Konfiguration
+    // aus dem Katalog (`assets_data/economy.ron`); ungültige Werte
+    // (`StoreError::InvalidEconomy`) beenden den Start ebenfalls mit
+    // Exit 1 (fail-fast wie der Katalog-Ladepfad).
     let world_store = Arc::new(
-        Store::open(DEFAULT_WORLD_DB_FILE)
+        Store::open_with_economy(DEFAULT_WORLD_DB_FILE, catalog.economy)
             .map_err(|err| format!("Welt-DB '{DEFAULT_WORLD_DB_FILE}' nicht öffnbar: {err}"))?,
     );
     info!(
         file = DEFAULT_WORLD_DB_FILE,
         "Welt-DB geöffnet (Spielerkonten + Markt-Orders)"
+    );
+    let economy = world_store.economy();
+    info!(
+        broker_fee_percent = economy.broker_fee_percent,
+        sales_tax_percent = economy.sales_tax_percent,
+        starting_credits = economy.starting_credits,
+        "Ökonomie-Konfiguration aktiv (assets_data/economy.ron)"
     );
     Ok(ServerRunConfig {
         bind_addr,

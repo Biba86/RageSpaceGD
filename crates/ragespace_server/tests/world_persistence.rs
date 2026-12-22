@@ -29,7 +29,7 @@ use serde_json::Value;
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig};
 use ragespace_server::persistence::{SharedStore, Store, STARTING_CREDITS};
-use ragespace_shared::{GameCatalog, ServerMessage, ShipFitting, ShipTemplate};
+use ragespace_shared::{EconomyConfig, GameCatalog, ServerMessage, ShipFitting, ShipTemplate};
 
 /// Maximale Wartezeit auf Adresse/Handshake/Antworten (CI-tolerant).
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -221,8 +221,17 @@ fn udp_flow_legt_konto_an_und_persistiert_fitting() {
 #[test]
 fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
     // 1) Store mit einem Konto (42) + Inventar (100 Erze) vorbereiten.
-    let world_store: SharedStore =
-        Arc::new(Store::open(":memory:").expect("In-Memory-Welt-DB muss öffnen"));
+    // v0.5.2 (Prompt 5.3): explizite Ökonomie-Konfiguration (Spiegel von
+    // assets_data/economy.ron) — Startguthaben und Markt-Netto-Buchung
+    // müssen die Konfiguration widerspiegeln, nicht die neutralen Defaults.
+    let economy = EconomyConfig {
+        broker_fee_percent: 1.5,
+        sales_tax_percent: 2.0,
+        starting_credits: 10_000,
+    };
+    let world_store: SharedStore = Arc::new(
+        Store::open_with_economy(":memory:", economy).expect("In-Memory-Welt-DB muss öffnen"),
+    );
     world_store
         .ensure_player(42)
         .expect("Konto 42 muss angelegt werden");
@@ -284,7 +293,8 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
     let players: Value = serde_json::from_str(&body).expect("players-JSON");
     assert_eq!(players.as_array().map(Vec::len), Some(1));
     assert_eq!(players[0]["player_id"], 42);
-    assert_eq!(players[0]["credits"], STARTING_CREDITS);
+    // v0.5.2 (Prompt 5.3): Startguthaben = economy.starting_credits.
+    assert_eq!(players[0]["credits"], economy.starting_credits);
     assert_eq!(players[0]["inventory"][0]["item_id"], "ore");
     assert_eq!(players[0]["inventory"][0]["quantity"], 100);
 
@@ -312,7 +322,9 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
     assert_eq!(orders.as_array().map(Vec::len), Some(1));
     assert_eq!(orders[0]["order_id"], order_id);
 
-    // 6) Execute als Eigentümer (42): 10 Erze -> 100 CR, Inventar 90.
+    // 6) Execute als Eigentümer (42): 10 Erze à 10 CR = 100 brutto; bei
+    //    1,5 % Broker-Gebühr und 2,0 % Umsatzsteuer (v0.5.2, Prompt 5.3):
+    //    Gebühr round(1,5) = 2, Steuer round(1,96) = 2 → 96 CR netto.
     let execute_body = r#"{"player_id":42}"#;
     let (status, body) = http_request(
         admin_addr,
@@ -322,8 +334,11 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
     assert_eq!(status, 200, "Execute muss 200 liefern: {body}");
     let execution: Value = serde_json::from_str(&body).expect("execution-JSON");
     assert_eq!(execution["price_per_unit"], 10);
-    assert_eq!(execution["credits"], 100);
-    assert_eq!(execution["new_balance"], STARTING_CREDITS + 100);
+    assert_eq!(execution["gross"], 100);
+    assert_eq!(execution["broker_fee"], 2);
+    assert_eq!(execution["sales_tax"], 2);
+    assert_eq!(execution["credits"], 96);
+    assert_eq!(execution["new_balance"], economy.starting_credits + 96);
 
     // 6b) Erneuter Vollzug -> 409 (die Order ist gelöscht).
     let (status, body) = http_request(
@@ -335,7 +350,7 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
 
     // 7) Konto steht korrekt im Store; die Order-Liste ist wieder leer.
     let record = world_store.player(42).expect("Konto 42 muss lesbar sein");
-    assert_eq!(record.credits, STARTING_CREDITS + 100);
+    assert_eq!(record.credits, economy.starting_credits + 96);
     assert_eq!(record.inventory.len(), 1);
     assert_eq!(record.inventory[0].item_id, "ore");
     assert_eq!(record.inventory[0].quantity, 90);

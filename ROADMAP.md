@@ -115,7 +115,7 @@
   - **Auto-Check & Debug:** KI schreibt einen Datenbank-Handelstest (Spieler A verkauft an Spieler B -> DB-Check) und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.1`) aktualisieren + Report senden.
 
-- [ ] **Prompt 5.3: Admin-Web-Dashboard & Live-Administration (`v0.5.2`)**
+- [x] **Prompt 5.3: Admin-Web-Dashboard & Live-Administration (`v0.5.2`)**
   - **Aufgabe:** Admin-Backend um Live-Steuerungs-Endpunkte (`GET /api/players`, `GET /api/sectors`, `POST /api/players/{id}/kick`, `POST /api/broadcast`) und eine eingebettete Web-Oberfläche (`GET /` auf `127.0.0.1:8080`) für Server-Monitoring, Spieler-Verwaltung und Markt-Einsicht erweitern.
   - **Auto-Check & Debug:** KI testet die Admin-Endpunkte (inkl. Spieler-Kick und Broadcast) automatisiert und debuggt bis `cargo test` grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.2`) aktualisieren + Report senden.

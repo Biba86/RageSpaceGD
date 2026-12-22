@@ -21,6 +21,12 @@
 //! ([`StargateTemplate`]); [`GameCatalog::systems`] verwaltet sie nach
 //! System-ID (`assets_data/systems/*.ron`) und `load_from_dir` validiert
 //! die Querverweise fail-fast ([`GameCatalog::validate_systems`]).
+//!
+//! v0.5.2 (Prompt 5.3): [`EconomyConfig`] bündelt die Wirtschafts-
+//! Parameter (Broker-Gebühr, Umsatzsteuer, Startguthaben) aus
+//! `assets_data/economy.ron`; [`ZoneKind::Station`] markiert andockbare
+//! Raumstationen (Hangar-Transfers); [`ShipTemplate::cargo_capacity_kg`]
+//! begrenzt den Frachtraum eines Schiffstyps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -112,6 +118,12 @@ pub struct ShipTemplate {
     /// Maximale Rumpf-Trefferpunkte (3. Schicht); bei 0 ist das Schiff
     /// zerstört und droppt ein Wrack (Loot-Container).
     pub max_hull_hp: f32,
+    /// Frachtraum-Kapazität in kg (v0.5.2, Prompt 5.3): Limit für den
+    /// Bergbau-Einsack und Hangar-Transfers (Schiff <-> Raumstation).
+    /// `#[serde(default)]` => 0.0 (kein Frachtraum) für Vorlagen ohne
+    /// Angabe — rückwärtskompatibel.
+    #[serde(default)]
+    pub cargo_capacity_kg: f32,
     /// Verfügbare Fitting-Slots.
     pub slots: ShipSlots,
 }
@@ -195,12 +207,95 @@ impl ModuleTemplate {
     }
 }
 
+/// Ökonomie-Konfiguration (v0.5.2, Prompt 5.3).
+//
+/// Bündelt die drei globalen Wirtschafts-Parameter, die sonst hartkodiert
+/// wären: die Broker-Gebühr (Anteil am Brutto einer Markt-Order), die
+/// Umsatzsteuer (Anteil am Brutto nach Broker-Gebühr) und das
+/// Startguthaben jedes neuen Spielerkontos. Geladen aus
+/// `assets_data/economy.ron` (siehe [`GameCatalog::load_from_dir`]);
+/// ungültige Werte (Gebühren außerhalb 0.0..=100.0, negatives
+/// Startguthaben) scheitern beim Laden fail-fast
+/// ([`TemplateError::Validation`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EconomyConfig {
+    /// Broker-Gebühr in Prozent vom Bruttoumsatz einer Markt-Order
+    /// (0.0 ..= 100.0).
+    pub broker_fee_percent: f64,
+    /// Umsatzsteuer in Prozent auf den Brutto-Umsatz nach Broker-Gebühr
+    /// (0.0 ..= 100.0).
+    pub sales_tax_percent: f64,
+    /// Startguthaben (Credits) jedes neuen Spielerkontos (>= 0).
+    pub starting_credits: i64,
+}
+
+impl EconomyConfig {
+    /// Neutrale Konfiguration: 0 % Gebühren, 1000 Start-Credits.
+    ///
+    /// Bewusst als `const fn` — Compile-Time-Konstanten können daraus
+    /// ableiten (z. B. `ragespace_server::persistence::STARTING_CREDITS`).
+    pub const fn new_default() -> Self {
+        Self {
+            broker_fee_percent: 0.0,
+            sales_tax_percent: 0.0,
+            starting_credits: 1_000,
+        }
+    }
+
+    /// Parst eine [`EconomyConfig`] aus einem RON-String.
+    pub fn from_ron_str(text: &str) -> Result<Self, TemplateError> {
+        Ok(ron::from_str(text)?)
+    }
+
+    /// Lädt eine [`EconomyConfig`] aus einer RON-Datei.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, TemplateError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::from_ron_str(&text)
+    }
+
+    /// Fail-fast-Wertebereich (v0.5.2): Gebühren in `0.0 ..= 100.0`
+    /// (NaN wird abgelehnt, da die Bereichsprüfung es ausschließt),
+    /// Startguthaben >= 0.
+    pub fn validate(&self) -> Result<(), TemplateError> {
+        if !(0.0..=100.0).contains(&self.broker_fee_percent) {
+            return Err(TemplateError::Validation(format!(
+                "broker_fee_percent muss in 0.0..=100.0 liegen, bekam {}",
+                self.broker_fee_percent
+            )));
+        }
+        if !(0.0..=100.0).contains(&self.sales_tax_percent) {
+            return Err(TemplateError::Validation(format!(
+                "sales_tax_percent muss in 0.0..=100.0 liegen, bekam {}",
+                self.sales_tax_percent
+            )));
+        }
+        if self.starting_credits < 0 {
+            return Err(TemplateError::Validation(format!(
+                "starting_credits muss >= 0 sein, bekam {}",
+                self.starting_credits
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Default for EconomyConfig {
+    /// Neutral ([`EconomyConfig::new_default`]); bewusst nicht
+    /// `#[derive(Default)]`, weil der Typ-Default von `i64` (0) kein
+    /// sinnvolles Startguthaben wäre.
+    fn default() -> Self {
+        Self::new_default()
+    }
+}
+
 /// Zonen-Art innerhalb eines Sternsystems (Prompt 5.1, v0.5.0).
 //
 /// Steuert die serverseitige Welt-Generierung:
 /// [`ZoneKind::AsteroidBelt`] spannt einen deterministischen Ring aus
 /// Asteroiden auf (siehe `combat::CombatWorld`), [`ZoneKind::OpenSpace`]
-/// bleibt leer (nur Schiffe/Wracks im Zeitverlauf).
+/// bleibt leer (nur Schiffe/Wracks im Zeitverlauf); [`ZoneKind::Station`]
+/// (v0.5.2, Prompt 5.3) ist eine andockbare Raumstation für
+/// Hangar-Transfers und generiert ebenfalls keine Welt-Objekte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ZoneKind {
     /// Asteroidengürtel: der Server spannt `asteroid_count` Asteroiden in
@@ -211,6 +306,12 @@ pub enum ZoneKind {
     },
     /// Offener Raum: keine statischen Welt-Objekte.
     OpenSpace,
+    /// Raumstation (v0.5.2, Prompt 5.3): andockbar — in dieser Zone
+    /// funktionieren Hangar-Transfers zwischen dem Laderaum des Schiffs
+    /// und dem Hangar der Station (siehe `ragespace_server::net` und
+    /// `ragespace_server::persistence`). Keine statische
+    /// Welt-Generierung.
+    Station,
 }
 
 /// Zonen-Vorlage: benannter Bereich innerhalb eines Sternsystems
@@ -384,6 +485,12 @@ pub struct GameCatalog {
     /// `systems` rückwärtskompatibel (leere System-Liste).
     #[serde(default)]
     pub systems: BTreeMap<String, StarSystemTemplate>,
+    /// Ökonomie-Konfiguration (v0.5.2, Prompt 5.3): Broker-Gebühr,
+    /// Umsatzsteuer und Startguthaben (siehe [`EconomyConfig`]). Dank
+    /// `#[serde(default)]` bleibt ein serialisierter Katalog ohne
+    /// `economy` rückwärtskompatibel (neutrale Konfiguration).
+    #[serde(default)]
+    pub economy: EconomyConfig,
 }
 
 impl GameCatalog {
@@ -560,6 +667,8 @@ impl GameCatalog {
     /// v0.5.0 (Prompt 5.1): Abschließend prüft
     /// [`GameCatalog::validate_systems`] die Querverweise zwischen
     /// Systemen, Zonen und Sprungtoren (Fail-fast).
+    /// v0.5.2 (Prompt 5.3): Zusätzlich wird `<dir>/economy.ron`
+    /// ([`EconomyConfig`]) geladen und validiert (Fail-fast).
     pub fn load_from_dir(dir: impl AsRef<Path>) -> Result<Self, TemplateError> {
         let dir = dir.as_ref();
         let mut catalog = Self::new();
@@ -572,6 +681,11 @@ impl GameCatalog {
         for path in list_ron_files(&dir.join("systems"))? {
             catalog.insert_system(StarSystemTemplate::load_from_file(&path)?);
         }
+        // v0.5.2 (Prompt 5.3): Ökonomie-Konfiguration aus
+        // `<dir>/economy.ron` — fehlende/defekte Datei oder ungültige
+        // Werte sind fail-fast (wie bei den Unterverzeichnissen).
+        catalog.economy = EconomyConfig::load_from_file(dir.join("economy.ron"))?;
+        catalog.economy.validate()?;
         catalog.validate_systems()?;
         Ok(catalog)
     }
@@ -1009,5 +1123,146 @@ mod tests {
         );
         catalog.insert_system(system("beta", vec![zone("z2", "beta")], vec![]));
         assert!(catalog.validate_systems().is_ok());
+    }
+
+    #[test]
+    fn economy_config_parst_und_validiert_werte_bereich() {
+        // v0.5.2 (Prompt 5.3): gültige Konfiguration parst …
+        let config = EconomyConfig::from_ron_str(
+            r#"(
+                broker_fee_percent: 1.5,
+                sales_tax_percent: 2.0,
+                starting_credits: 10000,
+            )"#,
+        )
+        .expect("gültiges RON muss parsen");
+        assert_eq!(config.broker_fee_percent, 1.5);
+        assert_eq!(config.sales_tax_percent, 2.0);
+        assert_eq!(config.starting_credits, 10000);
+        assert!(config.validate().is_ok());
+
+        // … und der Default ist neutral (0 % / 1000 Credits).
+        let default = EconomyConfig::default();
+        assert_eq!(default.broker_fee_percent, 0.0);
+        assert_eq!(default.sales_tax_percent, 0.0);
+        assert_eq!(default.starting_credits, 1000);
+        assert_eq!(default, EconomyConfig::new_default());
+
+        // Ungültige Werte: Gebühren außerhalb 0.0..=100.0 (inkl. NaN)
+        // und negatives Startguthaben schlagen fehl.
+        let gebuehr_zu_hoch =
+            EconomyConfig { broker_fee_percent: 100.5, ..default };
+        assert!(matches!(
+            gebuehr_zu_hoch.validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        let gebuehr_negativ = EconomyConfig { broker_fee_percent: -1.0, ..default };
+        assert!(matches!(
+            gebuehr_negativ.validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        let steuer_zu_hoch = EconomyConfig { sales_tax_percent: 101.0, ..default };
+        assert!(matches!(
+            steuer_zu_hoch.validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        let credits_negativ = EconomyConfig { starting_credits: -5, ..default };
+        assert!(matches!(
+            credits_negativ.validate(),
+            Err(TemplateError::Validation(_))
+        ));
+        let nan = EconomyConfig { broker_fee_percent: f64::NAN, ..default };
+        assert!(nan.validate().is_err(), "NaN muss abgelehnt werden");
+        // Grenzwerte 0.0/100.0 und 0 Credits sind gültig.
+        let grenzen = EconomyConfig {
+            broker_fee_percent: 100.0,
+            sales_tax_percent: 0.0,
+            starting_credits: 0,
+        };
+        assert!(grenzen.validate().is_ok());
+
+        // Defektes RON / fehlende Datei liefern Fehler (Fail-fast).
+        assert!(EconomyConfig::from_ron_str("(broker_fee_percent: ").is_err());
+        assert!(EconomyConfig::load_from_file("/gibt/es/nicht.ron").is_err());
+    }
+
+    #[test]
+    fn assets_data_economy_ron_traegt_start_werte() {
+        // v0.5.2 (Prompt 5.3): assets_data/economy.ron muss die
+        // balancierten Startwerte tragen und beim Katalog-Laden mit
+        // validated werden (Fail-fast).
+        let catalog = GameCatalog::load_from_dir(ASSETS_DIR)
+            .expect("assets_data/ mit ships/, modules/, systems/ und economy.ron muss ladbar sein");
+        assert_eq!(catalog.economy.broker_fee_percent, 1.5);
+        assert_eq!(catalog.economy.sales_tax_percent, 2.0);
+        assert_eq!(catalog.economy.starting_credits, 10000);
+        assert!(catalog.economy.validate().is_ok());
+    }
+
+    #[test]
+    fn zone_kind_station_parst_aus_ron() {
+        // v0.5.2 (Prompt 5.3): Unit-Variante `Station` (wie `OpenSpace`).
+        let text = r#"(
+            id: "test_station",
+            name: "Test Station",
+            system_id: "test_system",
+            kind: Station,
+        )"#;
+        let zone = ZoneTemplate::from_ron_str(text).expect("Zone mit kind: Station muss parsen");
+        assert_eq!(zone.kind, ZoneKind::Station);
+    }
+
+    #[test]
+    fn ship_template_cargo_kapazitaet_ist_optional() {
+        // v0.5.2 (Prompt 5.3): `cargo_capacity_kg` trägt
+        // `#[serde(default)]` — fehlt das Feld, zählt 0 kg (kein
+        // Frachtraum); die Start-Fregatte trägt 5000 kg.
+        let ohne = ShipTemplate::from_ron_str(
+            r#"(
+                id: "ohne_frachtraum",
+                name: "Ohne Frachtraum",
+                mass_kg: 1000.0,
+                max_thrust_n: 100.0,
+                angular_accel_rad_s2: 1.0,
+                max_speed_m_s: 100.0,
+                inertia_damping: 0.9,
+                powergrid_mw: 10.0,
+                cpu_tf: 1.0,
+                capacitor_gj: 10.0,
+                max_shield_hp: 100.0,
+                max_armor_hp: 100.0,
+                max_hull_hp: 100.0,
+                slots: (high: 1, mid: 1, low: 1),
+            )"#,
+        )
+        .expect("RON ohne cargo_capacity_kg muss parsen");
+        assert_eq!(ohne.cargo_capacity_kg, 0.0);
+
+        let fregatte = ShipTemplate::load_from_file(
+            Path::new(ASSETS_DIR).join("ships/frigate_01.ron"),
+        )
+        .expect("frigate_01.ron muss parsebar sein");
+        assert!(
+            (fregatte.cargo_capacity_kg - 5000.0).abs() < 1e-3,
+            "frigate_01 muss cargo_capacity_kg: 5000.0 tragen"
+        );
+    }
+
+    #[test]
+    fn sol_alpha_traegt_raumstation_zone() {
+        // v0.5.2 (Prompt 5.3): Die Startzone sol_alpha_belt bleibt
+        // unverändert (Server-Start-Kopplung); zusätzlich existiert die
+        // andockbare Raumstation sol_alpha_station (kind: Station) im
+        // selben System.
+        let catalog = GameCatalog::load_from_dir(ASSETS_DIR).expect("Katalog muss ladbar sein");
+        let station = catalog
+            .zone("sol_alpha_station")
+            .expect("Zone sol_alpha_station muss im Katalog sein");
+        assert_eq!(station.system_id, "sol_alpha");
+        assert_eq!(station.kind, ZoneKind::Station);
+        let belt = catalog
+            .zone("sol_alpha_belt")
+            .expect("Startzone sol_alpha_belt muss im Katalog sein");
+        assert_eq!(belt.kind, ZoneKind::AsteroidBelt { asteroid_count: 6 });
     }
 }

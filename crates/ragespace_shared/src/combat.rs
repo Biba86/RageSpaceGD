@@ -208,6 +208,8 @@ mod tests {
             max_shield_hp: 100.0,
             max_armor_hp: 200.0,
             max_hull_hp: 300.0,
+            // v0.5.2 (Prompt 5.3): Kampftest ohne Frachtraum.
+            cargo_capacity_kg: 0.0,
             slots: ShipSlots { high: 1, mid: 1, low: 1 },
         };
         let state = ShipCombatState::from_template(&template);

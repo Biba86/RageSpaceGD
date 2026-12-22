@@ -59,6 +59,21 @@
 //! wiederhergestellt; jedes erfolgreiche `UpdateFitting` wird auf dem
 //! Konto gespeichert. Die Admin-API bekommt Welt-Endpunkte
 //! (`/api/world/*`, siehe [`crate::admin`]).
+//!
+//! v0.5.2 (Prompt 5.3): Raumstationen & Live-Admin —
+//! [`ClientMessage::HangarTransfer`] bucht Items serverautoritär
+//! zwischen dem Laderaum des Schiffes (`players.inventory`) und dem
+//! Hangar der Station (Tabelle `hangar_inventory` im
+//! [`crate::persistence::Store`]); gesetzt ist nur, wer in einer Zone
+//! vom Typ [`ZoneKind::Station`] andockt, und an Bord gilt die
+//! Frachtraum-Kapazität der Schiffsvorlage
+//! ([`ShipTemplate::cargo_capacity_kg`]). Die Admin-API bekommt die
+//! Live-Endpunkte (`GET /api/players`, `GET /api/sectors`,
+//! `POST /api/players/{client_id}/kick`, `POST /api/broadcast`,
+//! `GET/PUT /api/world/economy`, `GET /api/world/hangar`) plus ein
+//! eingebettetes HTML-Dashboard (`GET /`); Kick/Broadcast laufen über
+//! einen mpsc-Kommandokanal ([`admin::AdminCommand`]), den der
+//! Tick-Loop pro Tick non-blocking abarbeitet.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -73,7 +88,7 @@ use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
     decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
-    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, PROTOCOL_ID,
+    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, ZoneKind, PROTOCOL_ID,
 };
 
 use crate::admin;
@@ -219,11 +234,19 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // Admin-Handlern (Welt-Endpunkte `/api/world/*`) geteilt.
     let world_store = Arc::clone(&cfg.world_store);
     let admin_state = admin::new_shared_state();
+    // v0.5.2 (Prompt 5.3): Live-Kommandokanal (Kick/Broadcast) — die
+    // Admin-HTTP-Handler laufen in einem eigenen OS-Thread, der renet-
+    // Server (`RenetServer`) aber nur im Tick-Loop unten; die Handler
+    // reihen ihre Kommandos hier ein und der Tick-Loop arbeitet sie pro
+    // Tick non-blocking ab (Schritt 0b).
+    let (admin_command_tx, admin_command_rx) = mpsc::channel::<admin::AdminCommand>();
     let admin_handle = match cfg.admin_bind_addr {
         Some(bind_addr) => match admin::spawn(
             bind_addr,
             Arc::clone(&admin_state),
             Arc::clone(&world_store),
+            Arc::new(cfg.catalog.clone()),
+            admin_command_tx,
             cfg.shutdown_flag.clone(),
             cfg.bound_admin_addr_tx.clone(),
         ) {
@@ -311,6 +334,21 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             if flag.load(Ordering::Relaxed) {
                 info!("Shutdown-Signal empfangen – fahre sauber herunter");
                 break;
+            }
+        }
+
+        // 0b) v0.5.2 (Prompt 5.3): Admin-Live-Kommandos abarbeiten
+        //     (Kick/Broadcast aus den HTTP-Handlern; non-blocking — der
+        //     Tick-Loop wartet nie auf den Admin-Thread).
+        while let Ok(command) = admin_command_rx.try_recv() {
+            match command {
+                admin::AdminCommand::Kick { client_id } => {
+                    info!(client_id, "Kick über Admin-API ausgeführt – Client getrennt");
+                    server.disconnect(client_id);
+                }
+                admin::AdminCommand::Broadcast { message } => {
+                    broadcast_admin_message(&mut server, &message);
+                }
             }
         }
 
@@ -443,10 +481,36 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             }
             last_telemetry_at = Some(now);
 
+            // v0.5.2 (Prompt 5.3): Live-Client-Liste für `GET /api/players`
+            // (Admin-Dashboard) — pro Tick neu aus renet-Server- und
+            // Kampfschaden-Welt-Sicht gebaut (Write-Lock nur für wenige
+            // Feld-Zuweisungen, wie die Telemetrie oben).
+            let live_clients: Vec<admin::LiveClientInfo> = server
+                .clients_id()
+                .into_iter()
+                .map(|client_id| {
+                    // Sicht-Zone wie beim Snapshot-Broadcast: Fallback =
+                    // Startzone (Client noch nicht als Schiff registriert).
+                    let zone = combat
+                        .ship_zone(client_id)
+                        .cloned()
+                        .unwrap_or_else(ZoneLocation::start_zone);
+                    admin::LiveClientInfo {
+                        client_id,
+                        ship_template_id: ship_templates
+                            .get(&client_id)
+                            .map(|template| template.id.clone()),
+                        system_id: zone.system_id,
+                        zone_id: zone.zone_id,
+                    }
+                })
+                .collect();
+
             let mut state = admin_state.write().unwrap_or_else(|poisoned| poisoned.into_inner());
             state.total_ticks = tick;
             state.actual_tick_hz = actual_tick_hz;
             state.connected_clients = server.clients_id().len();
+            state.live_clients = live_clients;
         }
 
         if let Some(max_ticks) = cfg.max_ticks {
@@ -600,6 +664,58 @@ fn send_warp_result(server: &mut RenetServer, client_id: u64, result: &ServerMes
         Err(err) => {
             error!(client_id, %err, "WarpResult konnte nicht codiert werden");
         }
+    }
+}
+
+/// v0.5.2 (Prompt 5.3): Codiert ein [`ServerMessage::HangarResult`] und
+/// sendet es an den Client auf dem zuverlässig sortierten Channel —
+/// zustandsbehaftet: genau eine Antwort pro Hangar-Transfer (gleiches
+/// Muster wie [`send_warp_result`]).
+fn send_hangar_result(server: &mut RenetServer, client_id: u64, result: &ServerMessage) {
+    match encode(result) {
+        Ok(bytes) => {
+            server.send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+        }
+        Err(err) => {
+            error!(client_id, %err, "HangarResult konnte nicht codiert werden");
+        }
+    }
+}
+
+/// v0.5.2 (Prompt 5.3): Codiert einen Admin-Broadcast
+/// ([`ServerMessage::Broadcast`]) **einmal** und sendet ihn an alle
+/// verbundenen Clients (zuverlässig sortiert — ein Broadcast soll nicht
+/// verloren gehen; gleiches Sende-Muster wie die Ergebnis-Antworten).
+fn broadcast_admin_message(server: &mut RenetServer, message: &str) {
+    let broadcast = ServerMessage::Broadcast {
+        message: message.to_string(),
+    };
+    let bytes = match encode(&broadcast) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            error!(%err, "Admin-Broadcast konnte nicht codiert werden");
+            return;
+        }
+    };
+    let client_ids = server.clients_id();
+    let count = client_ids.len();
+    for client_id in client_ids {
+        server.send_message(client_id, DefaultChannel::ReliableOrdered, bytes.clone());
+    }
+    info!(clients = count, "Admin-Broadcast an alle Clients gesendet");
+}
+
+/// v0.5.2 (Prompt 5.3): Masse pro Einheit eines Cargo-Items (kg) für
+/// die Frachtraum-Prüfung bei Hangar-Transfers.
+//
+/// Bewusst kleine Platzhalter-Tabelle, bis ein Item-Katalog mit Massen
+/// existiert (Prompt 5.4): unbekannte Item-IDs zählen 0 kg — der
+/// Transfer bleibt dann rein mengenbasiert möglich (kein
+/// Frachtraum-Verbrauch), statt ihn hart abzulehnen.
+fn item_unit_mass_kg(item_id: &str) -> f32 {
+    match item_id {
+        "ore" => 50.0,
+        _ => 0.0,
     }
 }
 
@@ -914,9 +1030,195 @@ fn handle_raw_message(
             };
             send_warp_result(server, client_id, &result);
         }
+        Ok(ClientMessage::HangarTransfer {
+            item_id,
+            quantity,
+            to_hangar,
+        }) => {
+            // v0.5.2 (Prompt 5.3): Hangar-Transfer zwischen Laderaum
+            // und Stations-Hangar — serverautoritär gegen Zone
+            // (`ZoneKind::Station`), Quellen-Bestand und
+            // Frachtraum-Kapazität geprüft (siehe
+            // `handle_hangar_transfer`); Antwort auf dem zuverlässig
+            // sortierten Channel.
+            let result = handle_hangar_transfer(ctx, client_id, &item_id, quantity, to_hangar);
+            send_hangar_result(server, client_id, &result);
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }
+    }
+}
+
+/// v0.5.2 (Prompt 5.3): Bucht einen Hangar-Transfer zwischen dem
+/// Laderaum des Schiffes (`players.inventory`) und dem Hangar der
+/// Raumstation (`hangar_inventory`) — serverautoritär.
+//
+/// Prüfreihenfolge (jede Ablehnung liefert `HangarResult { ok: false }`
+/// und verändert **keine** Persistenz):
+//
+/// 1. Menge > 0.
+/// 2. Das Schiff muss in einer Zone sein, die im Katalog als
+///    [`ZoneKind::Station`] (andockbar) geführt wird.
+/// 3. Quellen-Bestand: reicht die Quelle nicht aus, wird abgelehnt.
+/// 4. Frachtraum (nur `to_hangar == false`, Hangar -> Laderaum): die
+///    Masse des gesamten Laderaums (bestehender Bestand + neu zu
+///    buchende Menge, je [`item_unit_mass_kg`]) darf die Kapazität der
+///    effektiven Schiffsvorlage ([`ShipTemplate::cargo_capacity_kg`])
+///    nicht überschreiten.
+///
+/// Hinweis (bewusste LIMITIERUNG v0.5.2): Die zwei Buchungen laufen in
+/// zwei getrennten Transaktionen — scheitert die Ziel-Buchung an einem
+/// SQL-Fehler, ist die Quellen-Buchung nicht automatisch rückgängig
+/// (Extremfall; die Item-Katalog-Integration in Prompt 5.4 kann eine
+/// gemeinsame Transaktion einführen).
+fn handle_hangar_transfer(
+    ctx: &MessageContext<'_>,
+    client_id: u64,
+    item_id: &str,
+    quantity: i64,
+    to_hangar: bool,
+) -> ServerMessage {
+    let deny = |message: String| ServerMessage::HangarResult {
+        ok: false,
+        error: Some(message),
+    };
+
+    // (1) Menge.
+    if quantity <= 0 {
+        return deny("Menge muss größer als 0 sein".to_string());
+    }
+
+    // (2) Zone des Schiffes + Stations-Pflicht (andockbar).
+    let zone = match ctx.combat.ship_zone(client_id) {
+        Some(zone) => zone.clone(),
+        None => {
+            return deny(
+                "Kein Schiff in einer Zone — Hangar-Transfers nur andockbar möglich".to_string(),
+            );
+        }
+    };
+    let Some(zone_template) = ctx.catalog.zone(&zone.zone_id) else {
+        return deny(format!("Zone '{}' ist nicht im Katalog", zone.zone_id));
+    };
+    if zone_template.kind != ZoneKind::Station {
+        return deny(format!(
+            "Zone '{}' ist keine Raumstation — Hangar-Transfers nur andockbar möglich",
+            zone.zone_id
+        ));
+    }
+
+    let player_id = client_id as i64;
+    let station_zone_id = zone.zone_id.clone();
+
+    // (3) Quellen-Bestand: Laderaum (zu Hangar) bzw. Hangar (in den
+    // Laderaum).
+    let source_before = if to_hangar {
+        match ctx.world_store.player(player_id) {
+            Ok(record) => record
+                .inventory
+                .iter()
+                .find(|item| item.item_id == item_id)
+                .map_or(0, |item| item.quantity),
+            Err(err) => {
+                error!(client_id, %err, "Spielerkonto für Hangar-Transfer nicht lesbar");
+                return deny("Interner Persistenzfehler beim Lesen des Laderaums".to_string());
+            }
+        }
+    } else {
+        match ctx.world_store.hangar_inventory(player_id, &station_zone_id) {
+            Ok(items) => items
+                .iter()
+                .find(|item| item.item_id == item_id)
+                .map_or(0, |item| item.quantity),
+            Err(err) => {
+                error!(client_id, %err, "Hangar-Bestand nicht lesbar");
+                return deny("Interner Persistenzfehler beim Lesen des Hangars".to_string());
+            }
+        }
+    };
+    if source_before < quantity {
+        return deny(format!(
+            "Zu wenig '{item_id}' an der Quelle (Bestand: {source_before})"
+        ));
+    }
+
+    // (4) Frachtraum-Prüfung nur beim Transfer IN den Laderaum.
+    if !to_hangar {
+        let capacity = ctx
+            .ship_templates
+            .get(&client_id)
+            .map_or(ctx.base_ship.cargo_capacity_kg, |template| template.cargo_capacity_kg);
+        let cargo_mass: f32 = match ctx.world_store.player(player_id) {
+            Ok(record) => record
+                .inventory
+                .iter()
+                .map(|item| item.quantity as f32 * item_unit_mass_kg(&item.item_id))
+                .sum(),
+            Err(err) => {
+                error!(client_id, %err, "Laderaum-Bestand für Frachtraum-Prüfung nicht lesbar");
+                return deny("Interner Persistenzfehler beim Lesen des Laderaums".to_string());
+            }
+        };
+        let incoming_mass = quantity as f32 * item_unit_mass_kg(item_id);
+        if cargo_mass + incoming_mass > capacity {
+            return deny(format!(
+                "Frachtraum-Überlast: {cargo_mass:.1} kg belegt + {incoming_mass:.1} kg neu \
+                 > Kapazität {capacity:.1} kg"
+            ));
+        }
+    }
+
+    // Buchungen: Quelle minus, Ziel plus (die Quellen-Buchung kann
+    // nach der Bestandsprüfung nicht scheitern).
+    let source_after = if to_hangar {
+        ctx.world_store
+            .adjust_inventory(player_id, item_id, -quantity)
+    } else {
+        ctx.world_store.adjust_hangar_inventory(
+            player_id,
+            &station_zone_id,
+            item_id,
+            -quantity,
+        )
+    };
+    let source_after = match source_after {
+        Ok(value) => value,
+        Err(err) => {
+            error!(client_id, %err, "Hangar-Transfer: Quellen-Buchung fehlgeschlagen");
+            return deny("Interner Persistenzfehler bei der Quellen-Buchung".to_string());
+        }
+    };
+    let target_after = if to_hangar {
+        ctx.world_store.adjust_hangar_inventory(
+            player_id,
+            &station_zone_id,
+            item_id,
+            quantity,
+        )
+    } else {
+        ctx.world_store.adjust_inventory(player_id, item_id, quantity)
+    };
+    let target_after = match target_after {
+        Ok(value) => value,
+        Err(err) => {
+            error!(client_id, %err, "Hangar-Transfer: Ziel-Buchung fehlgeschlagen");
+            return deny("Interner Persistenzfehler bei der Ziel-Buchung".to_string());
+        }
+    };
+
+    debug!(
+        client_id,
+        item_id,
+        quantity,
+        to_hangar,
+        source_after,
+        target_after,
+        "Hangar-Transfer abgeschlossen"
+    );
+    ServerMessage::HangarResult {
+        ok: true,
+        error: None,
     }
 }
 
@@ -1322,5 +1624,144 @@ mod tests {
             Some(ZoneLocation::start_zone()),
             "Rück-Sprung muss in die Startzone führen"
         );
+    }
+
+    /// v0.5.2 (Prompt 5.3): Bestands-Helfer für die Hangar-Transfer-Tests
+    /// — Laderaum = `players.inventory`, Hangar = `hangar_inventory` der
+    /// jeweiligen Stations-Zone (authoritative Quelle ist der Store; die
+    /// `HangarResult`-Antwort geht ins Leere, der Harness-Client ist nicht
+    /// verbunden — wie bei den Warp-Tests prüfbar nur an der Persistenz).
+    fn hold_menge(rig: &WarpRig, item_id: &str) -> i64 {
+        rig.world_store
+            .player(7)
+            .expect("Konto 7 muss existieren")
+            .inventory
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .map_or(0, |item| item.quantity)
+    }
+
+    /// v0.5.2 (Prompt 5.3): Bestand eines Items im Hangar einer
+    /// Stations-Zone (0 = kein Eintrag).
+    fn hangar_menge(rig: &WarpRig, station_zone_id: &str, item_id: &str) -> i64 {
+        rig.world_store
+            .hangar_inventory(7, station_zone_id)
+            .expect("Hangar-Liste muss lesbar sein")
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .map_or(0, |item| item.quantity)
+    }
+
+    /// v0.5.2 (Prompt 5.3): Hangar-Transfers sind nur andockbar möglich —
+    /// in der Startzone (`sol_alpha_belt`, [`ZoneKind::AsteroidBelt`])
+    /// lehnt der Server beide Richtungen ab; die Persistenz bleibt
+    /// unangetastet.
+    #[test]
+    fn hangar_transfer_in_nicht_station_zonen_wird_abgelehnt() {
+        let mut rig = WarpRig::new();
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            Some(ZoneLocation::start_zone())
+        );
+        // Bergbau-Simulation: 100 Erze im Laderaum.
+        rig.world_store
+            .adjust_inventory(7, "ore", 100)
+            .expect("Inventar-Buchung");
+
+        // In den Hangar (to_hangar = true) und aus dem Hangar
+        // (to_hangar = false): beide scheitern an der Zonen-Prüfung
+        // (sol_alpha_belt ist keine Raumstation).
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 10,
+            to_hangar: true,
+        });
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 10,
+            to_hangar: false,
+        });
+
+        assert_eq!(
+            hold_menge(&rig, "ore"),
+            100,
+            "Ablehnung darf den Laderaum nicht ändern"
+        );
+        assert_eq!(
+            hangar_menge(&rig, "sol_alpha_belt", "ore"),
+            0,
+            "Ablehnung darf keinen Hangar-Eintrag anlegen"
+        );
+        assert_eq!(hangar_menge(&rig, "sol_alpha_station", "ore"), 0);
+    }
+
+    /// v0.5.2 (Prompt 5.3): Andockbar (sol_alpha_station,
+    /// [`ZoneKind::Station`]) funktionieren Transfers in beide
+    /// Richtungen; die Frachtraum-Kapazität der Fregatte (5 000 kg,
+    /// Erze à 50 kg → max. 100 Einheiten) wird nur beim Transfer IN den
+    /// Laderaum erzwungen (Genau-gut 5 000 kg ist noch erlaubt, 5 050 kg
+    /// nicht); der Rücktransfer in den Hangar ist frei.
+    #[test]
+    fn hangar_transfer_an_raumstation_bucht_und_prueft_frachtraum() {
+        let mut rig = WarpRig::new();
+        // Andocken: sol_alpha_station liegt im eigenen System (sol_alpha).
+        rig.send(&ClientMessage::WarpToZone {
+            zone_id: "sol_alpha_station".into(),
+        });
+        let zone = rig.combat.ship_zone(7).cloned().expect("Zone");
+        assert_eq!(zone.zone_id, "sol_alpha_station");
+
+        // Versorgung des Stations-Hangars mit 200 Erzen.
+        assert_eq!(
+            rig.world_store
+                .adjust_hangar_inventory(7, "sol_alpha_station", "ore", 200)
+                .expect("Hangar-Auffüllung"),
+            200
+        );
+
+        // Menge <= 0: Ablehnung (Persistenz unverändert).
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 0,
+            to_hangar: false,
+        });
+        assert_eq!(hold_menge(&rig, "ore"), 0);
+
+        // 50 Erze in den Laderaum: 50 × 50 kg = 2 500 kg ≤ 5 000 kg.
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 50,
+            to_hangar: false,
+        });
+        assert_eq!(hold_menge(&rig, "ore"), 50);
+        assert_eq!(hangar_menge(&rig, "sol_alpha_station", "ore"), 150);
+
+        // Genau an die Kapazität: 100 × 50 kg = 5 000 kg (nicht >) → ok.
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 50,
+            to_hangar: false,
+        });
+        assert_eq!(hold_menge(&rig, "ore"), 100);
+        assert_eq!(hangar_menge(&rig, "sol_alpha_station", "ore"), 100);
+
+        // Überlast: eine Einheit mehr → 5 050 kg > 5 000 kg → Ablehnung,
+        // keine Teil-Buchung.
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 1,
+            to_hangar: false,
+        });
+        assert_eq!(hold_menge(&rig, "ore"), 100, "Überlast darf nichts buchen");
+        assert_eq!(hangar_menge(&rig, "sol_alpha_station", "ore"), 100);
+
+        // Zurück in den Hangar (kein Frachtraum-Check): 100 Einheiten.
+        rig.send(&ClientMessage::HangarTransfer {
+            item_id: "ore".into(),
+            quantity: 100,
+            to_hangar: true,
+        });
+        assert_eq!(hold_menge(&rig, "ore"), 0);
+        assert_eq!(hangar_menge(&rig, "sol_alpha_station", "ore"), 200);
     }
 }

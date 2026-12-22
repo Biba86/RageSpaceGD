@@ -21,6 +21,7 @@ use crate::fitting::{EffectiveShipStats, ShipFitting};
 // `StartMining` (5) und `StopMining` (6) hängen dahinter.
 // v0.5.0 (Prompt 5.1, Teil B): `WarpToZone` (Index 7) und
 // `ActivateStargate` (8) hängen dahinter an.
+// v0.5.2 (Prompt 5.3): `HangarTransfer` (Index 9) hängt dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -100,6 +101,27 @@ pub enum ClientMessage {
     /// dass das Tor physisch in der aktuellen Zone des Schiffes liegt.
     /// Antwort: [`ServerMessage::WarpResult`].
     ActivateStargate { gate_id: String },
+    /// v0.5.2 (Prompt 5.3): Hangar-Transfer zwischen dem Laderaum des
+    /// eigenen Schiffes und dem Hangar der Raumstation, in der das
+    /// Schiff gerade andockt.
+    ///
+    /// `item_id` ist die Item-ID (z. B. `"ore"`), `quantity` die Menge
+    /// (> 0). `to_hangar = true` bucht vom Schiff in den Hangar der
+    /// Station, `to_hangar = false` aus dem Hangar an Bord. Der Server
+    /// prüft serverautoritär: das Schiff muss in einer Zone vom Typ
+    /// [`ZoneKind::Station`](crate::templates::ZoneKind::Station) sein,
+    /// die Quelle muss genug Bestand haben und ein Transfer an Bord darf
+    /// die Frachtraum-Kapazität
+    /// ([`ShipTemplate::cargo_capacity_kg`](crate::templates::ShipTemplate::cargo_capacity_kg))
+    /// nicht überschreiten. Antwort: [`ServerMessage::HangarResult`].
+    HangarTransfer {
+        /// Item-ID (z. B. `"ore"`).
+        item_id: String,
+        /// Menge (> 0; 0 oder negativ wird abgelehnt).
+        quantity: i64,
+        /// `true` = Schiff -> Hangar, `false` = Hangar -> Schiff.
+        to_hangar: bool,
+    },
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -197,6 +219,8 @@ pub struct WreckSnapshot {
 // dahinter an; `WorldSnapshot` (Index 1) behält seinen Varianten-
 // Index, seine Payload erhält aber die zusätzlichen Felder
 // `system_id`/`zone_id` (zone-filterter Broadcast).
+// v0.5.2 (Prompt 5.3): `HangarResult` (Index 5) und `Broadcast`
+// (Index 6) hängen dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// Antwort auf [`ClientMessage::Ping`].
@@ -280,6 +304,27 @@ pub enum ServerMessage {
         ok: bool,
         /// Fehlermeldung bei Ablehnung (sonst `None`).
         error: Option<String>,
+    },
+    /// v0.5.2 (Prompt 5.3): Ergebnis eines Hangar-Transfers
+    /// (Antwort auf [`ClientMessage::HangarTransfer`]).
+    ///
+    /// Erfolg: `ok = true`, `error = None` — die Menge ist zwischen
+    /// Laderaum des Schiffes und dem Hangar der Raumstation gebucht.
+    /// Ablehnung (nicht in einer Raumstation-Zone, unzureichender
+    /// Bestand an der Quelle, Frachtraum-Überladung, ungültige Menge):
+    /// `ok = false`, `error = Some(Meldung)`.
+    HangarResult {
+        /// `true` = Transfer serverseitig gebucht.
+        ok: bool,
+        /// Fehlermeldung bei Ablehnung (sonst `None`).
+        error: Option<String>,
+    },
+    /// v0.5.2 (Prompt 5.3): Server-Broadcast (Admin-API
+    /// `POST /api/broadcast`) — Text an alle verbundenen Clients,
+    /// zuverlässig sortiert.
+    Broadcast {
+        /// Broadcast-Text (nicht leer).
+        message: String,
     },
 }
 
@@ -676,5 +721,76 @@ mod tests {
         let decoded: ServerMessage =
             bincode::deserialize(&bytes).expect("Deserialisierung von WarpResult muss klappen");
         assert_eq!(err_msg, decoded);
+    }
+
+    #[test]
+    fn hangar_transfer_wire_format_index_neun() {
+        // v0.5.2 (Prompt 5.3): Anhängeregel — `HangarTransfer` ist
+        // Varianten-Index 9 (nach Ping=0 … ActivateStargate=8);
+        // Payload = String (u64-Länge little-endian + UTF-8-Bytes),
+        // i64-Menge (8 Bytes little-endian) und bool (1 Byte):
+        // 4 + 8 + 3 + 8 + 1 = 24 Bytes für ("ore", 10, true).
+        let msg = ClientMessage::HangarTransfer {
+            item_id: "ore".to_string(),
+            quantity: 10,
+            to_hangar: true,
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &9u32.to_le_bytes()); // Varianten-Index 9
+        assert_eq!(&bytes[4..12], &3u64.to_le_bytes()); // String-Länge
+        assert_eq!(&bytes[12..15], b"ore");
+        assert_eq!(&bytes[15..23], &10i64.to_le_bytes());
+        assert_eq!(bytes[23], 1); // to_hangar = true
+        assert_eq!(bytes.len(), 24);
+        let decoded: ClientMessage =
+            bincode::deserialize(&bytes).expect("HangarTransfer muss symmetrisch dekodieren");
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn hangar_result_uebersteht_roundtrip_und_index_fuenf() {
+        // v0.5.2 (Prompt 5.3): `HangarResult` ist Varianten-Index 5
+        // (nach Pong=0, WorldSnapshot=1, FittingResult=2,
+        // CombatResult=3, WarpResult=4); Payload: ok-Flag (1 Byte) +
+        // Option-Diskriminante + ggf. String.
+        let ok_msg = ServerMessage::HangarResult {
+            ok: true,
+            error: None,
+        };
+        let bytes = bincode::serialize(&ok_msg).unwrap();
+        assert_eq!(&bytes[0..4], &5u32.to_le_bytes()); // Varianten-Index 5
+        assert_eq!(bytes[4], 1); // ok = true (bincode 1.3: bool = 1 Byte)
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("HangarResult muss symmetrisch dekodieren");
+        assert_eq!(ok_msg, decoded);
+
+        let err_msg = ServerMessage::HangarResult {
+            ok: false,
+            error: Some("Frachtraum-Überlast".to_string()),
+        };
+        let bytes =
+            bincode::serialize(&err_msg).expect("Serialisierung von HangarResult muss klappen");
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("Deserialisierung von HangarResult muss klappen");
+        assert_eq!(err_msg, decoded);
+    }
+
+    #[test]
+    fn broadcast_wire_format_index_sechs() {
+        // v0.5.2 (Prompt 5.3): `Broadcast` ist Varianten-Index 6
+        // (nach Pong=0 … HangarResult=5); Payload = String
+        // (u64-Länge + UTF-8-Bytes): 4 + 8 + 8 = 20 Bytes.
+        let message = "Warp aus";
+        let msg = ServerMessage::Broadcast {
+            message: message.to_string(),
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &6u32.to_le_bytes()); // Varianten-Index 6
+        assert_eq!(&bytes[4..12], &(message.len() as u64).to_le_bytes());
+        assert_eq!(&bytes[12..20], message.as_bytes());
+        assert_eq!(bytes.len(), 20);
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("Broadcast muss symmetrisch dekodieren");
+        assert_eq!(msg, decoded);
     }
 }

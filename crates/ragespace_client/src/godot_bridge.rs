@@ -13,11 +13,13 @@
 //!     zusaetzlich den Schluessel `locked_target` (lokal gesperrtes Ziel),
 //!     v0.5.0 (Prompt 5.1) `system_id`/`zone_id` (Zone des Snapshots),
 //!   * `fitting_result_received(success, message)`,
-//!     `combat_result_received(success, message)` und
-//!     `warp_result_received(success, message)` — v0.4.2 (Prompt 4.3) /
-//!     v0.5.0 (Prompt 5.1): Serverantworten auf `send_fitting`, die
-//!     Kampf-/Bergbau-Befehle bzw. Warp/Sprungtor; `message` ist die
-//!     Fehlermeldung des Servers (bei Erfolg leer).
+//!     `combat_result_received(success, message)`,
+//!     `warp_result_received(success, message)` und
+//!     `hangar_result_received(success, message)` — v0.4.2 (Prompt 4.3) /
+//!     v0.5.0 (Prompt 5.1) / v0.5.2 (Prompt 5.3): Serverantworten auf
+//!     `send_fitting`, die Kampf-/Bergbau-Befehle, Warp/Sprungtor bzw.
+//!     Hangar-Transfers; `message` ist die Fehlermeldung des Servers
+//!     (bei Erfolg leer).
 //! * **`#[func]`-Methoden:** `connect_to_server()`,
 //!   `disconnect_from_server()`, `send_flight_input(thrust, rotation)`,
 //!   `is_server_connected()` und v0.3.2 (Prompt 3.3): `get_client_id()`;
@@ -30,6 +32,9 @@
 //!   v0.5.0 (Prompt 5.1): `warp_to_zone(zone_id)` und
 //!   `activate_stargate(gate_id)` (Warp/Sprungtor, Antwort des Servers
 //!   via `warp_result_received`).
+//!   v0.5.2 (Prompt 5.3): `send_hangar_transfer(item_id, quantity,
+//!   to_hangar)` (Hangar-Transfer andockbar, Antwort des Servers via
+//!   `hangar_result_received`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -215,6 +220,18 @@ impl NetworkNode {
     /// v0.5.0 (Prompt 5.1) — Datenquelle für Warp-/Sprungtor-Feedback.
     #[signal]
     fn warp_result_received(success: bool, message: String);
+
+    /// Signal: Server-Antwort auf [`NetworkNode::send_hangar_transfer`]
+    /// (`ServerMessage::HangarResult`).
+    ///
+    /// `success` = Transfer serverseitig gebucht (Menge zwischen
+    /// Laderaum und dem Hangar der Raumstation-Zone umgebucht);
+    /// `message` = Fehlermeldung des Servers bei Ablehnung (z. B.
+    /// nicht andockbar, zu wenig Bestand an der Quelle, Frachtraum-
+    /// Überladung; sonst leer). v0.5.2 (Prompt 5.3) — Datenquelle für
+    /// das Hangar-UI-Feedback.
+    #[signal]
+    fn hangar_result_received(success: bool, message: String);
 
     /// Verbindet (asynchron) mit [`SERVER_ADDR`].
     ///
@@ -412,6 +429,33 @@ impl NetworkNode {
         client.send_activate_stargate(&gate_id).is_ok()
     }
 
+    /// v0.5.2 (Prompt 5.3): Bußt Waren zwischen Laderaum und dem Hangar
+    /// der Raumstation-Zone um (`ClientMessage::HangarTransfer`,
+    /// zuverlässiger Channel).
+    ///
+    /// `item_id` ist die Item-ID (z. B. `"ore"`), `quantity` die Menge
+    /// (> 0) und `to_hangar` die Richtung (`true` = Schiff -> Hangar,
+    /// `false` = Hangar -> Schiff). Der Server verlangt, dass das
+    /// Schiff in einer Raumstation-Zone (andockbar) steht, prüft den
+    /// Quellen-Bestand und beim Transfer in den Laderaum die
+    /// Frachtraum-Kapazität der Schiffsvorlage — Antwort mit
+    /// `HangarResult` (Signal `hangar_result_received`). `false` =
+    /// nicht verbunden oder Encode-Fehler.
+    #[func]
+    pub fn send_hangar_transfer(
+        &mut self,
+        item_id: String,
+        quantity: i64,
+        to_hangar: bool,
+    ) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_hangar_transfer(&item_id, quantity, to_hangar)
+            .is_ok()
+    }
+
     /// v0.4.2 (Prompt 4.3): Sendet ein neues Fitting an den Server
     /// (`ClientMessage::UpdateFitting`, zuverlässiger Channel). Der
     /// Server validiert strikt (Slot-Typen/-Anzahl, Powergrid, CPU,
@@ -544,7 +588,7 @@ impl INode for NetworkNode {
         // 1) Client antreiben und Snapshots abholen. Der Borrow auf
         //    `self.client` endet mit dem Block, damit `self.signals()`
         //    im Folgenden verwendet werden kann.
-        let (update_ok, now_connected, snapshots, fitting_results, combat_results, warp_results) = {
+        let (update_ok, now_connected, snapshots, fitting_results, combat_results, warp_results, hangar_results) = {
             let Some(client) = &mut self.client else {
                 return; // Noch kein Verbindungsversuch — nichts zu tun.
             };
@@ -568,9 +612,11 @@ impl INode for NetworkNode {
             // internen Queue leeren; der Block unten reicht sie als
             // Signale an GDScript weiter (Fitting-Fenster bzw. Kampf-HUD).
             // v0.5.0 (Prompt 5.1): Warp-/Sprungtor-Ergebnisse ditto.
+            // v0.5.2 (Prompt 5.3): Hangar-Ergebnisse ditto.
             let mut fitting_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut combat_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut warp_results: Vec<(bool, Option<String>)> = Vec::new();
+            let mut hangar_results: Vec<(bool, Option<String>)> = Vec::new();
             if update_ok {
                 // v0.5.0 (Prompt 5.1): Snapshot trägt jetzt auch den
                 // Zonen-Kontext (system_id/zone_id) mit — der Broadcast
@@ -605,6 +651,13 @@ impl INode for NetworkNode {
                 {
                     warp_results.push((ok, error));
                 }
+                // v0.5.2 (Prompt 5.3): Hangar-Antworten aus der Queue
+                // leeren (Hangar-UI-Feedback).
+                while let Some(ServerMessage::HangarResult { ok, error }) =
+                    client.recv_hangar_result()
+                {
+                    hangar_results.push((ok, error));
+                }
             }
 
             (
@@ -614,6 +667,7 @@ impl INode for NetworkNode {
                 fitting_results,
                 combat_results,
                 warp_results,
+                hangar_results,
             )
         };
 
@@ -672,6 +726,12 @@ impl INode for NetworkNode {
         for (ok, error) in warp_results {
             self.signals()
                 .warp_result_received()
+                .emit(ok, error.unwrap_or_default());
+        }
+        // v0.5.2 (Prompt 5.3): Hangar-Ergebnisse an GDScript.
+        for (ok, error) in hangar_results {
+            self.signals()
+                .hangar_result_received()
                 .emit(ok, error.unwrap_or_default());
         }
     }

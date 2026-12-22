@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use ragespace_server::admin::SERVER_VERSION;
 use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::persistence::STARTING_CREDITS;
 use ragespace_shared::{GameCatalog, ShipTemplate};
 
 /// Maximale Wartezeit auf Adresse/Antworten (CI-tolerant).
@@ -24,6 +25,9 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Sendet eine minimale HTTP/1.1-Anfrage mit `Connection: close` und gibt
 /// (Statuscode, Body) zurück; der Server schließt die Verbindung danach.
+/// v0.5.2: immer auch `Content-Type: application/json` — für GET/POST ohne
+/// Body irrelevant, aber von den `Json`-Extraktoren (z. B.
+/// `PUT /api/world/economy`, `POST /api/broadcast`) Pflicht.
 fn http_request(addr: SocketAddr, request_line: &str, body: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(addr)
         .unwrap_or_else(|err| panic!("Verbindung zu {addr} muss klappen: {err}"));
@@ -31,7 +35,7 @@ fn http_request(addr: SocketAddr, request_line: &str, body: &str) -> (u16, Strin
         .set_read_timeout(Some(TIMEOUT))
         .expect("Read-Timeout muss setzbar sein");
     let request = format!(
-        "{request_line}\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n{body}",
+        "{request_line}\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n{body}",
         len = body.len(),
     );
     stream
@@ -111,7 +115,7 @@ fn admin_api_health_stats_und_shutdown() {
     assert_eq!(status, 200, "GET /api/health muss 200 liefern, Body: {body}");
     let health: Value = serde_json::from_str(&body).expect("Health-Antwort muss JSON sein");
     assert_eq!(health["status"], "ok");
-    assert_eq!(SERVER_VERSION, "v0.1.4", "SERVER_VERSION-Konstante stimmt nicht");
+    assert_eq!(SERVER_VERSION, "v0.5.2", "SERVER_VERSION-Konstante stimmt nicht");
     assert_eq!(health["version"], SERVER_VERSION);
     let uptime_secs = health["uptime_secs"]
         .as_f64()
@@ -140,6 +144,142 @@ fn admin_api_health_stats_und_shutdown() {
     assert_eq!(stats["tick_hz"], 30);
     assert!(stats["actual_tick_hz"].as_f64().unwrap_or(0.0) > 0.0);
     assert_eq!(stats["connected_clients"], 0);
+
+    // 3b) v0.5.2 (Prompt 5.3): Live-Verwaltungs-Endpunkte. Bewusst ohne
+    //     verbundenen UDP-Client (der Handshake-/Broadcast-Empfangs-Flow
+    //     deckt world_persistence.rs ab) — geprüft wird hier die HTTP-Form.
+
+    // GET /api/players — Live-Spielerliste (niemand verbunden).
+    let (status, body) = http_request(admin_addr, "GET /api/players HTTP/1.1", "");
+    assert_eq!(
+        status, 200,
+        "GET /api/players muss 200 liefern, Body: {body}"
+    );
+    let live: Value = serde_json::from_str(&body).expect("Spieler-Antwort muss JSON sein");
+    assert_eq!(live["connected_clients"], 0);
+    assert_eq!(live["clients"].as_array().map(Vec::len), Some(0));
+
+    // GET /api/sectors — Katalog-Übersicht: sol_alpha mit Asteroidengürtel
+    // UND Raumstation (v0.5.2-Hangar-Zone) + ein Sprungtor nach tau_ceti.
+    let (status, body) = http_request(admin_addr, "GET /api/sectors HTTP/1.1", "");
+    assert_eq!(
+        status, 200,
+        "GET /api/sectors muss 200 liefern, Body: {body}"
+    );
+    let sectors: Value = serde_json::from_str(&body).expect("Sektor-Antwort muss JSON sein");
+    let sol = sectors
+        .as_array()
+        .expect("Sektoren müssen eine Liste sein")
+        .iter()
+        .find(|row| row["system_id"] == "sol_alpha")
+        .cloned()
+        .expect("sol_alpha muss im Katalog stehen");
+    let zones = sol["zones"].as_array().expect("sol_alpha braucht Zonen");
+    assert_eq!(zones.len(), 2, "sol_alpha hat genau Belt + Station");
+    assert!(
+        zones.iter().any(|zone| zone["zone_id"] == "sol_alpha_belt"
+            && zone["kind"] == "asteroid_belt"),
+        "Asteroidengürtel fehlt: {zones:?}"
+    );
+    assert!(
+        zones.iter().any(|zone| zone["zone_id"] == "sol_alpha_station"
+            && zone["kind"] == "station"),
+        "Raumstation fehlt: {zones:?}"
+    );
+    let gates = sol["stargates"].as_array().expect("sol_alpha braucht Stargates");
+    assert_eq!(gates.len(), 1);
+    assert_eq!(gates[0]["gate_id"], "sol_alpha_gate_tau_ceti");
+
+    // POST /api/players/{client_id}/kick — unbekannte ID: das Kommando
+    // wird eingereiht; der Tick-Loop trennt ins Leere (renet 2.0:
+    // "does nothing if the client does not exist") — kein Fehler.
+    let (status, body) = http_request(admin_addr, "POST /api/players/999/kick HTTP/1.1", "");
+    assert_eq!(status, 200, "Kick-POST muss 200 liefern, Body: {body}");
+    let value: Value = serde_json::from_str(&body).expect("Kick-Antwort muss JSON sein");
+    assert_eq!(value["status"], "kick_queued");
+
+    // POST /api/broadcast — Text wird in den Kommandokanal eingereiht
+    // (kein Client verbunden; der Tick-Loop verteilt an alle).
+    let broadcast_body = r#"{"message":"Wartung in 5 Minuten"}"#;
+    let (status, body) = http_request(admin_addr, "POST /api/broadcast HTTP/1.1", broadcast_body);
+    assert_eq!(status, 200, "Broadcast-POST muss 200 liefern, Body: {body}");
+    let value: Value = serde_json::from_str(&body).expect("Broadcast-Antwort muss JSON sein");
+    assert_eq!(value["status"], "broadcast_queued");
+
+    // GET /api/world/economy — neutrale Default-Ökonomie des Test-Stores.
+    let (status, body) = http_request(admin_addr, "GET /api/world/economy HTTP/1.1", "");
+    assert_eq!(
+        status, 200,
+        "GET /api/world/economy muss 200 liefern, Body: {body}"
+    );
+    let economy: Value = serde_json::from_str(&body).expect("Ökonomie-Antwort muss JSON sein");
+    assert_eq!(economy["broker_fee_percent"].as_f64(), Some(0.0));
+    assert_eq!(economy["sales_tax_percent"].as_f64(), Some(0.0));
+    assert_eq!(
+        economy["starting_credits"].as_i64(),
+        Some(STARTING_CREDITS)
+    );
+
+    // PUT /api/world/economy — gültiger Wechsel: 200 + Echo, und der neue
+    // Wert sitzt danach im Store (Laufzeit-Änderung, nicht persistent —
+    // Quelle der Wahrheit bleibt assets_data/economy.ron).
+    let put_body = r#"{"broker_fee_percent":3.5,"sales_tax_percent":1.0,"starting_credits":5000}"#;
+    let (status, body) = http_request(admin_addr, "PUT /api/world/economy HTTP/1.1", put_body);
+    assert_eq!(
+        status, 200,
+        "PUT /api/world/economy muss 200 liefern, Body: {body}"
+    );
+    let updated: Value = serde_json::from_str(&body).expect("Ökonomie-Echo muss JSON sein");
+    assert_eq!(updated["broker_fee_percent"].as_f64(), Some(3.5));
+    assert_eq!(updated["sales_tax_percent"].as_f64(), Some(1.0));
+    assert_eq!(updated["starting_credits"].as_i64(), Some(5000));
+    let (status, body) = http_request(admin_addr, "GET /api/world/economy HTTP/1.1", "");
+    assert_eq!(status, 200);
+    let economy: Value = serde_json::from_str(&body).expect("Ökonomie-Antwort muss JSON sein");
+    assert_eq!(
+        economy["broker_fee_percent"].as_f64(),
+        Some(3.5),
+        "Wechsel muss im Store sitzen"
+    );
+
+    // PUT mit ungültiger Gebühr (> 100): 400 + Fehler-JSON, der Store
+    // bleibt unverändert.
+    let invalid_body = r#"{"broker_fee_percent":101.0,"sales_tax_percent":1.0,"starting_credits":5000}"#;
+    let (status, body) = http_request(admin_addr, "PUT /api/world/economy HTTP/1.1", invalid_body);
+    assert_eq!(
+        status, 400,
+        "ungültige Ökonomie muss 400 liefern, Body: {body}"
+    );
+    let value: Value = serde_json::from_str(&body).expect("Fehler-Antwort muss JSON sein");
+    assert!(
+        value["error"].as_str().is_some(),
+        "400-Antwort braucht ein 'error'-Feld: {body}"
+    );
+    let (status, body) = http_request(admin_addr, "GET /api/world/economy HTTP/1.1", "");
+    assert_eq!(status, 200);
+    let economy: Value = serde_json::from_str(&body).expect("Ökonomie-Antwort muss JSON sein");
+    assert_eq!(
+        economy["broker_fee_percent"].as_f64(),
+        Some(3.5),
+        "400 darf die Konfiguration nicht ändern"
+    );
+
+    // GET /api/world/hangar — leerer Hangar (keine Buchungen, keine Zeilen).
+    let (status, body) = http_request(admin_addr, "GET /api/world/hangar HTTP/1.1", "");
+    assert_eq!(
+        status, 200,
+        "GET /api/world/hangar muss 200 liefern, Body: {body}"
+    );
+    let hangar: Value = serde_json::from_str(&body).expect("Hangar-Antwort muss JSON sein");
+    assert_eq!(hangar.as_array().map(Vec::len), Some(0));
+
+    // GET / — eingebettetes HTML-Dashboard.
+    let (status, body) = http_request(admin_addr, "GET / HTTP/1.1", "");
+    assert_eq!(status, 200, "GET / muss 200 liefern");
+    assert!(
+        body.contains("<title>RageSpace Admin</title>"),
+        "Dashboard-HTML fehlt im Body von GET /"
+    );
 
     // 4) POST /api/control/shutdown — 200 + {"status":"shutting_down"}.
     let (status, body) = http_request(admin_addr, "POST /api/control/shutdown HTTP/1.1", "");

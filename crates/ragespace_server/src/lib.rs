@@ -22,6 +22,17 @@
 //! Inventar, letztes gültiges Fitting) und Markt-Orders, alle
 //! Schreibvorgänge transaktional; [`net::ServerRunConfig::world_store`]
 //! teilt ihn mit dem Tick-Loop und den Admin-Handlern.
+//!
+//! v0.5.2 (Prompt 5.3): Der Store trägt die Ökonomie-Konfiguration
+//! ([`persistence::Store::open_with_economy`] mit `EconomyConfig` aus
+//! `assets_data/economy.ron`: Broker-Gebühr, Umsatzsteuer,
+//! Startguthaben; Laufzeit-Änderung per `set_economy`), [`net`] bucht
+//! stationsgebundene Hangar-Transfers mit Frachtraum-Prüfung
+//! (`ClientMessage::HangarTransfer` -> `ServerMessage::HangarResult`)
+//! und [`admin`] bedient die Live-Administration (`GET /`-Dashboard,
+//! `GET /api/players`, `POST /api/players/{id}/kick`, `GET /api/sectors`,
+//! `POST /api/broadcast`, `GET/PUT /api/world/economy`,
+//! `GET /api/world/hangar`).
 
 pub mod admin;
 pub mod combat;

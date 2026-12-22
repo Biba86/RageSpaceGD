@@ -455,6 +455,8 @@ mod tests {
         // Synthetische Vorlage: 3 Laser = 6 MW > 3 MW Erzeugung.
         let eng = ShipTemplate {
             id: "eng_grid".to_string(),
+            // v0.5.2: Frachtraum für den Powergrid-Test irrelevant.
+            cargo_capacity_kg: 0.0,
             name: "Enge Powergrid".to_string(),
             mass_kg: 1000.0,
             max_thrust_n: 1000.0,
@@ -483,6 +485,8 @@ mod tests {
         // Synthetische Vorlage: 3 Laser = 1,5 TFLOPS > 1,0 TFLOPS.
         let eng = ShipTemplate {
             id: "eng_cpu".to_string(),
+            // v0.5.2: Frachtraum für den CPU-Test irrelevant.
+            cargo_capacity_kg: 0.0,
             name: "Enge CPU".to_string(),
             mass_kg: 1000.0,
             max_thrust_n: 1000.0,
@@ -511,6 +515,8 @@ mod tests {
         // Synthetische Vorlage: 3 Laser = 3 GJ Kosten > 2 GJ Puffer.
         let eng = ShipTemplate {
             id: "eng_cap".to_string(),
+            // v0.5.2: Frachtraum für den Capacitor-Test irrelevant.
+            cargo_capacity_kg: 0.0,
             name: "Enger Capacitor".to_string(),
             mass_kg: 1000.0,
             max_thrust_n: 1000.0,

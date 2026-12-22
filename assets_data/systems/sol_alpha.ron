@@ -23,6 +23,16 @@
             system_id: "sol_alpha",
             kind: AsteroidBelt(asteroid_count: 6),
         ),
+        // Raumstation (v0.5.2 / Prompt 5.3): andockbar — in dieser Zone
+        // funktionieren Hangar-Transfers (Schiffsladeraum <->
+        // Stations-Hangar). Keine statische Welt-Generierung; die
+        // Startzone bleibt sol_alpha_belt (Server-Start-Kopplung).
+        "sol_alpha_station": (
+            id: "sol_alpha_station",
+            name: "Sol Alpha - Raumstation",
+            system_id: "sol_alpha",
+            kind: Station,
+        ),
     },
     // Sprungtore nach ID (der Schlüssel muss der jeweiligen Tor-id
     // entsprechen; Ziel-Referenzen werden fail-fast gegen den Katalog

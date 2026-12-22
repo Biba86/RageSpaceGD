@@ -174,6 +174,8 @@ mod tests {
         ShipTemplate {
             id: "speed_limit_test".to_string(),
             name: "Speed Limit Test".to_string(),
+            // v0.5.2: Frachtraum für den Physik-Test irrelevant.
+            cargo_capacity_kg: 0.0,
             mass_kg: 1_000.0,
             max_thrust_n: 50_000.0,
             angular_accel_rad_s2: 1.5,

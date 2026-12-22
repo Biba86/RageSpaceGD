@@ -49,6 +49,13 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// Warp und Sprungtor-Sprung sind strikt serverautoritär (siehe
 /// `combat::CombatWorld` im Server); der Server antwortet asynchron
 /// mit [`ServerMessage::WarpResult`], nicht als direkte 1:1-Antwort.
+///
+/// v0.5.2 (Prompt 5.3): [`ClientMessage::HangarTransfer`] liefert
+/// ebenfalls `None` — der Hangar-Transfer (Laderaum <-> Stations-
+/// Hangar) ist strikt serverautoritär (Bestand + Frachtraum-Kapazität,
+/// siehe `handle_hangar_transfer` im Server); der Server antwortet
+/// asynchron mit [`ServerMessage::HangarResult`], nicht als direkte
+/// 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
@@ -60,6 +67,7 @@ pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
         ClientMessage::StopMining => None,
         ClientMessage::WarpToZone { .. } => None,
         ClientMessage::ActivateStargate { .. } => None,
+        ClientMessage::HangarTransfer { .. } => None,
     }
 }
 
