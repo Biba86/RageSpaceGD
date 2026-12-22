@@ -1,5 +1,7 @@
 extends Node3D
-## Client-Einstiegspunkt (Prompt 3.3, v0.3.2; v0.4.2 = Prompt 4.3):
+## Client-Einstiegspunkt (Prompt 3.3, v0.3.2; v0.4.2 = Prompt 4.3;
+## v0.5.4 = Prompt 5.5 Freelancer-Steuerung; v0.1.5.5 = Prompt 5.6
+## Lokalisierung DE/EN):
 ## startet beim Spielstart den dedizierten Server ueber den ServerLauncher,
 ## verbindet sich mit Retry-Logik, visualisiert die 30-Hz-World-Snapshots
 ## als 3D-Szene (Sternenhimmel, Verfolgekamera, Platzhalter-Schiffe aus
@@ -15,25 +17,46 @@ extends Node3D
 ## die vollständige Liste zeigt zusaetzlich das Admin-Dashboard des
 ## Servers (GET /api/mods).
 ##
-## Steuerung (lokal -> serverseitige Physik, siehe ragespace_shared::
-## physics; -Z = Bug, +X = Steuerbord, +Y = oben):
-##   W/S                    Schub vorwaerts/rueckwaerts (thrust.z -1/+1)
+## Steuerung (v0.5.4, Prompt 5.5 — konfigurierbar via `scripts/controls_config.gd`;
+## lokal -> serverseitige Physik, siehe ragespace_shared::physics;
+## -Z = Bug, +X = Steuerbord, +Y = oben):
+##   W/S                    Schub hoch/runter (Freelancer-Throttle in [-1, 1])
 ##   A/D                    Seitenschub backbord/steuerbord (thrust.x)
 ##   R/F                    Auf-/Abwaerts (thrust.y +1/-1)
 ##   Pfeil hoch/runter      Nick   (rotation.x; + = Nase hoch)
 ##   Pfeil links/rechts     Gier   (rotation.y; + = Nase backbord)
 ##   Q/E                    Roll   (rotation.z; + = Roll backbord)
+##   X                      Engine-Kill (Throttle sofort 0)
+##   Leertaste              Maus-Flug (Twin-Stick) ein/aus
+##   Rechte Maustaste       Orbit-Kamera um das eigene Schiff (halten + ziehen)
+##   Mausrad                Zoom (Orbit) bzw. Throttle (Optional)
+##   Linksklick             Ziel unter dem Cursor sperren (Raycast; nur im
+##                          Tastatur-Modus — im Maus-Flug feuert LMB statt)
 ##
-## Kampf/Fitting (v0.4.2, Prompt 4.3):
+## Kampf/Fitting (v0.4.2, Prompt 4.3; v0.5.4: Tasten neubelegbar):
 ##   T                      Naechstgelegenes Ziel sperren (Schiff oder
 ##                          Asteroid aus dem letzten Snapshot)
 ##   Y                      Auf das naechstgelegene ANDERE Ziel wechseln
-##   G                      Waffen feuern (Salve; serverautoritativ,
+##   G / LMB                Waffen feuern (Salve; serverautoritativ,
 ##                          Quittung per combat_result_received-Signal)
-##   B                      Bergbau ein/aus (Ziel muss ein Asteroid sein)
-##   N                      Fitting-Fenster ein/aus (Drag-and-drop)
-##   ESC                    Fitting-Fenster schliessen
+##   B / M                  Bergbau ein/aus (Ziel muss ein Asteroid sein)
+##   I / Tab                Fitting-Fenster ein/aus (Drag-and-drop)
+##   F1                     Steuerungs-Menü (Belegung + Optionen)
+##   ESC                    Fitting-Fenster / Steuerungs-Menü schliessen
 ##   ENTER                  Verbindung toggeln (im Fitting-Fenster: zu)
+##
+## Joystick (Twin-Stick, Deadzone konfigurierbar): linker Stick = Schub +
+## Roll, rechter Stick = Nick + Gier. Alle Tasten/Maus-/Joystick-Bindungen
+## sind im Steuerungs-Menü neubelegbar und werden in `user://controls.cfg`
+## persistiert.
+##
+## Lokalisierung (v0.1.5.5, Prompt 5.6): Alle SICHTBAREN UI-Texte (HUD,
+## Fitting-Fenster, Steuerungs-Menue) stammen aus `scripts/locales.gd`
+## (assets_data/locales/{de,en}.json + Mod-Overlays); die Sprache kommt
+## aus der Option `language` in `user://controls.cfg`. Die `print()`-/
+## push_warning-Diagnostik bleibt bewusst Deutsch (Entwickler-Konsole,
+## keine UI) — analog bleiben auch Server-Meldungen/-Logs Deutsch (das
+## Wire-Protokoll traegt keine Lokalisierungscodes, ROADMAP Prompt 5.6).
 
 ## Platzhalter-Schiff, das pro `entity_id` im Snapshot instanziiert wird.
 const SHIP_SCENE: PackedScene = preload("res://scenes/ship.tscn")
@@ -57,6 +80,45 @@ const CAMERA_OFFSET: Vector3 = Vector3(0, 3.5, 12)
 ## (res:// == godot/, also eine Ebene ueber dem Projektverzeichnis).
 const MODS_DIR: String = "../mods"
 
+## v0.5.4 (Prompt 5.5): konfigurierbare Steuerung (Freelancer-Stil).
+## Statischer Logik-Singleton (kein Autoload, kein class_name) — siehe
+## scripts/controls_config.gd; Bindungen/Optionen werden aus
+## user://controls.cfg geladen und im Steuerungs-Menü (F1) editiert.
+const CONTROLS := preload("res://scripts/controls_config.gd")
+
+## v0.1.5.5 (Prompt 5.6): Lokalisierung — sichtbare UI-Texte aus den
+## JSON-Tabellen (assets_data/locales/{de,en}.json + Mod-Overlays);
+## Sprache = Option `language` aus user://controls.cfg.
+const LOCALES := preload("res://scripts/locales.gd")
+
+## Freelancer-Throttle: W/S/Joystick rampen `_throttle` in [-1, 1]
+## (Einheiten pro Sekunde); X = Engine-Kill setzt sie sofort auf 0.
+const THROTTLE_RATE: float = 0.7
+
+## Mausrad: Zoom-Staerke (m pro Kerbe, Orbit) bzw. Throttle-Schritt
+## (Optional, wenn `wheel_controls_throttle` aktiv ist).
+const WHEEL_ZOOM_STEP: float = 2.0
+const WHEEL_THROTTLE_STEP: float = 0.1
+
+## Orbit-Kamera (rechter Mausbutton halten): Drehgeschwindigkeit pro
+## Pixel Mauszeiger-Bewegung und erlaubter Distanzbereich (m).
+const ORBIT_ROTATE_SPEED: float = 0.005
+const ORBIT_MIN_DIST: float = 6.0
+const ORBIT_MAX_DIST: float = 250.0
+
+## Maus-Flug: volle Reticle-Auslenkung (Offset 1.0) * Empfindlichkeit *
+## diesem Scale ergibt Rotations-Input 1.0.
+const MOUSE_STEER_SCALE: float = 4.0
+
+## Raycast-Pick-Radien (m) fuer das Klick-Targeting.
+const SHIP_PICK_RADIUS: float = 4.5
+const WRECK_PICK_RADIUS: float = 3.0
+
+## Asteroiden-Sichtgroesse (m): deterministisch aus der entity_id abge-
+## leitet (der Snapshot traegt keinen Radius — reine Kosmetik).
+const ASTEROID_MIN_RADIUS: float = 3.0
+const ASTEROID_MAX_RADIUS: float = 11.0
+
 @onready var network: NetworkNode = $Network
 ## Ungetypt (statisch Node): ServerLauncher hat keinen class_name, daher
 ## sind start_server()/stop_server() am Basistyp nicht erkennbar.
@@ -72,9 +134,17 @@ const MODS_DIR: String = "../mods"
 @onready var armor_bar: ProgressBar = $Hud/StatusPanel/ArmorBar
 @onready var hull_label: Label = $Hud/StatusPanel/HullLabel
 @onready var hull_bar: ProgressBar = $Hud/StatusPanel/HullBar
-## v0.4.2 (Prompt 4.3): Drag-and-drop-Fitting-Fenster (unsichtbar bis N).
+## v0.4.2 (Prompt 4.3): Drag-and-drop-Fitting-Fenster (unsichtbar bis I/Tab).
 ## Ungetypt: fitting_window.gd hat keinen class_name.
 @onready var fitting_window = $Hud/FittingWindow
+
+## v0.5.4 (Prompt 5.5): Asteroiden-/Wrack-Visuals, Bergbau-Strahl,
+## Ziel-Overlay und Steuerungs-Menü. Alle ungetypt (keine class_names).
+@onready var asteroids_root: Node3D = $Asteroids
+@onready var wrecks_root: Node3D = $Wrecks
+@onready var mining_beam = $MiningBeam
+@onready var aim_overlay = $Hud/AimOverlay
+@onready var controls_menu = $Hud/ControlsMenu
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -113,11 +183,44 @@ var _combat_status_until_ms: int = 0
 ## Ziel und feuert — jeder Schritt wird als "[UI-SMOKE]" geloggt.
 var _ui_smoke: bool = false
 
+## v0.5.4 (Prompt 5.5): entity_id -> Asteroiden-/Wrack-Knoten (determi-
+## nistische Kosmetik-Visuals aus dem Snapshot).
+var asteroids: Dictionary = {}
+var wrecks: Dictionary = {}
+
+## v0.5.4: Freelancer-Throttle in [-1, 1] (W/S/Joystick rampen, X = 0).
+var _throttle: float = 0.0
+
+## v0.5.4: Maus-Flug (Twin-Stick) aktiv? Dann steuert die Maus ueber das
+## Reticle (capturet), LMB feuert; sonst Tastatur + Klick-Targeting.
+var _mouse_flight_active: bool = false
+## Virtuelles Maus-Reticle in Viewport-Koordinaten (Maus-Flug).
+var _aim_reticle: Vector2 = Vector2.ZERO
+
+## v0.5.4: Orbit-Kamera (rechter Mausbutton halten + ziehen) um das
+## gefolgte Schiff; Yaw/Pitch/Distanz in Kugelkoordinaten.
+var _orbiting: bool = false
+var _orbit_yaw: float = 0.0
+var _orbit_pitch: float = 0.25
+var _orbit_distance: float = 14.0
+
 
 func _ready() -> void:
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
 	_load_mod_packs()
+	# v0.5.4 (Prompt 5.5): Steuerungs-Bindungen in die InputMap ueber-
+	# nehmen (aus user://controls.cfg oder Freelancer-Defaults) — muss
+	# vor dem ersten _process-/Input-Poll laufen.
+	CONTROLS.ensure_loaded()
+	# v0.1.5.5 (Prompt 5.6): Sprache aus der Controls-Konfig holen und
+	# Locale-Basis + Mod-Overlays sicherstellen. `get_option` faellt auf
+	# DEFAULT_OPTIONS ("de") zurueck; die Mod-Liste liefert die Bridge
+	# (dieselbe validierte Rust-Quelle wie der Server). Laeuft NACH den
+	# Kind-_ready()s (die koennen t() bereits lazy ausgeloest haben) —
+	# ensure_loaded ist idempotent und zieht die Overlays hier nach.
+	LOCALES.set_language(str(CONTROLS.get_option("language")))
+	LOCALES.ensure_loaded(network.get_loaded_mods())
 	network.connected.connect(_on_connected)
 	network.disconnected.connect(_on_disconnected)
 	network.world_snapshot_received.connect(_on_world_snapshot)
@@ -193,54 +296,444 @@ func _load_mod_packs() -> void:
 
 
 func _process(delta: float) -> void:
-	_send_flight_input_if_connected()
-	_update_chase_camera(delta)
+	_handle_gameplay_actions()
+	_send_flight_input_if_connected(delta)
+	_update_orbit_state()
+	if _orbiting:
+		_update_orbit_camera()
+	else:
+		_update_chase_camera(delta)
+	_update_mining_beam()
+	_update_aim_overlay()
 	_update_hud()
 
 
-## Leitet den aus den gedueckten Tasten gebildeten 6-DOF-Input pro Frame
-## an den Server weiter. Der Server legt ihn in einen Einzel-Slot pro
-## Client ("letzter Wert gewinnt", siehe net.rs) und wendet ihn genau
-## einmal pro Tick an - jedes Frame senden ist daher korrekt und deckt
-## Tastentaps zwischen zwei Ticks lueckenlos ab.
-func _send_flight_input_if_connected() -> void:
-	# v0.4.2: solange das Fitting-Fenster offen ist, wird kein Flug-Input
-	# gesendet (das Fenster ist modal — Flugtasten sollen nicht ins
-	# Schiff laufen, waehrend gefittet wird).
+## v0.5.4 (Prompt 5.5): verarbeitete Einmal-Aktionen aus der
+## konfigurierbaren Belegung (Steuerungs-Menü, F1). Laeuft pro Frame;
+## solange ein modales Fenster offen ist, wird nichts verarbeitet.
+func _handle_gameplay_actions() -> void:
+	# F1 toggelt das Steuerungs-Menü (ueberall, auch aus dem Fitting).
+	if CONTROLS.is_action_just_pressed("open_controls_menu"):
+		if controls_menu.visible:
+			controls_menu.close_menu()
+		elif not fitting_window.visible:
+			_set_mouse_flight(false)
+			controls_menu.open_menu()
+		return
+	if controls_menu.visible:
+		return
+	if CONTROLS.is_action_just_pressed("toggle_fitting"):
+		_toggle_fitting_window()
 	if fitting_window.visible:
+		return
+	if CONTROLS.is_action_just_pressed("toggle_mouse_flight"):
+		_set_mouse_flight(not _mouse_flight_active)
+	if CONTROLS.is_action_just_pressed("target_nearest"):
+		_lock_nearest_target(-1)
+	if CONTROLS.is_action_just_pressed("target_next"):
+		_lock_nearest_target(network.get_locked_target())
+	if CONTROLS.is_action_just_pressed("toggle_mining"):
+		_toggle_mining()
+	if CONTROLS.is_action_just_pressed("engine_kill"):
+		_throttle = 0.0
+	if CONTROLS.is_action_just_pressed("fire"):
+		if network.fire_weapons():
+			print("RageSpace: Feuerbefehl gesendet (Salve).")
+		else:
+			push_warning("RageSpace: Feuerbefehl nicht gesendet (keine Verbindung?).")
+
+
+## Leitet den 6-DOF-Input pro Frame an den Server weiter. Der Server
+## legt ihn in einen Einzel-Slot pro Client ("letzter Wert gewinnt",
+## siehe net.rs) und wendet ihn genau einmal pro Tick an — jedes Frame
+## senden ist daher korrekt und deckt Tastentaps zwischen zwei Ticks
+## lueckenlos ab. Bleibt das Senden aus (modales Fenster offen),
+## entfernt der Server den Slot pro Tick und wendet dann von selbst
+## Null-Input an (das Schiff gleitet aus) — genau das gewollte Modell
+## fuer das Steuerungs-Menü: kein veralteter Schub aus dem Spiel.
+func _send_flight_input_if_connected(delta: float) -> void:
+	# v0.4.2/v0.5.4: solange ein modales Fenster offen ist, wird kein
+	# Flug-Input gesendet (Fitting/Steuerung soll nicht ins Schiff
+	# laufen); der Server applied in diesem Fall automatisch Null-Input.
+	if fitting_window.visible or controls_menu.visible:
 		return
 	if not network.is_server_connected():
 		return
 	var thrust := Vector3.ZERO
 	var rotation_input := Vector3.ZERO
-	# Schub/Seitenschub/Hoehe (lokal: -Z vorwaerts, +X steuerbord, +Y oben).
-	if Input.is_key_pressed(KEY_W):
-		thrust.z -= 1.0
-	if Input.is_key_pressed(KEY_S):
-		thrust.z += 1.0
-	if Input.is_key_pressed(KEY_A):
+
+	# --- Schub (Freelancer-Throttle; lokal: -Z vorwaerts). ---
+	# W/S rampen `_throttle` in [-1, 1]; der linke Joystick-Stick setzt
+	# den Vorschub waehrend des Ausschlags direkt analog (Twin-Stick)
+	# und schreibt den Wert zurueck (Throttle bleibt danach erhalten).
+	if CONTROLS.is_action_pressed("throttle_up"):
+		_throttle = minf(_throttle + THROTTLE_RATE * delta, 1.0)
+	if CONTROLS.is_action_pressed("throttle_down"):
+		_throttle = maxf(_throttle - THROTTLE_RATE * delta, -1.0)
+	var joy_throttle := CONTROLS.get_axis_strength("joy_throttle")
+	if abs(joy_throttle) > 0.0:
+		_throttle = clampf(joy_throttle, -1.0, 1.0)
+	thrust.z -= _throttle
+
+	# --- Seitenschub/Hoehe (digital; +X steuerbord, +Y oben). ---
+	if CONTROLS.is_action_pressed("strafe_left"):
 		thrust.x -= 1.0
-	if Input.is_key_pressed(KEY_D):
+	if CONTROLS.is_action_pressed("strafe_right"):
 		thrust.x += 1.0
-	if Input.is_key_pressed(KEY_R):
+	if CONTROLS.is_action_pressed("strafe_up"):
 		thrust.y += 1.0
-	if Input.is_key_pressed(KEY_F):
+	if CONTROLS.is_action_pressed("strafe_down"):
 		thrust.y -= 1.0
-	# Nick/Gier/Roll (Vorzeichen gem. ragespace_shared::physics: positives
-	# Gier dreht die Nase backbord, positives Roll rollt backbord).
-	if Input.is_key_pressed(KEY_UP):
-		rotation_input.x += 1.0
-	if Input.is_key_pressed(KEY_DOWN):
-		rotation_input.x -= 1.0
-	if Input.is_key_pressed(KEY_LEFT):
-		rotation_input.y += 1.0
-	if Input.is_key_pressed(KEY_RIGHT):
-		rotation_input.y -= 1.0
-	if Input.is_key_pressed(KEY_Q):
+
+	# --- Nick/Gier/Roll (Vorzeichen gem. ragespace_shared::physics:
+	# positives Gier dreht die Nase backbord, positives Roll rollt
+	# backbord). Im Maus-Flug steuert das Reticle Nick/Gier. ---
+	if _mouse_flight_active:
+		rotation_input += _mouse_steering()
+	else:
+		if CONTROLS.is_action_pressed("pitch_up"):
+			rotation_input.x += 1.0
+		if CONTROLS.is_action_pressed("pitch_down"):
+			rotation_input.x -= 1.0
+		if CONTROLS.is_action_pressed("yaw_left"):
+			rotation_input.y += 1.0
+		if CONTROLS.is_action_pressed("yaw_right"):
+			rotation_input.y -= 1.0
+	if CONTROLS.is_action_pressed("roll_left"):
 		rotation_input.z += 1.0
-	if Input.is_key_pressed(KEY_E):
+	if CONTROLS.is_action_pressed("roll_right"):
 		rotation_input.z -= 1.0
+	# Twin-Stick (Deadzone via CONTROLS-Konfig): linker Stick X = Roll,
+	# rechter Stick = Nick/Gier — additiv, auch im Maus-Flug.
+	rotation_input.z += CONTROLS.get_axis_strength("joy_roll")
+	rotation_input.x += CONTROLS.get_axis_strength("joy_pitch")
+	rotation_input.y += CONTROLS.get_axis_strength("joy_yaw")
+
+	# Serverseitig wird nicht begrenzt: hier auf [-1, 1] klemmen,
+	# damit Maus + Joystick + Tastatur sich nicht unkontrolluell
+	# uebersteuern.
+	thrust = thrust.clamp(Vector3(-1.0, -1.0, -1.0), Vector3(1.0, 1.0, 1.0))
+	rotation_input = rotation_input.clamp(Vector3(-1.0, -1.0, -1.0), Vector3(1.0, 1.0, 1.0))
 	network.send_flight_input(thrust, rotation_input)
+
+
+# ---------------------------------------------------------------------------
+# v0.5.4 (Prompt 5.5): Freelancer-Steuerung — Maus-Flug (Twin-Stick),
+# Orbit-Kamera, Bergbau-Strahl und Ziel-Overlay.
+# ---------------------------------------------------------------------------
+
+## Maus-Flug-Steuervektor: Offset des virtuellen Reticles zum
+## Viewport-Zentrum -> Nick/Gier-Input. Volle Auslenkung (Offset 1.0) *
+## Empfindlichkeit * MOUSE_STEER_SCALE ergibt Rotation 1.0; innerhalb der
+## Maus-Deadzone (Option `mouse_deadzone`) wird nicht gesteuert.
+func _mouse_steering() -> Vector3:
+	var viewport_size := get_viewport().get_visible_rect().size
+	var center := viewport_size * 0.5
+	if center.x <= 0.0 or center.y <= 0.0:
+		return Vector3.ZERO
+	var offset := (_aim_reticle - center) / center # [-1, 1] pro Achse
+	if offset.length() < float(CONTROLS.get_option("mouse_deadzone")):
+		return Vector3.ZERO
+	var sensitivity := float(CONTROLS.get_option("mouse_sensitivity")) * MOUSE_STEER_SCALE
+	# Maus oben (offset.y < 0) -> Nase hoch (rotation.x +); `invert_y` dreht.
+	var invert := -1.0 if bool(CONTROLS.get_option("invert_y")) else 1.0
+	return Vector3(-offset.y * sensitivity * invert, -offset.x * sensitivity, 0.0)
+
+
+## Maus-Flug (Twin-Stick) ein/aus. Aktiv => die Maus wird capturet
+## (MOUSE_MODE_CAPTURED) und steuert ueber das Reticle, LMB feuert.
+## Inaktiv => Tastatur-/Pfeil-Steuerung, LMB pickt Ziele per Raycast.
+## Modale Fenster (Fitting/Steuerung) rufen das ebenfalls auf.
+func _set_mouse_flight(active: bool) -> void:
+	if active == _mouse_flight_active:
+		return
+	_mouse_flight_active = active
+	if active:
+		_aim_reticle = get_viewport().get_mouse_position()
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		print("RageSpace: Maus-Flug AKTIV (Leertaste = aus, LMB = Feuer).")
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		print("RageSpace: Maus-Flug AUS (Tastatur-Steuerung).")
+
+
+## Verschiebt das (virtuelle) Maus-Reticle waehrend des Maus-Flugs;
+## begrenzt auf den Viewport mit Randabstand (Margin).
+func _update_aim_reticle(relative: Vector2) -> void:
+	var viewport_size := get_viewport().get_visible_rect().size
+	var margin := 30.0
+	_aim_reticle.x = clampf(_aim_reticle.x + relative.x, margin, maxf(margin, viewport_size.x - margin))
+	_aim_reticle.y = clampf(_aim_reticle.y + relative.y, margin, maxf(margin, viewport_size.y - margin))
+
+
+## Orbit-Kamera-Modus verwalten: RMB halten = Orbit um das gefolgte
+## Schiff; loslassen = zurueck zur (gegaetteten) Verfolgekamera.
+func _update_orbit_state() -> void:
+	var want_orbit := CONTROLS.is_action_pressed("orbit_camera") and followed_ship != null
+	if want_orbit and not _orbiting:
+		_start_orbit()
+	elif not want_orbit:
+		_orbiting = false
+
+
+## Initialisiert Yaw/Pitch/Distanz aus der aktuellen Kameraposition
+## relativ zum Schiff — sanfter Übergang von der Verfolgekamera.
+func _start_orbit() -> void:
+	_orbiting = true
+	if followed_ship == null:
+		return
+	var offset: Vector3 = camera.global_position - followed_ship.global_position
+	var length := offset.length()
+	if length < 0.001:
+		_orbit_distance = CAMERA_OFFSET.z
+		_orbit_yaw = 0.0
+		_orbit_pitch = 0.25
+		return
+	_orbit_distance = clampf(length, ORBIT_MIN_DIST, ORBIT_MAX_DIST)
+	_orbit_pitch = clampf(asin(clampf(offset.y / length, -1.0, 1.0)), -1.45, 1.45)
+	_orbit_yaw = atan2(offset.x, offset.z)
+
+
+## Positioniert die Kamera kugelkoordinaten-basiert um das gefolgte
+## Schiff (Yaw/Pitch/Distanz); Blick stets zum Schiff.
+func _update_orbit_camera() -> void:
+	if followed_ship == null:
+		_orbiting = false
+		return
+	var target: Vector3 = followed_ship.global_position
+	var cos_pitch := cos(_orbit_pitch)
+	var direction := Vector3(cos_pitch * sin(_orbit_yaw), sin(_orbit_pitch), cos_pitch * cos(_orbit_yaw))
+	camera.global_position = target + direction * _orbit_distance
+	camera.look_at(target, Vector3.UP)
+
+
+## Bergbau-Strahl: kosmetischer Puls-Zylinder vom eigenen Schiff zum
+## abgebauten Asteroiden. Nur wenn aktiv + Ziel ein Asteroid ist; die
+## Autoritaet liegt beim Server (start_mining/stop_mining).
+func _update_mining_beam() -> void:
+	if mining_beam == null:
+		return
+	var show_beam := false
+	if _mining_active and followed_ship != null:
+		var locked_id := network.get_locked_target()
+		if locked_id >= 0 and _is_asteroid(locked_id):
+			var target_pos = _find_entity_position(locked_id)
+			if target_pos != null:
+				mining_beam.update_beam(followed_ship.global_position, target_pos, true)
+				show_beam = true
+	if not show_beam:
+		mining_beam.update_beam(Vector3.ZERO, Vector3.ZERO, false)
+
+
+## true, wenn `entity_id` ein Asteroid aus dem letzten Snapshot ist
+## (Bergbau nur auf Asteroiden; der Server prueft das autoritativ).
+func _is_asteroid(entity_id: int) -> bool:
+	for entry in _last_snapshot.get("asteroids", []):
+		if int(entry.get("entity_id", -1)) == entity_id:
+			return true
+	return false
+
+
+## Ziel-Overlay pro Frame speisen: Maus-Flug-Reticle, Flugrichtungs-
+## Vektor (wohin das Schiff fliegt) und Ziel-Backen um den Lock.
+func _update_aim_overlay() -> void:
+	if aim_overlay == null:
+		return
+	aim_overlay.aim_active = _mouse_flight_active
+	aim_overlay.reticle_pos = _aim_reticle
+	# Flugrichtungs-Vektor: nur bei nennenswertem Tempo sichtbar.
+	var show_flight := false
+	if followed_ship != null:
+		var velocity: Vector3 = followed_ship.velocity
+		if velocity.length() > 0.5:
+			var ship_screen: Vector2 = camera.unproject_position(followed_ship.global_position)
+			var ahead_screen: Vector2 = camera.unproject_position(
+				followed_ship.global_position + velocity.normalized() * 60.0)
+			aim_overlay.flight_dir_start = ship_screen
+			aim_overlay.flight_dir_end = ahead_screen
+			show_flight = true
+	aim_overlay.flight_dir_visible = show_flight
+	# Ziel-Backen um das gesperrte Ziel (Schiff/Asteroid/Wrack).
+	var locked_id := network.get_locked_target()
+	aim_overlay.target_locked = false
+	if locked_id >= 0:
+		var target_pos = _find_entity_position(locked_id)
+		if target_pos != null:
+			aim_overlay.target_screen_pos = camera.unproject_position(target_pos)
+			aim_overlay.target_locked = true
+	aim_overlay.queue_redraw()
+
+
+## Linksklick-Targeting: Raycast von der Kamera durch die Cursor-
+## Position; pickt das naechste Schiff / einen Asteroiden / ein Wrack
+## (Kugel-Intersection — die Visuals haben keine Collision-Shapes).
+func _pick_target_at_cursor() -> void:
+	if not network.is_server_connected():
+		return
+	var mouse_pos := get_viewport().get_mouse_position()
+	var ray_origin := camera.project_ray_origin(mouse_pos)
+	var ray_dir := camera.project_ray_normal(mouse_pos)
+	var best_id := -1
+	var best_dist := INF
+	for entity_id in ships:
+		var ship_node = ships[entity_id]
+		if ship_node == null or not is_instance_valid(ship_node) or entity_id == own_entity_id:
+			continue
+		var hit := _ray_sphere(ray_origin, ray_dir, ship_node.global_position, SHIP_PICK_RADIUS)
+		if hit >= 0.0 and hit < best_dist:
+			best_dist = hit
+			best_id = entity_id
+	for entity_id in asteroids:
+		var ast = asteroids[entity_id]
+		if ast == null or not is_instance_valid(ast):
+			continue
+		var hit := _ray_sphere(ray_origin, ray_dir, ast.global_position, _asteroid_radius(entity_id))
+		if hit >= 0.0 and hit < best_dist:
+			best_dist = hit
+			best_id = entity_id
+	for entity_id in wrecks:
+		var wr = wrecks[entity_id]
+		if wr == null or not is_instance_valid(wr):
+			continue
+		var hit := _ray_sphere(ray_origin, ray_dir, wr.global_position, WRECK_PICK_RADIUS)
+		if hit >= 0.0 and hit < best_dist:
+			best_dist = hit
+			best_id = entity_id
+	if best_id < 0:
+		print("RageSpace: Kein Ziel unter dem Cursor.")
+		return
+	if network.lock_target(best_id):
+		print("RageSpace: Ziel per Klick gesperrt: entity_id=%d." % best_id)
+	else:
+		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % best_id)
+
+
+## Ray-Kugel-Intersection (`ray_dir` normiert): gibt die Distanz zum
+## ersten Treffer zurueck, -1 wenn kein Treffer vor dem Ursprung.
+func _ray_sphere(ray_origin: Vector3, ray_dir: Vector3, center: Vector3, radius: float) -> float:
+	var oc := ray_origin - center
+	var half_b := oc.dot(ray_dir)
+	var c := oc.length_squared() - radius * radius
+	var disc := half_b * half_b - c
+	if disc < 0.0:
+		return -1.0
+	var sq := sqrt(disc)
+	var t := -half_b - sq
+	if t < 0.0:
+		t = -half_b + sq
+	if t < 0.0:
+		return -1.0
+	return t
+
+
+## Deterministischer Pseudo-Zufall (0..1) aus einer entity_id — fuer
+## stabile Asteroiden-Groessen/Form ohne Snapshot-Radius (reine Kosmetik).
+func _hash01(entity_id: int) -> float:
+	var x := entity_id * 1103515245 + 12345
+	x = posmod(x, 2147483647)
+	return float(x % 10000) / 10000.0
+
+
+## Asteroiden-Radius in Metern (deterministisch aus der entity_id).
+func _asteroid_radius(entity_id: int) -> float:
+	return lerpf(ASTEROID_MIN_RADIUS, ASTEROID_MAX_RADIUS, _hash01(entity_id))
+
+
+## Asteroiden-Skalvektor: Radius * deterministische Form-Streuung *
+## HP-Verhaeltnis (schrumpft sichtbar, waehrend der Asteroid abgebaut wird).
+func _asteroid_scale(entity_id: int, hp_ratio: float) -> Vector3:
+	var radius := _asteroid_radius(entity_id)
+	return Vector3(
+		radius * lerpf(0.75, 1.25, _hash01(entity_id + 7)),
+		radius * lerpf(0.75, 1.25, _hash01(entity_id + 13)),
+		radius * lerpf(0.75, 1.25, _hash01(entity_id + 29))
+	) * hp_ratio
+
+
+## Spawnet ein Asteroiden-Visual (facettierter, unregelmassiger
+## Grauellipsoid) unter $Asteroids; `hp_ratio` skaliert die Groesse.
+func _spawn_asteroid(entity_id: int, pos: Vector3, hp_ratio: float) -> void:
+	var mesh := SphereMesh.new()
+	mesh.radius = 1.0
+	mesh.height = 2.0
+	mesh.radial_segments = 8
+	mesh.rings = 6
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.46, 0.43, 0.39)
+	mat.roughness = 1.0
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.scale = _asteroid_scale(entity_id, hp_ratio)
+	asteroids_root.add_child(mi)
+	mi.global_position = pos
+	asteroids[entity_id] = mi
+
+
+## Spawnet ein Wrack-Visual (dunkler, metallischer Klotz, deterministisch
+## tumblende Rotation) unter $Wrecks.
+func _spawn_wreck(entity_id: int, pos: Vector3) -> void:
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(3.0, 2.0, 5.0)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.30, 0.30, 0.33)
+	mat.roughness = 0.85
+	mat.metallic = 0.4
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.rotation = Vector3(
+		_hash01(entity_id + 3) * TAU,
+		_hash01(entity_id + 11) * TAU,
+		_hash01(entity_id + 29) * TAU)
+	wrecks_root.add_child(mi)
+	mi.global_position = pos
+	wrecks[entity_id] = mi
+
+
+## Spiegelt die Asteroiden-Liste des Snapshots (Spawn/Move/Despawn).
+## versaesselt/abgebaute Asteroiden (nicht mehr im Snapshot) verschwinden.
+func _sync_asteroids(list: Array) -> void:
+	var seen := {}
+	for entry in list:
+		var entity_id := int(entry.get("entity_id", -1))
+		if entity_id < 0:
+			continue
+		var pos: Vector3 = entry.get("position", Vector3.ZERO)
+		var hp_ratio := 1.0
+		var max_hp := float(entry.get("max_hp", 0.0))
+		if max_hp > 0.0:
+			hp_ratio = clampf(float(entry.get("hp", 0.0)) / max_hp, 0.2, 1.0)
+		if asteroids.has(entity_id):
+			var node = asteroids[entity_id]
+			node.global_position = pos
+			node.scale = _asteroid_scale(entity_id, hp_ratio)
+		else:
+			_spawn_asteroid(entity_id, pos, hp_ratio)
+		seen[entity_id] = true
+	for entity_id in asteroids.keys():
+		if not seen.has(entity_id):
+			asteroids[entity_id].queue_free()
+			asteroids.erase(entity_id)
+
+
+## Spiegelt die Wrack-Liste des Snapshots (Spawn/Move/Despawn).
+func _sync_wrecks(list: Array) -> void:
+	var seen := {}
+	for entry in list:
+		var entity_id := int(entry.get("entity_id", -1))
+		if entity_id < 0:
+			continue
+		var pos: Vector3 = entry.get("position", Vector3.ZERO)
+		if wrecks.has(entity_id):
+			wrecks[entity_id].global_position = pos
+		else:
+			_spawn_wreck(entity_id, pos)
+		seen[entity_id] = true
+	for entity_id in wrecks.keys():
+		if not seen.has(entity_id):
+			wrecks[entity_id].queue_free()
+			wrecks.erase(entity_id)
 
 
 ## Verfolgekamera: hinter (+Z) und ueber (+Y) dem Schiff, mit dessen
@@ -263,39 +756,46 @@ func _update_chase_camera(delta: float) -> void:
 ## Schiffsanzahl, Tempo/Position des gefolgten Schiffs, Ziel-Lock,
 ## Kampf-Statuszeile + Tastenuebersicht; dazu die Statusbalken fuer
 ## Schild/Panzerung/Rumpf des eigenen Schiffs (v0.4.2, Prompt 4.3).
+## v0.1.5.5 (Prompt 5.6): alle Zeilen laufen durch `LOCALES.t` — pro
+## Frame in der AKTUELLEN Sprache (ein Sprachwechsel wirkt ab dem
+## naechsten Frame, kein UI-Neuaufbau noetig).
 func _update_hud() -> void:
 	var connection_state: String
 	if network.is_server_connected():
-		connection_state = "verbunden (eigene entity_id=%d)" % own_entity_id
+		connection_state = LOCALES.t("hud.connected", [own_entity_id])
 	else:
-		connection_state = "NICHT verbunden (ENTER = verbinden/trennen)"
+		connection_state = LOCALES.t("hud.disconnected")
+	var flight_mode := (
+		LOCALES.t("hud.mode_mouse_flight") if _mouse_flight_active else LOCALES.t("hud.mode_keyboard")
+	)
 	var lines: PackedStringArray = [
-		"RageSpace v0.4.2 - Kampf & Fitting",
-		"Verbindung: %s" % connection_state,
-		"Schiffe im Snapshot: %d" % ships.size(),
+		LOCALES.t("hud.title"),
+		LOCALES.t("hud.connection", [connection_state]),
+		LOCALES.t("hud.entities", [ships.size(), asteroids.size(), wrecks.size()]),
+		LOCALES.t("hud.control_mode", [flight_mode, int(round(_throttle * 100.0))]),
 	]
 	if followed_ship != null:
 		lines.append(
-			"Gefolgt: %s | %.1f m/s | (%.1f, %.1f, %.1f)"
-			% [
+			LOCALES.t("hud.followed", [
 				followed_ship.template_id,
 				followed_ship.velocity.length(),
 				followed_ship.global_position.x,
 				followed_ship.global_position.y,
 				followed_ship.global_position.z,
-			]
+			])
 		)
 	# v0.4.2: Ziel-Lock-Zeile (client-lokaler Zustand der Bridge).
 	var locked_id: int = network.get_locked_target()
 	if locked_id >= 0:
-		lines.append("Ziel-Lock: entity_id=%d%s" % [locked_id, _target_distance_text(locked_id)])
+		lines.append(LOCALES.t("hud.target_lock", [locked_id, _target_distance_text(locked_id)]))
 	else:
-		lines.append("Ziel-Lock: kein Ziel (T = naechstgelegenes, Y = wechseln)")
+		lines.append(LOCALES.t("hud.target_none"))
 	# v0.4.2: Kampf-Statuszeile (nur solange gueltig, 4 s).
 	if _combat_status != "" and Time.get_ticks_msec() < _combat_status_until_ms:
 		lines.append(_combat_status)
-	lines.append("W/S Schub | A/D Seitenschub | R/F hoch/runter | Pfeile Nick/Gier | Q/E Roll")
-	lines.append("T/Y Ziel | G Feuer | B Bergbau | N Fitting | ESC/Fenster zu")
+	lines.append(LOCALES.t("hud.keys_flight"))
+	lines.append(LOCALES.t("hud.keys_camera"))
+	lines.append(LOCALES.t("hud.keys_actions"))
 	info_label.text = "\n".join(lines)
 	_update_status_bars()
 
@@ -316,11 +816,11 @@ func _target_distance_text(target_entity_id: int) -> String:
 ## Snapshot-Eintrag des eigenen Schiffs ("—" falls noch keiner da ist).
 func _update_status_bars() -> void:
 	if _own_hp.is_empty():
-		shield_label.text = "Schild: —"
+		shield_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.shield_label")])
 		shield_bar.value = 0.0
-		armor_label.text = "Panzerung: —"
+		armor_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.armor_label")])
 		armor_bar.value = 0.0
-		hull_label.text = "Rumpf: —"
+		hull_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.hull_label")])
 		hull_bar.value = 0.0
 		return
 	var shield_hp := float(_own_hp.get("shield_hp", 0.0))
@@ -329,11 +829,11 @@ func _update_status_bars() -> void:
 	var armor_max := float(_own_hp.get("max_armor_hp", 0.0))
 	var hull_hp := float(_own_hp.get("hull_hp", 0.0))
 	var hull_max := float(_own_hp.get("max_hull_hp", 0.0))
-	shield_label.text = "Schild: %.0f / %.0f" % [shield_hp, shield_max]
+	shield_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.shield_label"), shield_hp, shield_max])
 	shield_bar.value = shield_hp / shield_max if shield_max > 0.0 else 0.0
-	armor_label.text = "Panzerung: %.0f / %.0f" % [armor_hp, armor_max]
+	armor_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.armor_label"), armor_hp, armor_max])
 	armor_bar.value = armor_hp / armor_max if armor_max > 0.0 else 0.0
-	hull_label.text = "Rumpf: %.0f / %.0f" % [hull_hp, hull_max]
+	hull_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.hull_label"), hull_hp, hull_max])
 	hull_bar.value = hull_hp / hull_max if hull_max > 0.0 else 0.0
 
 
@@ -366,36 +866,62 @@ func _try_connect(attempt: int) -> void:
 	_schedule_connect_attempt(attempt + 1, CONNECT_RETRY_INTERVAL_S)
 
 
-## v0.4.2 (Prompt 4.3): ENTER togglet die Verbindung (bzw. schliesst das
-## Fitting-Fenster), ESC schliesst das Fenster, T/Y zielen, G feuert, B
-## toggelt den Bergbau, N oeffnet/schliesst das Fitting-Fenster.
+## v0.5.4 (Prompt 5.5): Maus-Events (Reticle-Motion im Maus-Flug,
+## Orbit-Drag, Mausrad-Zoom/Throttle, Linksklick-Targeting) + die
+## systemnahen Tasten ENTER (Verbindung) und ESC (Fenster zu). Die
+## Spiel-Aktionen (Feuer, Ziel, Bergbau, ...) werden pro Frame in
+## `_handle_gameplay_actions` abgefragt — nicht mehr hier.
 func _unhandled_input(event: InputEvent) -> void:
-	if not (event is InputEventKey) or not event.pressed or event.echo:
+	# Das modale Steuerungs-Menü hat das Eingabe-Fokus (es markiert
+	# Events als handled); main reagiert solange auf nichts.
+	if controls_menu.visible:
 		return
-	match event.keycode:
-		KEY_ENTER:
-			if fitting_window.visible:
-				fitting_window.close_window()
-			elif network.is_server_connected():
-				network.disconnect_from_server()
-			else:
-				network.connect_to_server()
-		KEY_ESCAPE:
-			if fitting_window.visible:
-				fitting_window.close_window()
-		KEY_N:
-			_toggle_fitting_window()
-		KEY_T:
-			_lock_nearest_target(-1)
-		KEY_Y:
-			_lock_nearest_target(network.get_locked_target())
-		KEY_G:
-			if network.fire_weapons():
-				print("RageSpace: Feuerbefehl gesendet (Salve).")
-			else:
-				push_warning("RageSpace: Feuerbefehl nicht gesendet (keine Verbindung?).")
-		KEY_B:
-			_toggle_mining()
+	# System-Tasten (ENTER/ESC) — auch bei offenem Fitting-Fenster.
+	if event is InputEventKey and event.pressed and not event.echo:
+		match (event as InputEventKey).keycode:
+			KEY_ENTER:
+				if fitting_window.visible:
+					fitting_window.close_window()
+				elif network.is_server_connected():
+					network.disconnect_from_server()
+				else:
+					network.connect_to_server()
+			KEY_ESCAPE:
+				if fitting_window.visible:
+					fitting_window.close_window()
+		return
+	# Das (modale) Fitting-Fenster frisst die Maus ohnehin ueber sein
+	# GUI; hier zusaetzlich absichernd keine Flug-/Kamera-Steuerung.
+	if fitting_window.visible:
+		return
+	if event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if _mouse_flight_active:
+			_update_aim_reticle(motion.relative)
+			return
+		if CONTROLS.is_action_pressed("orbit_camera"):
+			_orbit_yaw -= motion.relative.x * ORBIT_ROTATE_SPEED
+			_orbit_pitch = clampf(_orbit_pitch - motion.relative.y * ORBIT_ROTATE_SPEED, -1.45, 1.45)
+		return
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if not button.pressed:
+			return
+		match button.button_index:
+			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+				var direction := 1.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+				if bool(CONTROLS.get_option("wheel_controls_throttle")):
+					_throttle = clampf(_throttle + direction * WHEEL_THROTTLE_STEP, -1.0, 1.0)
+				elif _orbiting:
+					# Zoom: Orbit-Distanz anpassen (die Kamera wird pro Frame
+					# aus Yaw/Pitch/Distanz neu aufgebaut — nicht manuell setzen).
+					_orbit_distance = clampf(_orbit_distance - direction * WHEEL_ZOOM_STEP, ORBIT_MIN_DIST, ORBIT_MAX_DIST)
+			MOUSE_BUTTON_LEFT:
+				# Linksklick: Ziel unter dem Cursor sperren (Raycast). Im
+				# Maus-Flug feuert LMB (fire-Action) statt zu picken.
+				if not _mouse_flight_active:
+					_pick_target_at_cursor()
+		return
 
 
 func _on_connected() -> void:
@@ -434,6 +960,8 @@ func _log_loaded_mods() -> void:
 
 func _on_disconnected() -> void:
 	print("RageSpace: keine Verbindung zum Server.")
+	# v0.5.4: Maus-Zugriff zurueckgeben, falls der Maus-Flug lief.
+	_set_mouse_flight(false)
 	_clear_ships()
 
 
@@ -473,6 +1001,12 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 			ships.erase(entity_id)
 			print("RageSpace: Schiff entity_id=%d entfernt." % entity_id)
 
+	# v0.5.4 (Prompt 5.5): Asteroiden- und Wrack-Visuals aus dem Snapshot
+	# spiegeln (Spawn/Despawn unter $Asteroids/$Wrecks; deterministische
+	# Kosmetik-Groesse, da der Snapshot keinen Radius traegt).
+	_sync_asteroids(snapshot.get("asteroids", []))
+	_sync_wrecks(snapshot.get("wrecks", []))
+
 	# Kamera-Ziel: eigenes Schiff bevorzugen (entity_id == Client-ID),
 	# sonst das erste im Snapshot (Einzelspieler-Szenario).
 	if ships.has(own_entity_id):
@@ -509,6 +1043,17 @@ func _clear_ships() -> void:
 	_own_hp = {}
 	_mining_active = false
 	_combat_status = ""
+	# v0.5.4: Asteroiden-/Wrack-Visuals entfernen, Throttle/Strahl
+	# zuruecksetzen (die Welt ist leer, bis wieder Snapshots eintreffen).
+	for entity_id in asteroids.keys():
+		asteroids[entity_id].queue_free()
+	asteroids.clear()
+	for entity_id in wrecks.keys():
+		wrecks[entity_id].queue_free()
+	wrecks.clear()
+	_throttle = 0.0
+	if mining_beam != null:
+		mining_beam.visible = false
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +1117,9 @@ func _find_entity_position(entity_id: int):
 	for entry in _last_snapshot.get("asteroids", []):
 		if int(entry.get("entity_id", -1)) == entity_id:
 			return entry.get("position", Vector3.ZERO)
+	for entry in _last_snapshot.get("wrecks", []):
+		if int(entry.get("entity_id", -1)) == entity_id:
+			return entry.get("position", Vector3.ZERO)
 	return null
 
 
@@ -595,7 +1143,7 @@ func _toggle_mining() -> void:
 		print("RageSpace: Bergbau gestoppt.")
 		return
 	if network.get_locked_target() < 0:
-		print("RageSpace: Bergbau braucht ein Ziel (T/Y druecken, Asteroid sperren).")
+		print("RageSpace: Bergbau braucht ein Ziel (T/Y oder Linksklick — Asteroid sperren).")
 		return
 	_mining_active = network.start_mining()
 	if _mining_active:
@@ -604,8 +1152,9 @@ func _toggle_mining() -> void:
 		push_warning("RageSpace: Bergbau-Start fehlgeschlagen.")
 
 
-## N-Taste: Fitting-Fenster fuer das Template des gefolgten Schiffs
-## ein/aus (Drag-and-drop, siehe scripts/fitting_window.gd).
+## I/Tab-Taste: Fitting-Fenster fuer das Template des gefolgten Schiffs
+## ein/aus (Drag-and-drop, siehe scripts/fitting_window.gd). v0.5.4:
+## schaltet den Maus-Flug ab, damit die Maus im Fenster frei ist.
 func _toggle_fitting_window() -> void:
 	if fitting_window.visible:
 		fitting_window.close_window()
@@ -613,7 +1162,10 @@ func _toggle_fitting_window() -> void:
 	if followed_ship == null:
 		print("RageSpace: Kein Schiff im Snapshot — Fitting-Fenster nicht oeffenbar.")
 		return
+	_set_mouse_flight(false)
 	fitting_window.open_window(str(followed_ship.template_id))
+
+
 ## Serverantwort auf send_fitting (Bridge-Signal fitting_result_received).
 ## Leitet das Ergebnis an das Fitting-Fenster weiter (Statuszeile).
 func _on_fitting_result(success: bool, message: String) -> void:
@@ -628,7 +1180,10 @@ func _on_fitting_result(success: bool, message: String) -> void:
 ## Zeigt die Meldung 4 s lang im HUD.
 func _on_combat_result(success: bool, message: String) -> void:
 	print("RageSpace: CombatResult ok=%s (%s)." % [success, message])
-	_combat_status = "Kampf: %s" % message
+	# v0.1.5.5 (Prompt 5.6): nur der sichtbare Prefix kommt aus der
+	# Locale-Tabelle; `message` selbst ist ein Server-Text und bleibt
+	# bewusst Deutsch (das Wire-Protokoll traegt keine Locale-Codes).
+	_combat_status = LOCALES.t("hud.combat", [message])
 	_combat_status_until_ms = Time.get_ticks_msec() + 4000
 	if not success and _mining_active:
 		# Das Signal traegt keinen Befehls-Typ: konservativ das lokale

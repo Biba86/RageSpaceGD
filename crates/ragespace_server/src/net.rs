@@ -91,6 +91,8 @@ use ragespace_shared::{
     GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, ZoneKind, PROTOCOL_ID,
 };
 
+use ragespace_shared::locales::LocaleCatalog;
+
 use crate::admin;
 use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
 use crate::persistence::SharedStore;
@@ -157,6 +159,13 @@ pub struct ServerRunConfig {
     /// Modul-ID hier nach (Masse, Slot-Typ, Powergrid/CPU/Capacitor).
     /// Eigener Besitz, damit [`run`] unabhängig von `main` lebt.
     pub catalog: GameCatalog,
+    /// v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis +
+    /// Mod-Overlays) für den Admin-Endpunkt `GET /api/locales/{lang}`
+    /// (siehe [`crate::admin`]). Unveränderlicher Eigenbesitz als `Arc`
+    /// (wie [`catalog`]), damit [`run`] unabhängig von `main` lebt; in
+    /// `main` fail-fast aus `assets_data/locales/` + `mods/*/locales/`
+    /// geladen (Mod-Reihenfolge wie der Spielkatalog).
+    pub locales: Arc<LocaleCatalog>,
     /// v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt
     /// (Spielerkonten: Credits/Inventar/letztes gültiges Fitting +
     /// Markt-Orders; siehe [`crate::persistence`]). Wird mit dem
@@ -243,12 +252,18 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     let admin_handle = match cfg.admin_bind_addr {
         Some(bind_addr) => match admin::spawn(
             bind_addr,
-            Arc::clone(&admin_state),
-            Arc::clone(&world_store),
-            Arc::new(cfg.catalog.clone()),
-            admin_command_tx,
-            cfg.shutdown_flag.clone(),
-            cfg.bound_admin_addr_tx.clone(),
+            // v0.1.5.5 (Prompt 5.6): Abhängigkeiten als Struktur
+            // gebündelt (Clippy `too_many_arguments`: 8/7) — gleiches
+            // Muster wie `MessageContext` weiter unten.
+            admin::AdminSpawnDeps {
+                state: Arc::clone(&admin_state),
+                world_store: Arc::clone(&world_store),
+                catalog: Arc::new(cfg.catalog.clone()),
+                locales: Arc::clone(&cfg.locales),
+                admin_command_tx,
+                shutdown_flag: cfg.shutdown_flag.clone(),
+                bound_addr_tx: cfg.bound_admin_addr_tx.clone(),
+            },
         ) {
             Ok(handle) => Some(handle),
             Err(err) => {
@@ -1364,6 +1379,19 @@ mod tests {
             .expect("assets_data/ muss parsebar sein")
     }
 
+    /// v0.1.5.5 (Prompt 5.6): Echte Lokalisierungstabellen aus
+    /// `assets_data/locales/` + `mods/*/locales/` — gleicher Pfad wie
+    /// `test_catalog`, CWD-unabhängig über `CARGO_MANIFEST_DIR`.
+    fn test_locales() -> Arc<LocaleCatalog> {
+        Arc::new(
+            LocaleCatalog::load_from_dir_with_mods(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+            )
+            .expect("assets_data/locales muss parsebar sein"),
+        )
+    }
+
     #[test]
     fn server_init_und_drei_ticks_ohne_panik() {
         // Port 0 -> das OS vergibt einen freien ephemeren Port
@@ -1380,6 +1408,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (Admin-API).
+            locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
         };
@@ -1406,6 +1436,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (Admin-API).
+            locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
         };
@@ -1435,6 +1467,8 @@ mod tests {
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
             catalog: test_catalog(),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (Admin-API).
+            locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
         };

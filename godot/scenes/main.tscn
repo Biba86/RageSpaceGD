@@ -1,10 +1,13 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=10 format=3]
 
 [ext_resource type="Script" path="res://scenes/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/server_launcher.gd" id="2_launcher"]
 [ext_resource type="Script" path="res://scripts/space_environment.gd" id="3_env"]
 [ext_resource type="Script" path="res://scripts/starfield.gd" id="4_starfield"]
 [ext_resource type="Script" path="res://scripts/fitting_window.gd" id="5_fitting"]
+[ext_resource type="Script" path="res://scripts/aim_overlay.gd" id="6_aim"]
+[ext_resource type="Script" path="res://scenes/controls_menu.gd" id="7_menu"]
+[ext_resource type="Script" path="res://scripts/mining_beam.gd" id="8_beam"]
 
 [sub_resource type="LabelSettings" id="ls_hud"]
 font_size = 15
@@ -38,6 +41,13 @@ current = true
 
 [node name="Ships" type="Node3D" parent="."]
 
+[node name="Asteroids" type="Node3D" parent="."]
+
+[node name="Wrecks" type="Node3D" parent="."]
+
+[node name="MiningBeam" type="Node3D" parent="."]
+script = ExtResource("8_beam")
+
 [node name="Hud" type="CanvasLayer" parent="."]
 
 [node name="InfoLabel" type="Label" parent="Hud"]
@@ -46,7 +56,7 @@ offset_top = 12.0
 offset_right = 980.0
 offset_bottom = 330.0
 label_settings = SubResource("ls_hud")
-text = "RageSpace v0.4.2 - starte ..."
+text = ""
 
 [node name="StatusPanel" type="VBoxContainer" parent="Hud"]
 offset_left = 16.0
@@ -57,7 +67,7 @@ theme_override_constants/separation = 2
 
 [node name="ShieldLabel" type="Label" parent="Hud/StatusPanel"]
 label_settings = SubResource("ls_hud")
-text = "Schild"
+text = ""
 
 [node name="ShieldBar" type="ProgressBar" parent="Hud/StatusPanel"]
 custom_minimum_size = Vector2(320, 16)
@@ -66,7 +76,7 @@ show_percentage = false
 
 [node name="ArmorLabel" type="Label" parent="Hud/StatusPanel"]
 label_settings = SubResource("ls_hud")
-text = "Panzerung"
+text = ""
 
 [node name="ArmorBar" type="ProgressBar" parent="Hud/StatusPanel"]
 custom_minimum_size = Vector2(320, 16)
@@ -75,12 +85,21 @@ show_percentage = false
 
 [node name="HullLabel" type="Label" parent="Hud/StatusPanel"]
 label_settings = SubResource("ls_hud")
-text = "Rumpf"
+text = ""
 
 [node name="HullBar" type="ProgressBar" parent="Hud/StatusPanel"]
 custom_minimum_size = Vector2(320, 16)
 max_value = 1.0
 show_percentage = false
+
+[node name="AimOverlay" type="Control" parent="Hud"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("6_aim")
 
 [node name="FittingWindow" type="Control" parent="Hud"]
 anchors_preset = 15
@@ -91,3 +110,13 @@ grow_vertical = 2
 mouse_filter = 0
 visible = false
 script = ExtResource("5_fitting")
+
+[node name="ControlsMenu" type="Control" parent="Hud"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+visible = false
+script = ExtResource("7_menu")

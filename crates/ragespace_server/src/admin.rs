@@ -20,12 +20,13 @@
 //! | Methode | Pfad | Antwort |
 //! |---------|------|---------|
 //! | `GET` | `/` | Eingebettetes HTML-Dashboard (v0.5.2) |
-//! | `GET` | `/api/health` | `{"status":"ok","version":"v0.5.3","uptime_secs":<f64>}` |
+//! | `GET` | `/api/health` | `{"status":"ok","version":"v0.1.5.5","uptime_secs":<f64>}` |
 //! | `GET` | `/api/stats` | `{"tick_hz":30,"actual_tick_hz":<f64>,"total_ticks":<u64>,"connected_clients":<usize>}` |
 //! | `GET` | `/api/players` | Live-Client-Liste + Anzahl (v0.5.2) |
 //! | `POST` | `/api/players/{client_id}/kick` | Kick-Kommando in den Tick-Loop reihen (v0.5.2) |
 //! | `GET` | `/api/sectors` | Sternsysteme mit Zonen + Sprungtoren (statisch, v0.5.2) |
 //! | `GET` | `/api/mods` | Geladene Mod-Manifeste, inkl. deaktivierter (statisch, v0.5.3) |
+//! | `GET` | `/api/locales/{lang}` | Lokalisierungstabelle der Sprache (DE-Basis + Mod-Overlays; `404` bei unbekannter Sprache; v0.1.5.5) |
 //! | `POST` | `/api/broadcast` | Server-Meldung an alle Clients (JSON-Body `{"message":<str>}`; v0.5.2) |
 //! | `GET` | `/api/world/economy` | Ökonomie-Konfiguration (v0.5.2) |
 //! | `PUT` | `/api/world/economy` | Ökonomie-Konfiguration ersetzen (JSON-Body; v0.5.2) |
@@ -52,7 +53,14 @@
 //! `mods/*/mod.ron` geladenen Mod-Manifeste ([`GameCatalog::loaded_mods`],
 //! deterministisch nach `(load_order, id)`); das Dashboard zeigt sie als
 //! eigene Sektion.
+//! v0.1.5.5 (Prompt 5.6): `GET /api/locales/{lang}` liefert die
+//! Lokalisierungstabellen aus [`LocaleCatalog`] (Basis
+//! `assets_data/locales/`, per-Key-Fallback auf Deutsch, Mod-Overlays
+//! aus `mods/*/locales/`); unbekannte Sprachen antworten `404`. Das
+//! Dashboard hat einen DE/EN-Umschalter (localStorage) und holt sich
+//! seine Übersetzungen über denselben Endpunkt.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -69,13 +77,16 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
+use ragespace_shared::locales::LocaleCatalog;
 use ragespace_shared::{EconomyConfig, GameCatalog, ModManifest, ZoneKind};
 
 use crate::net::TICK_HZ;
 use crate::persistence::{HangarRecord, OrderRecord, PlayerRecord, SharedStore, StoreError};
 
 /// Server-Version, wie sie die Telemetrie-Endpunkte melden.
-pub const SERVER_VERSION: &str = "v0.5.3";
+/// v0.1.5.5 (Prompt 5.6): DE/EN-Lokalisierung für Client-UI und dieses
+/// Dashboard (`GET /api/locales/{lang}`).
+pub const SERVER_VERSION: &str = "v0.1.5.5";
 
 /// Standard-Bind-Adresse des Admin-Web-Backends (Produktion, siehe `main.rs`).
 /// v0.3.1 (Prompt 3.2): per CLI `--admin-addr` oder Env-Var
@@ -181,12 +192,43 @@ pub struct AdminContext {
     /// v0.5.3 (Prompt 5.4): enthält zusätzlich die Mod-Manifeste
     /// (`loaded_mods`) für `GET /api/mods`.
     pub catalog: Arc<GameCatalog>,
+    /// v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis +
+    /// Mod-Overlays) für `GET /api/locales/{lang}`. Unveränderlich nach
+    /// dem Laden (Fail-fast in `main`), daher `Arc` ohne Locking.
+    pub locales: Arc<LocaleCatalog>,
     /// v0.5.2 (Prompt 5.3): Kommandokanal zum Tick-Loop (Kick/
     /// Broadcast); geschlossen, sobald der Tick-Loop sein Ende
     /// erreicht hat (dann antworten die Live-Endpunkte mit `503`).
     pub admin_command_tx: mpsc::Sender<AdminCommand>,
     /// Gemeinsames Shutdown-Flag; `None`, falls der Server ohne Flag läuft.
     pub shutdown_flag: Option<Arc<AtomicBool>>,
+}
+
+/// v0.1.5.5 (Prompt 5.6): Bundelt die Abhängigkeiten von [`spawn`].
+///
+/// Mit `locales` wäre die Signatur von [`spawn`] auf 8 Argumente
+/// angewachsen und hätte das clippy-Schwella für `too_many_arguments`
+/// (7) überschritten; die Struktur folgt dem Muster von
+/// `MessageContext` in [`crate::net`] und hält die Signatur schlank.
+pub struct AdminSpawnDeps {
+    /// Geteilter Telemetrie-Zustand (von `net::run` erzeugt).
+    pub state: SharedAdminState,
+    /// v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt.
+    pub world_store: SharedStore,
+    /// v0.5.2 (Prompt 5.3): Statischer Spielkatalog (`/api/sectors`,
+    /// `/api/mods`).
+    pub catalog: Arc<GameCatalog>,
+    /// v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen
+    /// (`/api/locales/{lang}`).
+    pub locales: Arc<LocaleCatalog>,
+    /// v0.5.2 (Prompt 5.3): Kommandokanal zum Tick-Loop (Kick/
+    /// Broadcast).
+    pub admin_command_tx: mpsc::Sender<AdminCommand>,
+    /// Gemeinsames Shutdown-Flag; `None`, falls der Server ohne Flag läuft.
+    pub shutdown_flag: Option<Arc<AtomicBool>>,
+    /// v0.1.4: Kanal für die tatsächlich gebundene Admin-Adresse
+    /// (bei Port `0` vom OS vergeben).
+    pub bound_addr_tx: Option<mpsc::Sender<SocketAddr>>,
 }
 /// Handle zum Admin-Server-Thread (aus [`crate::net::run`] gehalten).
 ///
@@ -241,15 +283,25 @@ impl Drop for AdminHandle {
 /// v0.5.2 (Prompt 5.3): `catalog` (statischer Spielkatalog für
 /// `GET /api/sectors`) und `admin_command_tx` (Kommandokanal zum
 /// Tick-Loop für Kick/Broadcast) ergänzen den Kontext.
+/// v0.1.5.5 (Prompt 5.6): `locales` (Lokalisierungstabellen für
+/// `GET /api/locales/{lang}`) ergänzt den Kontext — ab hier als
+/// [`AdminSpawnDeps`]-Struktur gebündelt (Clippy
+/// `too_many_arguments`: 8/7), gleiches Muster wie `MessageContext`
+/// in [`crate::net`].
 pub fn spawn(
     bind_addr: SocketAddr,
-    state: SharedAdminState,
-    world_store: SharedStore,
-    catalog: Arc<GameCatalog>,
-    admin_command_tx: mpsc::Sender<AdminCommand>,
-    shutdown_flag: Option<Arc<AtomicBool>>,
-    bound_addr_tx: Option<mpsc::Sender<SocketAddr>>,
+    deps: AdminSpawnDeps,
 ) -> Result<AdminHandle, Box<dyn std::error::Error>> {
+    // Argumente entpacken — der übrige Körper bleibt damit unverändert.
+    let AdminSpawnDeps {
+        state,
+        world_store,
+        catalog,
+        locales,
+        admin_command_tx,
+        shutdown_flag,
+        bound_addr_tx,
+    } = deps;
     let std_listener = std::net::TcpListener::bind(bind_addr)?;
     std_listener.set_nonblocking(true)?;
     let bound_addr = std_listener.local_addr()?;
@@ -263,6 +315,7 @@ pub fn spawn(
         state,
         world_store,
         catalog,
+        locales,
         admin_command_tx,
         shutdown_flag,
     };
@@ -306,6 +359,9 @@ pub fn spawn(
                     .route("/api/sectors", get(sectors))
                     // v0.5.3 (Prompt 5.4): Mod-Manifeste (statisch).
                     .route("/api/mods", get(mods))
+                    // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen
+                    // (statisch, DE-Basis + Mod-Overlays).
+                    .route("/api/locales/{lang}", get(locales_table))
                     .route("/api/broadcast", post(broadcast))
                     .route("/api/control/shutdown", post(control_shutdown))
                     // v0.5.1 (Prompt 5.2): Welt-Endpunkte (SQLite-Store).
@@ -373,6 +429,9 @@ struct StatusResponse {
 /// braucht. Zeigt Health/Stats, die Live-Client-Liste, die Sektor-
 /// Übersicht, Ökonomie und Hangar; Kick/Broadcast/Economy-PUT sind
 /// per Formular bedienbar.
+/// v0.1.5.5 (Prompt 5.6): DE/EN-Umschalter — die Übersetzungen
+/// kommen aus `GET /api/locales/{lang}` (dieselben Tabellen wie der
+/// Godot-Client), die Auswahl liegt in `localStorage`.
 const DASHBOARD_HTML: &str = r#"<!doctype html>
 <html lang="de">
 <head>
@@ -385,34 +444,36 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
  th, td { border: 1px solid #2c3640; padding: .25rem .6rem; text-align: left; }
  th { background: #1a2129; }
  button { background: #24405c; color: #d8e0e8; border: 1px solid #3a5a7a; padding: .2rem .7rem; cursor: pointer; }
- input { background: #101418; color: #d8e0e8; border: 1px solid #3a5a7a; padding: .2rem .4rem; }
+ input, select { background: #101418; color: #d8e0e8; border: 1px solid #3a5a7a; padding: .2rem .4rem; }
  #status { color: #8aa; margin-left: .6rem; font-size: .9rem; }
+ #langbar { margin-top: .4rem; font-size: .9rem; }
 </style>
 </head>
 <body>
-<h1>RageSpace Admin-Dashboard <span id="status"></span></h1>
+<h1><span data-i18n="admin.title">RageSpace Admin-Dashboard</span> <span id="status" data-i18n="admin.auto_refresh">(auto-refresh 2s)</span></h1>
+<div id="langbar"><label><span data-i18n="admin.language">Sprache</span> <select id="lang"><option value="de">DE</option><option value="en">EN</option></select></label></div>
 
-<h2>Health &amp; Stats</h2>
+<h2 data-i18n="admin.section_health">Health &amp; Stats</h2>
 <pre id="health"></pre>
 
-<h2>Spieler (live)</h2>
-<table id="players"><thead><tr><th>Client-ID</th><th>Schiff</th><th>System</th><th>Zone</th><th></th></tr></thead><tbody></tbody></table>
+<h2 data-i18n="admin.section_players">Spieler (live)</h2>
+<table id="players"><thead><tr><th data-i18n="admin.th.client_id">Client-ID</th><th data-i18n="admin.th.ship">Schiff</th><th data-i18n="admin.th.system">System</th><th data-i18n="admin.th.zone">Zone</th><th></th></tr></thead><tbody></tbody></table>
 
-<h2>Sektoren</h2>
+<h2 data-i18n="admin.section_sectors">Sektoren</h2>
 <pre id="sectors"></pre>
 
-<h2>Mods</h2>
-<table id="mods"><thead><tr><th>ID</th><th>Name</th><th>Version</th><th>Autor</th><th>Reihenfolge</th><th>Aktiv</th></tr></thead><tbody></tbody></table>
+<h2 data-i18n="admin.section_mods">Mods</h2>
+<table id="mods"><thead><tr><th data-i18n="admin.th.mod_id">ID</th><th data-i18n="admin.th.mod_name">Name</th><th data-i18n="admin.th.mod_version">Version</th><th data-i18n="admin.th.mod_author">Autor</th><th data-i18n="admin.th.mod_order">Reihenfolge</th><th data-i18n="admin.th.mod_enabled">Aktiv</th></tr></thead><tbody></tbody></table>
 
-<h2>Ökonomie</h2>
+<h2 data-i18n="admin.section_economy">Ökonomie</h2>
 <form id="econ"></form>
 <pre id="economy"></pre>
 
-<h2>Hangar</h2>
-<table id="hangar"><thead><tr><th>Spieler</th><th>Station</th><th>Item</th><th>Menge</th></tr></thead><tbody></tbody></table>
+<h2 data-i18n="admin.section_hangar">Hangar</h2>
+<table id="hangar"><thead><tr><th data-i18n="admin.th.player">Spieler</th><th data-i18n="admin.th.station">Station</th><th data-i18n="admin.th.item">Item</th><th data-i18n="admin.th.quantity">Menge</th></tr></thead><tbody></tbody></table>
 
-<h2>Broadcast</h2>
-<form id="broadcast"><input id="bc-msg" size="48" placeholder="Nachricht"> <button>Senden</button></form>
+<h2 data-i18n="admin.section_broadcast">Broadcast</h2>
+<form id="broadcast"><input id="bc-msg" size="48" placeholder="Nachricht" data-i18n-ph="admin.broadcast_placeholder"> <button data-i18n="admin.broadcast_send">Senden</button></form>
 
 <script>
 async function api(path, opts) {
@@ -424,20 +485,33 @@ async function api(path, opts) {
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+// v0.1.5.5 (Prompt 5.6): Lokalisierung — Tabelle kommt aus
+// `GET /api/locales/{lang}`, unbekannter Key fällt auf sich selbst
+// zurück (sichtbar statt still verschwinden).
+let T = {};
+let lang = 'de';
+function t(k) { return T[k] !== undefined ? T[k] : k; }
+function applyI18n() {
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
+  document.documentElement.lang = lang;
+}
+
 async function refreshHealth() {
   const h = await api('/api/health');
   const s = await api('/api/stats');
   document.getElementById('health').textContent =
-    'version: ' + h.version + '\nuptime:  ' + h.uptime_secs.toFixed(1) + 's' +
-    '\nticks:   ' + s.total_ticks + ' (' + s.actual_tick_hz.toFixed(1) + ' Hz)' +
-    '\nclients: ' + s.connected_clients;
+    t('admin.health_version') + ' ' + h.version + '\n' +
+    t('admin.health_uptime') + ' ' + h.uptime_secs.toFixed(1) + 's' + '\n' +
+    t('admin.health_ticks') + ' ' + s.total_ticks + ' (' + s.actual_tick_hz.toFixed(1) + ' Hz)' + '\n' +
+    t('admin.health_clients') + ' ' + s.connected_clients;
 }
 async function refreshPlayers() {
   const p = await api('/api/players');
   const rows = p.clients.map(c =>
     '<tr><td>' + c.client_id + '</td><td>' + esc(c.ship_template_id || '-') + '</td>' +
     '<td>' + esc(c.system_id) + '</td><td>' + esc(c.zone_id) + '</td>' +
-    '<td><button data-kick="' + c.client_id + '">Kick</button></td></tr>').join('');
+    '<td><button data-kick="' + c.client_id + '">' + esc(t('admin.th.kick')) + '</button></td></tr>').join('');
   document.querySelector('#players tbody').innerHTML = rows;
 }
 async function refreshSectors() {
@@ -452,7 +526,7 @@ async function refreshMods() {
   const rows = await api('/api/mods');
   document.querySelector('#mods tbody').innerHTML = rows.map(m =>
     '<tr><td>' + esc(m.id) + '</td><td>' + esc(m.name) + '</td><td>' + esc(m.version) + '</td>' +
-    '<td>' + esc(m.author || '-') + '</td><td>' + m.load_order + '</td><td>' + (m.enabled ? 'ja' : 'nein') + '</td></tr>').join('');
+    '<td>' + esc(m.author || '-') + '</td><td>' + m.load_order + '</td><td>' + esc(m.enabled ? t('admin.enabled_yes') : t('admin.enabled_no')) + '</td></tr>').join('');
 }
 async function refreshEconomy() {
   const e = await api('/api/world/economy');
@@ -461,7 +535,7 @@ async function refreshEconomy() {
     'broker_fee_percent <input name="broker_fee_percent" value="' + e.broker_fee_percent + '"> ' +
     'sales_tax_percent <input name="sales_tax_percent" value="' + e.sales_tax_percent + '"> ' +
     'starting_credits <input name="starting_credits" value="' + e.starting_credits + '"> ' +
-    '<button>Übernehmen</button>';
+    '<button>' + esc(t('admin.economy_apply')) + '</button>';
 }
 async function refreshHangar() {
   const rows = await api('/api/world/hangar');
@@ -496,9 +570,24 @@ document.getElementById('econ').addEventListener('submit', async ev => {
   } catch (e) { alert(e.message); }
   refreshEconomy();
 });
-refreshHealth(); refreshPlayers(); refreshSectors(); refreshEconomy(); refreshHangar(); refreshMods();
+// v0.1.5.5 (Prompt 5.6): Sprachwahl (localStorage) + Initialisierung.
+// Fällt auf die Browser-Sprache zurück, dann auf Deutsch.
+async function refreshAll() {
+  await Promise.all([refreshHealth(), refreshPlayers(), refreshSectors(), refreshEconomy(), refreshHangar(), refreshMods()]);
+}
+async function setLang(l) {
+  lang = (l === 'en') ? 'en' : 'de';
+  localStorage.setItem('ragespace_lang', lang);
+  document.getElementById('lang').value = lang;
+  try { T = await api('/api/locales/' + lang); } catch (e) { T = {}; }
+  applyI18n();
+  await refreshAll();
+}
+document.getElementById('lang').addEventListener('change', ev => setLang(ev.target.value));
+const savedLang = localStorage.getItem('ragespace_lang');
+const navLang = String(navigator.language || 'de').slice(0, 2).toLowerCase();
+setLang(savedLang === 'de' || savedLang === 'en' ? savedLang : (navLang === 'en' ? 'en' : 'de'));
 setInterval(function () { refreshHealth(); refreshPlayers(); refreshHangar(); }, 2000);
-document.getElementById('status').textContent = '(auto-refresh 2s)';
 </script>
 </body>
 </html>"#;
@@ -857,6 +946,24 @@ async fn sectors(State(ctx): State<AdminContext>) -> Json<Vec<SectorRow>> {
 /// deren Inhalt **nicht** angewendet wurde).
 async fn mods(State(ctx): State<AdminContext>) -> Json<Vec<ModManifest>> {
     Json(ctx.catalog.loaded_mods.clone())
+}
+
+/// `GET /api/locales/{lang}` — Lokalisierungstabelle der Sprache
+/// (v0.1.5.5, Prompt 5.6): Basis `assets_data/locales/<lang>.json`,
+/// per-Key-Fallback auf [`ragespace_shared::DEFAULT_LANGUAGE`] (`"de"`),
+/// Mod-Overlays aus `mods/*/locales/<lang>.json`
+/// ([`LocaleCatalog::effective_table`]). Unbekannte Sprachen -> `404`
+/// mit [`ErrorResponse`].
+async fn locales_table(
+    State(ctx): State<AdminContext>,
+    Path(lang): Path<String>,
+) -> Result<Json<BTreeMap<String, String>>, (StatusCode, Json<ErrorResponse>)> {
+    ctx.locales.effective_table(&lang).map(Json).ok_or((
+        StatusCode::NOT_FOUND,
+        Json(ErrorResponse {
+            error: format!("Unbekannte Sprache: '{lang}'"),
+        }),
+    ))
 }
 
 /// `GET /api/world/economy` — aktuelle Ökonomie-Konfiguration

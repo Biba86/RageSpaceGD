@@ -7,6 +7,8 @@
 //! v0.5.3 (Prompt 5.4): Der Test-Katalog wird mit
 //! `load_from_dir_with_mods` geladen — `GET /api/mods` muss das
 //! Beispiel-Mod aus `mods/example_mod/` des Repos liefern.
+//! v0.1.5.5 (Prompt 5.6): `GET /api/locales/{lang}` wird geprüft —
+//! DE/EN-Tabelle mit Mod-Overlay-Key, unbekannte Sprache -> 404.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -101,6 +103,16 @@ fn admin_api_health_stats_und_shutdown() {
                 concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
             )
             .expect("assets_data/ + mods/ muss parsebar sein"),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis
+            // + Mod-Overlays) für `GET /api/locales/{lang}` — echte
+            // Assets, CWD-unabhängig über `CARGO_MANIFEST_DIR`.
+            locales: Arc::new(
+                ragespace_shared::LocaleCatalog::load_from_dir_with_mods(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+                )
+                .expect("assets_data/locales muss parsebar sein"),
+            ),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB (parallel-
             // test-sicher, keine DB-Dateien im Repo).
             world_store: Arc::new(
@@ -128,7 +140,7 @@ fn admin_api_health_stats_und_shutdown() {
     let health: Value = serde_json::from_str(&body).expect("Health-Antwort muss JSON sein");
     assert_eq!(health["status"], "ok");
     assert_eq!(
-        SERVER_VERSION, "v0.5.3",
+        SERVER_VERSION, "v0.1.5.5",
         "SERVER_VERSION-Konstante stimmt nicht"
     );
     assert_eq!(health["version"], SERVER_VERSION);
@@ -226,6 +238,43 @@ fn admin_api_health_stats_und_shutdown() {
     assert_eq!(example["version"], "0.1.0");
     assert_eq!(example["enabled"], true);
     assert_eq!(example["load_order"], 10);
+
+    // GET /api/locales/{lang} — Lokalisierungstabellen (v0.1.5.5,
+    // Prompt 5.6): DE- und EN-Tabelle enthalten die Basis-Keys UND den
+    // Mod-Overlay-Key aus mods/example_mod/locales/ (beide Sprachen).
+    for lang in ["de", "en"] {
+        let (status, body) =
+            http_request(admin_addr, &format!("GET /api/locales/{lang} HTTP/1.1"), "");
+        assert_eq!(
+            status, 200,
+            "GET /api/locales/{lang} muss 200 liefern, Body: {body}"
+        );
+        let table: Value = serde_json::from_str(&body).expect("Locale-Antwort muss JSON sein");
+        assert!(
+            table["hud.title"].as_str().is_some(),
+            "{lang}: hud.title fehlt in der Tabelle"
+        );
+        assert!(
+            table["admin.th.kick"].as_str().is_some(),
+            "{lang}: admin.th.kick fehlt in der Tabelle"
+        );
+        assert!(
+            table["example_mod.greeting"].as_str().is_some(),
+            "{lang}: Mod-Overlay-Key example_mod.greeting fehlt (Overlay greift nicht)"
+        );
+    }
+
+    // GET /api/locales/{lang} — unbekannte Sprache: 404 + Fehler-JSON.
+    let (status, body) = http_request(admin_addr, "GET /api/locales/fr HTTP/1.1", "");
+    assert_eq!(
+        status, 404,
+        "Unbekannte Sprache muss 404 liefern, Body: {body}"
+    );
+    let value: Value = serde_json::from_str(&body).expect("Fehler-Antwort muss JSON sein");
+    assert!(
+        value["error"].as_str().is_some(),
+        "404-Antwort braucht ein 'error'-Feld: {body}"
+    );
 
     // POST /api/players/{client_id}/kick — unbekannte ID: das Kommando
     // wird eingereiht; der Tick-Loop trennt ins Leere (renet 2.0:

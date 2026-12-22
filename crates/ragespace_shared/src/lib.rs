@@ -26,6 +26,13 @@
 //!   v0.5.3 (Prompt 5.4): [`ModManifest`] (`mods/<ordner>/mod.ron`) und
 //!   [`GameCatalog::load_from_dir_with_mods`] overlayt aktivierte Mods auf
 //!   den Basiskatalog (Registry: [`GameCatalog::loaded_mods`]).
+//! - [`locales`] (Prompt 5.6, v0.1.5.5): Lokalisierungstabellen der UI
+//!   (`assets_data/locales/de.json` + `en.json`, flache JSON-Objekte) als
+//!   [`LocaleCatalog`]; `mods/<mod_id>/locales/<lang>.json` werden mit
+//!   denselben Mod-Regeln wie [`GameCatalog`] überlagert
+//!   (`(load_order, id)`, letzter gewinnt pro Schlüssel) und pro Schlüssel
+//!   auf Deutsch zurückgefallen ([`LocaleCatalog::get`],
+//!   [`LocaleCatalog::effective_table`]).
 //! - [`physics`] (Schritt 2.2): deterministische 6-DOF-Flugphysik auf
 //!   Basis von `glam` (`Vec3`/`Quat`) — [`ShipPhysicsState`],
 //!   [`step_ship_physics`] und der Steuer-Input [`FlightInput`];
@@ -48,6 +55,7 @@
 pub mod codec;
 pub mod combat;
 pub mod fitting;
+pub mod locales;
 pub mod messages;
 pub mod physics;
 pub mod protocol;
@@ -56,6 +64,7 @@ pub mod templates;
 pub use codec::{decode, encode};
 pub use combat::{apply_damage, DamageOutcome, ShipCombatState};
 pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFitting};
+pub use locales::{LocaleCatalog, LocaleError, DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES};
 pub use messages::{
     AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WreckSnapshot,
 };

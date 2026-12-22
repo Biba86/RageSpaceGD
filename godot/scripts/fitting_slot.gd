@@ -10,6 +10,8 @@ extends Button
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie ship.gd).
 
+const LOCALES := preload("res://scripts/locales.gd")
+
 ## Feuert, wenn ein Modul auf diesen Slot gedroppt wurde.
 signal slot_dropped(category: String, index: int, entry: Dictionary)
 ## Feuert, wenn der Slot per Rechtsklick geräumt wurde.
@@ -46,9 +48,12 @@ func clear_slot() -> void:
 
 
 func _refresh() -> void:
+	# v0.1.5.5 (Prompt 5.6): "(frei)" kommt aus den Locale-Tabellen.
+	# Die Kategorie-Kurznamen (High/Mid/Low) sind technische Bezeichner
+	# (wie der Bridge-`slot_type_name`) und bleiben sprachneutral.
 	var prefix := "%d. %s: " % [slot_index + 1, category.capitalize()]
 	if entry.is_empty():
-		text = prefix + "(frei)"
+		text = prefix + LOCALES.t("fitting.slot_free")
 		modulate = Color(1, 1, 1, 0.55)
 	else:
 		text = prefix + "%s [%s]" % [entry.get("name", "?"), entry.get("module_kind", "?")]

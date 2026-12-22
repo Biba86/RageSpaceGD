@@ -193,6 +193,16 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
                 "/../../assets_data"
             ))
             .expect("assets_data/ muss parsebar sein"),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis
+            // + Mod-Overlays) für `GET /api/locales/{lang}` — echte
+            // Assets, CWD-unabhängig über `CARGO_MANIFEST_DIR`.
+            locales: Arc::new(
+                ragespace_shared::LocaleCatalog::load_from_dir_with_mods(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+                )
+                .expect("assets_data/locales muss parsebar sein"),
+            ),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB (parallel-
             // test-sicher, keine DB-Dateien im Repo).
             world_store: Arc::new(

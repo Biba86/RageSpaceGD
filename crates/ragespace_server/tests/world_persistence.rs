@@ -103,6 +103,16 @@ fn udp_flow_legt_konto_an_und_persistiert_fitting() {
                 "/../../assets_data"
             ))
             .expect("assets_data/ muss parsebar sein"),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis
+            // + Mod-Overlays) für `GET /api/locales/{lang}` — echte
+            // Assets, CWD-unabhängig über `CARGO_MANIFEST_DIR`.
+            locales: Arc::new(
+                ragespace_shared::LocaleCatalog::load_from_dir_with_mods(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+                )
+                .expect("assets_data/locales muss parsebar sein"),
+            ),
             world_store: store_for_server,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
@@ -274,6 +284,16 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
                 "/../../assets_data"
             ))
             .expect("assets_data/ muss parsebar sein"),
+            // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis
+            // + Mod-Overlays) für `GET /api/locales/{lang}` — echte
+            // Assets, CWD-unabhängig über `CARGO_MANIFEST_DIR`.
+            locales: Arc::new(
+                ragespace_shared::LocaleCatalog::load_from_dir_with_mods(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+                )
+                .expect("assets_data/locales muss parsebar sein"),
+            ),
             world_store: store_for_server,
         };
         run(cfg).map_err(|err| err.to_string())

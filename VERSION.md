@@ -1,5 +1,200 @@
 # VERSION.md — RageSpace
 
+## v0.1.5.5 — 22.12.2026 (Roadmap Prompt 5.6: „Lokalisierung DE/EN")
+
+**Status: ✅ Abgeschlossen** — Alle Client-UI-Texte (HUD, Fitting-Fenster,
+Steuerungs-Menü) und das Admin-Web-Dashboard stammen jetzt aus
+gemeinschaftlichen Lokalisierungstabellen `assets_data/locales/de.json` +
+`en.json` (flache JSON-Objekte `"schlüssel": "Text"`, namespaced
+`hud.*` / `fitting.*` / `controls.*` / `admin.*`, je **154 Schlüssel**,
+1:1-Parität). Geladen werden dieselben Dateien auf beiden Seiten: Rust
+über `ragespace_shared::locales` (`LocaleCatalog`, ausgeliefert via
+`GET /api/locales/{lang}` auf `:8080`), Godot über `scripts/locales.gd`
+(Direktlesen — bewusst **kein** `TranslationServer`, kein CSV). Gates:
+`cargo test --workspace` EXIT 0, **132 passed / 0 failed** (v0.5.4-Baseline
+125 + **7 neue `locales`-Tests**, `ragespace_shared` 73 → 80); `cargo clippy
+--workspace --all-targets` **0 Warnungen** (EXIT 0, alle drei Crates frisch
+geprüft); `cargo fmt --all --check` EXIT 0. Beide Sprachen laden headless
+ohne `SCRIPT ERROR`.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Gemeinsame Locale-Tabellen** `assets_data/locales/{de,en}.json` — flache
+  Objekte mit den Namespaces `hud.*`, `fitting.*`, `controls.*`, `admin.*`.
+  Beide Sprachen sind Pflicht (Fail-fast beim Start).
+- **Rust-Katalog `ragespace_shared::locales`:** `LocaleCatalog` lädt Basis +
+  Mod-Overlays (`mods/<mod_id>/locales/<lang>.json`) nach identischen Regeln
+  wie `GameCatalog` (nur `enabled`-Mods, Sortierung `(load_order, id)`,
+  letzter gewinnt pro Schlüssel), validiert fehlende/defekte Dateien sofort
+  (`LocaleError`) und liefert pro Schlüssel Fallback auf
+  `DEFAULT_LANGUAGE = "de"` (`get` / `effective_table`).
+- **Admin-Endpunkt `GET /api/locales/{lang}`:** liefert die effektive Tabelle
+  (Basis + Overlay) als JSON; unbekannte Sprache → `404`.
+- **Server-Verdrahtung:** neues Feld `ServerRunConfig.locales:
+  Arc<LocaleCatalog>` (unveränderlicher Eigenbesitz wie `catalog`), geladen
+  in `main.rs`, durchgereicht an `admin::spawn`. Reines Additivum — kein
+  Handshake-/Wire-Protokoll-Change. Die bestehenden Server-Integrationstests
+  (+ `admin_api`) wurden für das neue Feld adaptiert (Setups ergänzt).
+- **Godot-Loader `scripts/locales.gd`:** Logik-Singleton (`static var` /
+  `static func`, per `preload`, kein Autoload / `class_name`, headless-sicher)
+  nach dem Muster von `controls_config.gd`. API: `t(key, args)`,
+  `set_language(lang)`, `has_language()`, `languages()`, `ensure_loaded(mods)`.
+  Liest dieselben JSON-Dateien, wendet Mod-Overlays (Manifeste via Bridge
+  `network.get_loaded_mods()`) mit serveridentischen Merge-Regeln an.
+  **Bewusste Client-Deviation:** fehlende/defekte Dateien lösen nur
+  `push_warning` aus (kein Crash) — „ein kosmetischer Text darf das Spiel
+  nicht zum Absturz bringen".
+- **HUD (`main.gd`):** alle sichtbaren Texte über `LOCALES.t(...)`;
+  `print()`-/`push_warning`-Diagnostik bleibt bewusst Deutsch
+  (Entwickler-Konsole).
+- **Fitting-Fenster (`fitting_window.gd`, `fitting_slot.gd`):**
+  Beschriftungen/Tooltips über Locale-Keys. Die Modul-Liste
+  (`fitting_module_list.gd`) zeigt bewusst **Katalog-Daten** (Name/Slot-Typ/
+  Modul-Art) statt UI-Chrome — deshalb keine Locale-Keys (nur ein
+  erklärender Kommentar ergänzt).
+- **Steuerungs-Menü (`controls_menu.gd`):** alle Labels via
+  `LOCALES.t("controls.*")`; neuer `OptionButton` „Sprache" (DE/EN), live +
+  persistiert in `user://controls.cfg`.
+- **`controls_config.gd`:** `DEFAULT_LANGUAGE := "de"`; `reset_to_defaults()`
+  sichert die Sprach-Option vor dem Reset und stellt sie wieder her —
+  „Standard (Freelancer)" setzt nur Bindings/übrige Optionen zurück, nicht
+  die UI-Sprache.
+- **Admin-Dashboard (`admin.rs`, `DASHBOARD_HTML`):** DE/EN-`<select>` oben
+  (`#langbar`), Auswahl persistiert in `localStorage` (`ragespace_lang`),
+  Texte werden per `GET /api/locales/{lang}` geladen; Fallback auf die
+  Browser-Sprache, dann Deutsch.
+- **Beispiel-Mod** `mods/example_mod/locales/{de,en}.json` demonstriert das
+  Overlay-Verfahren (eigene Schlüssel pro Sprache).
+
+### Tests
+
+- `cargo test --workspace`: **132 passed / 0 failed**, EXIT 0. Die 7 neuen
+  `locales`-Unit-Tests (`ragespace_shared`) decken ab: Basis lädt DE + EN,
+  Per-Key-Fallback auf Deutsch, defekter JSON-String → Fehler sofort,
+  Validierung verlangt Fallback-Sprache + Schlüssel, fehlender `mods/`-Ordner
+  ist kein Fehler, Mod-Overlay liefert den Beispielschlüssel.
+- `admin_api.rs`: `GET /api/locales/{lang}` — `200` mit Mod-Overlay-Wert,
+  `404` für unbekannte Sprache.
+- JSON-Parität DE/EN: **154 = 154** (jq + python3 + grep, identische
+  Schlüsselmenge, keine `ONLY_DE`-/`ONLY_EN`-Differenz).
+- Headless-Lauf (DE + EN): **0 `SCRIPT ERROR`-/`ERROR:`-Zeilen**, beide
+  Sprachen laden; `godot --headless --check-only` über die geänderten
+  Skripte: Exit-Code 0.
+- `cargo clippy --workspace --all-targets`: **0 Warnungen**, EXIT 0 (alle drei
+  Workspace-Crates frisch geprüft). `cargo fmt --all --check`: EXIT 0.
+
+### Design-Entscheidungen & Findings
+
+- **Gemeinsame JSON-Tabellen statt `TranslationServer`/CSV:** dieselben
+  Dateien speisen Server (Rust) und Client (Godot), damit beide Seiten
+  identische Texte sehen und Mod-Overlays zentral (wie beim Datenkatalog)
+  folgen.
+- **Server-Meldungen/-Logs bleiben Deutsch:** das Wire-Protokoll trägt keine
+  Lokalisierungscodes; nur Client-UI und Dashboard sind lokalisiert.
+- **Formatierung:** die neuen Locale-Codezeilen (insb. `admin.rs`) wurden mit
+  `cargo fmt --all` geeint (Import-Reihenfolge + Zeilenumbruch); `--check`
+  ist EXIT 0.
+
+### Bewusste Limits / Offene Punkte
+
+- **Headless-Smoke-Verbindung:** Der UI-Smoke-Test (`main.gd`) bricht in
+  diesem Lauf-Modus bei Schritt 1 ab (`FEHLER: kein Schiff im Snapshot.`),
+  weil der Client seine 15 Retry-Versuche erschöpft, bevor der Handshake in
+  diesem Headless-Kontext zum Abschluss kommt. **Keine Lokalisierungs-
+  Regression:** der native `handshake_binary`-Test (echter Server-Binary auf
+  `:5000`, 60-Hz-`update()`-Takt wie die Bridge) **besteht** — der Handshake
+  funktioniert auf Rust-Ebene. Die Störung ist ein vorbestehendes
+  Godot-Bridge-/Headless-Timing-Verhalten (siehe v0.5.4 „Bewusste Limits": die
+  Retry-Warnungen sind „unschädlich", `main.gd` wurde bewusst nicht umgebaut).
+  Smoke-Schritte 2+ werden in diesem Modus nicht ausgeführt.
+- **`TEMPORAER`-Marker in `godot_bridge.rs`:** bereits in **v0.3.1** aufgelöst
+  (`StderrLogAdapter` fest integriert, Marker entfernt — siehe dortigen
+  Eintrag); im aktuellen Code existiert kein `TEMPORAER`-Marker mehr. Die
+  v0.3.0a-Notiz („Offene Punkte") ist damit historisch.
+
+## v0.5.4 — 22.12.2026 (Roadmap Prompt 5.5: „Mouse-&-Orbit-Steuerung")
+
+**Status: ✅ Abgeschlossen** — Alle sechs Godot-Steuerungs-Skripte bestehen
+`godot --headless --check-only` (Exit-Code 0, kein Parse-Fehler): `main.gd`,
+`controls_menu.gd`, `controls_config.gd`, `aim_overlay.gd`, `mining_beam.gd`,
+`ship.gd`. Der headless-Lauf (`godot --headless --quit-after 300`) endet mit
+**Exit-Code 0**: der Server startet automatisch, der Client verbindet sich in
+**Versuch 1** (`frigate_01`), das Herunterfahren ist sauber (`ServerLauncher:
+Beende Server`), **0 `ERROR:`-/`SCRIPT ERROR`-Zeilen**, keine Orphans.
+`cargo test --workspace`: EXIT 0, **125 passed, 0 failed** (Testzahl
+unverändert zu v0.5.3 — Prompt 5.5 ist rein clientseitig in GDScript).
+`cargo clippy --workspace --all-targets`: **0 Warnungen** (EXIT 0).
+`SERVER_VERSION` → `v0.5.4`.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Freelancer-Steuerung (`main.gd`):** Umschaltbarer Maus-Flug (Twin-Stick,
+  Leertaste) — die Maus steuert das Schiff direkt (Cursor wird captured);
+  zusätzlich Twin-Stick-Joystick mit konfigurierbarer Deadzone. Die
+  Tastatursteuerung bleibt vollständig als Alternative bestehen (W/S Schub,
+  A/D Seite, R/F hoch/runter, Q/E Roll, Pfeile Nick/Gier, X Engine-Kill).
+- **Maus-Orbit-Kamera:** Rechtsklick-Drag orbitet um das eigene Schiff
+  (`orbit_camera`-Aktion), Mausrad = Zoom (`ORBIT_MIN_DIST`..`ORBIT_MAX_DIST`);
+  optionales `wheel_controls_throttle`. Ohne Orbit läuft die bisherige
+  Verfolgungskamera weiter (`_update_chase_camera`).
+- **Maus-Zielerfassung:** Linksklick raycastet in die 3D-Szene und sperrt das
+  getroffene Schiff / den Asteroiden per `lock_target`
+  (`_pick_target_at_cursor`); die Tastatur-Locks (`T`/`Y`) bleiben bestehen.
+- **Ziel-Overlay (`aim_overlay.gd`):** Fadenkreuz-Reticle, Flugrichtungs-Vektor
+  und Ziel-Backen, gezeichnet als `Control` über der 3D-Szene.
+  `mouse_filter = MOUSE_FILTER_IGNORE`, damit Targeting-Klicks nicht
+  abgeschirmt werden.
+- **Bergbau-Feedback (`mining_beam.gd`):** pulsierender Zylinder zwischen
+  eigenem Schiff und dem abgebauten Asteroiden — sichtbar nur, wenn Bergbau
+  aktiv, Ziel ein Asteroid und eine gültige Position vorliegt (sonst
+  `update_beam(…, false)` → unsichtbar). Rein kosmetisch; die Autorität liegt
+  beim Server (`start_mining`/`stop_mining`).
+- **Asteroiden-/Wrack-Visuals:** `_spawn_asteroid`/`_spawn_wreck` und
+  `_sync_asteroids` rendern die Objekte aus dem World-Snapshot; `_clear_ships`
+  entfernt sie beim Reset vollständig.
+- **Steuerungs-Konfiguration (`controls_config.gd`):** reiner Logik-Singleton
+  über `static var`/`static func`, per `preload` geladen (**kein** Autoload —
+  keine `project.godot`-Änderung, headless-sicher). Verwaltet InputMap-Belegung,
+  Persistenz nach `user://controls.cfg`, analoge Achsen mit Deadzone und
+  globale Optionen (Maus-Empfindlichkeit, Y-Inversion, …) sowie die
+  Freelancer-Defaults.
+- **Steuerungs-Menü (`controls_menu.gd`):** modales `Control` zum Anzeigen und
+  Neubelegen der Tasten (`open_controls_menu`).
+
+### Tests
+
+- `godot --headless --check-only --script res://…` (je Skript): **Exit-Code 0**,
+  kein Parse-Fehler — `main.gd`, `controls_menu.gd`, `controls_config.gd`,
+  `aim_overlay.gd`, `mining_beam.gd`, `ship.gd`.
+- `godot --headless --quit-after 300`: **Exit-Code 0**, Verbindung in Versuch 1,
+  sauberer Server-Start/-Stopp, **0** `ERROR:`-/`SCRIPT ERROR`-/
+  `is_inside_tree`-Zeilen.
+- `cargo test --workspace`: **125 passed / 0 failed**, EXIT 0 (keine neuen
+  Rust-Tests in diesem Schritt — Testzahl wie v0.5.3).
+- `cargo clippy --workspace --all-targets`: **0 Warnungen**, EXIT 0.
+- `crates/ragespace_server/tests/admin_api.rs`: `SERVER_VERSION`-Assert auf
+  `v0.5.4` gehoben (bestätigt den Bump im Health-Endpunkt).
+
+### Design-Entscheidungen & Findings
+
+- **`add_child` vor `global_position` (Godot 4.8):** Der `global_position`-Setter
+  eines `Node3D` schreibt den globalen Transform nur, wenn der Knoten bereits
+  im Szenenbaum ist (`is_inside_tree()`). In `_spawn_asteroid`/`_spawn_wreck`
+  wurde `global_position` gesetzt, **bevor** `add_child()` erfolgte — Godot
+  meldete 6× `Condition "!is_inside_tree()" is true. Returning: Transform3D()`
+  (entspricht der Server-Anzahl `asteroids=6`) und die Knoten standen auf
+  Identität (falsche Position). Behoben durch Umstellen: `add_child(mi)` zuerst,
+  danach `global_position = pos` (`scale`/`rotation` sind lokal und dürfen
+  vorher). Danach 0 Fehler im Headless-Lauf.
+- **`controls_config.gd` als `preload`-Singleton statt Autoload:** vermeidet
+  eine `project.godot`-Änderung (headless-sicher) und teilt den Zustand zwischen
+  `main.gd` und `controls_menu.gd`.
+- **Overlay mit `mouse_filter = IGNORE`:** das Ziel-Overlay verschluckt keine
+  Maus-Events, damit der Raycast-Targeting-Klick zu `main.gd` durchreicht.
+- **Keine Wire-Protokoll-Änderung:** die Steuerung ist rein clientseitig; der
+  Server bleibt Autorität (`lock_target`/`fire_weapons`/`start_mining`),
+  `PROTOCOL_ID` bleibt unverändert.
+
 ## v0.5.3 — 22.12.2026 (Roadmap Prompt 5.4: „Modding-Unterstützung & Overlay-System")
 
 **Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **125 passed,

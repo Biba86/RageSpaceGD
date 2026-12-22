@@ -2,6 +2,8 @@
 
 **Architektur:** Client-Server (Rust Dedicated Server auf `127.0.0.1:5000` + eingebettetes Admin-Web-Backend auf `127.0.0.1:8080` + Godot 4 GDExtension)
 
+**Versionsschema (Pre-Alpha):** Ab Prompt 5.6 gilt ein vierstelliges Pre-Alpha-Schema — Stufe 5 = `v0.1.5.x`, Stufe 6 = `v0.1.6.x`. Die historischen Einträge bis `v0.5.4` behalten ihre bisherigen Nummern.
+
 ---
 
 ## Der 4-Takt-Autonomie-Loop (Pflicht für jeden Entwicklungsschritt)
@@ -129,16 +131,46 @@
   - **Auto-Check:** Ein Beispiel-Mod unter `mods/example_mod/` fügt ein neues Schiff/Modul hinzu, das automatisch im Server-Katalog und im Godot-Fitting-Fenster erscheint.
   - **Historie & Report:** `VERSION.md` (`v0.5.3`) aktualisiert + Report senden.
 
-- [ ] **Prompt 5.5: Mouse-&-Orbit-Steuerung (`v0.5.4`)**
+- [x] **Prompt 5.5: Mouse-&-Orbit-Steuerung (`v0.5.4`)**
   - **Aufgabe:** Godot-Steuerung um eine Maus-Orbit-Kamera um das eigene Schiff (Rechtsklick-Drag = Orbit, Mausrad = Zoom) sowie Maus-Zielerfassung (Linksklick auf ein Schiff/einen Asteroiden im 3D-View = `lock_target`) erweitern; die Tastatur-Locks (`T`/`Y`) bleiben als Alternative bestehen.
   - **Auto-Check & Debug:** KI prüft alle GDScript-Skripte headless auf Fehler (`godot --headless --quit-after 300` ohne `SCRIPT ERROR`) und fährt `cargo test --workspace` unverändert nach, bis beides grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.5.4`) aktualisieren + Report senden.
 
-- [ ] **Prompt 5.6: Lokalisierung (DE/EN) (`v0.5.5`)**
-  - **Aufgabe:** Alle Godot-UI-Texte in Lokalisierungstabellen (`assets_data/locales/de.csv` + `en.csv`, geladen über den `TranslationServer`) auslagern und im Hauptmenü eine Sprachumschaltung anbieten; HUD-, Fitting- und Status-Texte laufen ausschließlich über Übersetzungsschlüssel. Server-Fehlermeldungen bleiben vorerst Deutsch (bewusstes Limit: das Wire-Protokoll trägt keine Lokalisierungscodes).
-  - **Auto-Check & Debug:** KI testet headless, dass beide Sprachen ohne `SCRIPT ERROR` laden und die Umschaltung alle sichtbaren Texte aktualisiert; `cargo test --workspace` bleibt grün.
-  - **Historie & Report:** `VERSION.md` (`v0.5.5`) aktualisieren + Report senden.
+- [x] **Prompt 5.6: Lokalisierung DE/EN (`v0.1.5.5`)**
+  - **Aufgabe:** Alle Client-UI-Texte (HUD, Fitting-Fenster, Steuerungs-Menü) **und** das Admin-Web-Dashboard in Lokalisierungstabellen auslagern: `assets_data/locales/de.json` + `en.json` (flache JSON-Objekte, namespaced `hud.*`/`fitting.*`/`controls.*`/`admin.*`), geladen über `ragespace_shared::locales` (JSON, **nicht** CSV/`TranslationServer`) und per `GET /api/locales/{lang}` auf `:8080` ausgeliefert. Mods können über `mods/<mod_id>/locales/<lang>.json` eigene Schlüssel overlayn (Merge-Regeln wie der Daten-Katalog: `(load_order, id)`, letzter gewinnt; pro Key Fallback auf Deutsch). Sprachumschaltung: OptionButton „Sprache“ im Steuerungs-Menü (Client, live + persistiert in `user://controls.cfg`) und DE/EN-Toggle oben rechts im Dashboard (`localStorage`). Server-Meldungen/-Logs bleiben bewusst Deutsch (das Wire-Protokoll trägt keine Lokalisierungscodes).
+  - **Auto-Check & Debug:** KI testet headless, dass beide Sprachen ohne `SCRIPT ERROR` laden und die Umschaltung alle sichtbaren Texte aktualisiert; `cargo test --workspace` bleibt grün (inkl. `GET /api/locales/{lang}`: 200 mit Mod-Overlay-Wert, 404 für unbekannte Sprache).
+  - **Historie & Report:** `VERSION.md` (`v0.1.5.5`) aktualisieren + Report senden.
 
+- [ ] **Prompt 5.7: Cruise Engine (`v0.1.5.6`)**
+  - **Aufgabe:** Neue Antriebsstufe „Cruise“ (Taste `Shift+W`): Gedrückthalten lädt die Cruise Engine auf (Ladeverzögerung); danach wird die maximale Schubgeschwindigkeit um einen Boost-Faktor überschrieben. Solange Cruise aktiv ist, sind Waffen und Bergbau gesperrt (serverautoritativ); das Heck zeigt Engine-FX (Partikel/Glühen) in Cruise-Stärke. Mit `WarpToZone` kombinierbar (Sprungtor-Nutzung auch im Cruise-Boost möglich).
+  - **Auto-Check & Debug:** KI schreibt Unit-Tests für Lade-/Entlade-Verzögerung und Boost-Faktor (serverautoritative Physik in `ragespace_shared`) und prüft die HUD-/FX-Anzeige headless ohne `SCRIPT ERROR`.
+  - **Historie & Report:** `VERSION.md` (`v0.1.5.6`) aktualisieren + Report senden.
+
+
+---
+
+## Stufe 6: Sonnensystem, Navigation & Stations-UI (Pre-Alpha-Ausbau)
+*Ziel: Ein beavigbares Sonnensystem mit Orbiten und Skybox, eine Galaxie-Übersicht samt Sprungtor-Navigation, die ersten Stations-UIs (Hangar/Fracht/Markt) und ein echtes Login-Menü mit Cockpit-HUD.*
+
+- [ ] **Prompt 6.1: Erstes komplettes Sonnensystem (`v0.1.6.0`)**
+  - **Aufgabe:** Das erste Sternsystem als komplettes Sonnensystem aufbauen: Himmelskörper (Sonne/Planeten/Monde) mit deterministischen Umlaufbahnen im 30-Hz-Loop, eigene Skybox pro System und Platzhalter-Visuals (prozedurale Meshes/Materialien) für alle Körper. Die bestehenden Zonen (`assets_data/systems/*.ron`) bleiben die Gameplay-Struktur — das Sonnensystem ist die visuelle Simulation darüber.
+  - **Auto-Check & Debug:** KI prüft die Orbit-Simulation per Unit-Test (deterministische Positionen über Ticks) und dass die Szene headless ohne `SCRIPT ERROR`/`ERROR` startet.
+  - **Historie & Report:** `VERSION.md` (`v0.1.6.0`) aktualisieren + Report senden.
+
+- [ ] **Prompt 6.2: Navigations- & Übersichts-UI (`v0.1.6.1`)**
+  - **Aufgabe:** Galaxie-Übersicht im Client: alle Sternsysteme/Zonen/Sprungtore aus dem Server-Katalog (`GET /api/sectors` bzw. der Bridge) mit Sprungtor-Auswahl und Reise-Anzeige (Distanz/ETA), Übergabe an die bestehende `WarpToZone`-Logik.
+  - **Auto-Check & Debug:** KI testet die UI headless (öffnen/schließen, System-/Tor-Auswahl, Warp-Anfrage) ohne `SCRIPT ERROR`.
+  - **Historie & Report:** `VERSION.md` (`v0.1.6.1`) aktualisieren + Report senden.
+
+- [ ] **Prompt 6.3: Stations-UI — Hangar, Fracht & Markt (`v0.1.6.2`)**
+  - **Aufgabe:** In Stations-Zonen (`ZoneKind::Station`) ein Stations-Menü mit drei Bereichen: Hangar (Schiffsauswahl/Wechsel), Fracht (Inventar-Transfer, nutzend die Hangar-Endpunkte) und Markt (Buy/Sell-Orders der SQLite-Welt anlegen/ausführen, nutzend `/api/world/orders` + Execute).
+  - **Auto-Check & Debug:** KI testet Order-Anlage/-Ausführung Ende-zu-Ende gegen den Server (Integrationstest) und alle UI-Texte über die Lokalisierungstabellen (DE/EN).
+  - **Historie & Report:** `VERSION.md` (`v0.1.6.2`) aktualisieren + Report senden.
+
+- [ ] **Prompt 6.4: Cockpit-HUD, Ziel-Map & Login-Menü (`v0.1.6.3`)**
+  - **Aufgabe:** Cockpit-HUD-Overlay (Kurs-/Kreis-Instrumente, Tempo- und Höhenband), 2D-Ziel-Map (relative Positionen aller Snapshot-Entities) und ein Login-/Account-Menü (Kontoanlage + -Auswahl, nutzend `/api/world/players`) als Einstieg statt Direktverbindung.
+  - **Auto-Check & Debug:** KI prüft alle neuen Skripte headless (`--check-only` + `--quit-after` ohne `SCRIPT ERROR`) und fährt `cargo test --workspace` unverändert nach, bis beides grün ist.
+  - **Historie & Report:** `VERSION.md` (`v0.1.6.3`) aktualisieren + Report senden.
 
 ---
 

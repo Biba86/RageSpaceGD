@@ -66,6 +66,12 @@
 //! Basiskatalog angewendet und einzeln geloggt. Ein fehlendes `mods/`
 //! ist kein Fehler — das Basisspiel läuft "Plug-and-play" ohne Mods.
 //
+//! v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN-Basis +
+//! Mod-Overlays) werden wie der Spielkatalog fail-fast geladen
+//! ([`LocaleCatalog::load_from_dir_with_mods`]) und in die
+//! `ServerRunConfig` übergeben — der Admin-Endpunkt
+//! `GET /api/locales/{lang}` liefert sie als JSON aus.
+//
 //! ## CLI
 //
 //! - `--max-ticks <N>`: beendet sich nach `N` Ticks sauber (alternativ
@@ -84,6 +90,7 @@ use ragespace_server::net::{
     run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS, DEFAULT_SHIP_ID,
 };
 use ragespace_server::persistence::{Store, DEFAULT_WORLD_DB_FILE};
+use ragespace_shared::locales::LocaleCatalog;
 use ragespace_shared::templates::GameCatalog;
 
 fn main() {
@@ -207,9 +214,32 @@ fn main() {
         }
     }
 
+    // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN + Mod-
+    // Overlays) laden — gleiche Regeln wie der Spielkatalog
+    // (`(load_order, id)`, per-Key-Fallback auf Deutsch). Fehlende oder
+    // defekte Dateien beenden das Binary sauber (Exit 1, Fail-fast wie
+    // bei Katalog/DB); ein fehlendes `mods/` ist kein Fehler.
+    let locales = match LocaleCatalog::load_from_dir_with_mods(&assets_dir, &mods_dir) {
+        Ok(locales) => Arc::new(locales),
+        Err(err) => {
+            error!(
+                "Lokalisierungstabellen '{}' (inkl. Mods '{}) konnten nicht geladen werden: {err}",
+                assets_dir.display(),
+                mods_dir.display()
+            );
+            std::process::exit(1);
+        }
+    };
+    info!(
+        dir = %assets_dir.display(),
+        de_keys = locales.key_count("de"),
+        en_keys = locales.key_count("en"),
+        "Lokalisierungstabellen geladen"
+    );
+
     // v0.2.1: Laufzeit-Konfiguration erst nach dem Katalog bauen — sie
     // enthält das Startschiff (fehlende Vorlage => sauberes Exit 1).
-    let cfg = match load_config(&catalog) {
+    let cfg = match load_config(&catalog, Arc::clone(&locales)) {
         Ok(cfg) => cfg,
         Err(err) => {
             error!("{err}");
@@ -270,7 +300,13 @@ fn resolve_mods_dir() -> PathBuf {
 /// v0.5.2 (Prompt 5.3): Der Store erhält die Ökonomie-Konfiguration aus
 /// dem Katalog (`catalog.economy`, geladen aus `assets_data/economy.ron`)
 /// — `Store::open_with_economy` validiert sie fail-fast.
-fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
+/// v0.1.5.5 (Prompt 5.6): Die Lokalisierungstabellen gehen als `locales`
+/// (`Arc`, unveränderlich) in die Config über — Admin-Endpunkt
+/// `GET /api/locales/{lang}`.
+fn load_config(
+    catalog: &GameCatalog,
+    locales: Arc<LocaleCatalog>,
+) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
         .map_err(|err| format!("Ungültige Bind-Adresse '{DEFAULT_BIND_ADDR}': {err}"))?;
@@ -328,6 +364,10 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
         // Fitting-Validierung (`validate_fitting`) — geklont, damit `run`
         // unabhängig vom Katalog in `main` lebt.
         catalog: catalog.clone(),
+        // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen (DE/EN + Mod-
+        // Overlays) für den Admin-Endpunkt `GET /api/locales/{lang}`;
+        // unveränderlicher Eigenbesitz, geteilt mit dem Admin-Kontext.
+        locales,
         // v0.5.1 (Prompt 5.2): Geteilter SQLite-Store der Server-Welt
         // (Spielerkonten + Markt-Orders), geteilt mit Tick-Loop und
         // Admin-Handlern.

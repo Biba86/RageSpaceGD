@@ -11,6 +11,11 @@ extends ItemList
 ## filtern per `slot_type`.
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie ship.gd).
+##
+## v0.1.5.5-Hinweis (Prompt 5.6): Die Item-Labels zeigen Katalog-DATEN
+## (Name/Slot-Typ/Modul-Art aus `get_module_catalog()`), keine UI-Chrome
+## — deshalb keine Locale-Keys (Daten bleiben, wie der Katalog sie
+## liefert).
 
 ## Feuert bei Doppelklick/Enter: `entry` = das Katalog-Dictionary
 ## des Items (das Fenster weist es dem ersten freien Slot zu).
