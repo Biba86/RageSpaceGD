@@ -100,6 +100,14 @@ pub struct ModuleTemplate {
     pub cpu_usage_tf: f32,
     /// Energiekosten pro Aktivierung in Giga-Joule (aus dem Capacitor).
     pub capacitor_cost_gj: f32,
+    /// Masse des Moduls in kg (Prompt 4.1, v0.4.0).
+    ///
+    /// Fließt in die Effective-Masse ein (Leermasse + Modulmassen, siehe
+    /// [`crate::fitting`]). Dank `#[serde(default)]` zählt ein in der
+    /// `.ron`-Datei fehlendes Feld als 0 kg — bestehende Dateien ohne
+    /// Massenangabe bleiben rückwärtskompatibel.
+    #[serde(default)]
+    pub mass_kg: f32,
 }
 
 impl ModuleTemplate {
@@ -321,6 +329,12 @@ mod tests {
         assert!(module.powergrid_usage_mw > 0.0);
         assert!(module.cpu_usage_tf > 0.0);
         assert!(module.capacitor_cost_gj > 0.0);
+        // v0.4.0 (Prompt 4.1): Das Startmodul trägt eine Masse für die
+        // Effective-Berechnung (Leermasse + Modulmassen).
+        assert!(
+            (module.mass_kg - 2500.0).abs() < 1e-3,
+            "laser_01 muss mass_kg: 2500.0 tragen"
+        );
     }
 
     #[test]
@@ -348,5 +362,39 @@ mod tests {
         assert!(ModuleTemplate::from_ron_str("(id: 1, slot_type: Hoch)").is_err());
         assert!(ShipTemplate::load_from_file("/gibt/es/nicht.ron").is_err());
         assert!(GameCatalog::load_from_dir("/gibt/es/nicht").is_err());
+    }
+
+    #[test]
+    fn module_template_masse_ist_optional_rueckwaertskompatibel() {
+        // v0.4.0 (Prompt 4.1): `mass_kg` trägt `#[serde(default)]` —
+        // fehlt das Feld in der RON, zählt es als 0 kg (Rückwärts-
+        // kompatibilität für bestehende Dateien); mit Angabe wird der
+        // Wert übernommen.
+        let ohne_masse = ModuleTemplate::from_ron_str(
+            r#"(
+                id: "ohne_masse",
+                name: "Ohne Masse",
+                slot_type: Low,
+                powergrid_usage_mw: 1.0,
+                cpu_usage_tf: 0.0,
+                capacitor_cost_gj: 0.0,
+            )"#,
+        )
+        .expect("RON ohne mass_kg muss parsen");
+        assert_eq!(ohne_masse.mass_kg, 0.0);
+
+        let mit_masse = ModuleTemplate::from_ron_str(
+            r#"(
+                id: "mit_masse",
+                name: "Mit Masse",
+                slot_type: Low,
+                powergrid_usage_mw: 1.0,
+                cpu_usage_tf: 0.0,
+                capacitor_cost_gj: 0.0,
+                mass_kg: 2500.0,
+            )"#,
+        )
+        .expect("RON mit mass_kg muss parsen");
+        assert!((mit_masse.mass_kg - 2500.0).abs() < 1e-3);
     }
 }

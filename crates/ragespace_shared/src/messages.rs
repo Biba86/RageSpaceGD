@@ -7,12 +7,16 @@
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::fitting::{EffectiveShipStats, ShipFitting};
+
 /// Nachricht vom Client zum Server.
 //
 // v0.2.1: `Eq` wurde entfernt, weil [`ClientMessage::FlightInput`]
 // `glam::Vec3`-Felder trägt (Gleitkomma-Typen sind nur `PartialEq`,
 // nicht `Eq`). Die Wire-Kompatibilität bleibt: `Ping` bleibt
 // Varianten-Index 0, `FlightInput` hängt als Index 1 dahinter.
+// v0.4.0 (Prompt 4.1): `UpdateFitting` hängt als Index 2 dahinter —
+// neue Varianten werden ausschließlich ANGEHÄNGT.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -36,6 +40,13 @@ pub enum ClientMessage {
     ///
     /// Overall-Koordinatensystem (rechtshändig): siehe [`crate::physics`].
     FlightInput { thrust: Vec3, rotation: Vec3 },
+    /// v0.4.0 (Prompt 4.1): Fitting-Änderung des eigenen Schiffs.
+    ///
+    /// Der Server validiert das Fitting strikt gegen die Schiffsvorlage
+    /// und den Modul-Katalog ([`crate::fitting::validate_fitting`]) und
+    /// antwortet mit [`ServerMessage::FittingResult`]. Bei Erfolg wirkt
+    /// die Effective-Masse ab dem nächsten Physik-Tick des Servers.
+    UpdateFitting { fitting: ShipFitting },
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -74,6 +85,8 @@ pub struct ShipSnapshot {
 // [`ShipSnapshot`]-Listen mit `glam`-Gleitkomma-Feldern trägt (nur
 // `PartialEq`, nicht `Eq`). Die Wire-Kompatibilität bleibt: `Pong`
 // bleibt Varianten-Index 0, `WorldSnapshot` hängt als Index 1 dahinter.
+// v0.4.0 (Prompt 4.1): `FittingResult` hängt als Index 2 dahinter —
+// neue Varianten werden ausschließlich ANGEHÄNGT.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// Antwort auf [`ClientMessage::Ping`].
@@ -89,6 +102,22 @@ pub enum ServerMessage {
     /// [`EntityId`] sortiert. Delta-Sync (nur geänderte Schiffe) folgt
     /// in einem späteren Schritt.
     WorldSnapshot { ships: Vec<ShipSnapshot> },
+    /// v0.4.0 (Prompt 4.1): Ergebnis der serverseitigen
+    /// Fitting-Validierung (Antwort auf [`ClientMessage::UpdateFitting`]).
+    ///
+    /// Erfolg: `ok = true`, `error = None`, `stats = Some(...)` — die
+    /// [`EffectiveShipStats`] des validierten Fittings (inkl.
+    /// Effective-Masse). Ablehnung: `ok = false`,
+    /// `error = Some(Meldung)`, `stats = None`; das zuvor gültige
+    /// Fitting bleibt dann aktiv.
+    FittingResult {
+        /// `true` = Fitting gültig und serverseitig übernommen.
+        ok: bool,
+        /// Fehlermeldung bei Ablehnung (sonst `None`).
+        error: Option<String>,
+        /// Effektiv-Werte bei Erfolg (sonst `None`).
+        stats: Option<EffectiveShipStats>,
+    },
 }
 
 #[cfg(test)]
@@ -215,5 +244,86 @@ mod tests {
         assert_eq!(&bytes[0..4], &1u32.to_le_bytes()); // Varianten-Index
         assert_eq!(&bytes[4..12], &1u64.to_le_bytes()); // 1 Schiff in der Liste
         assert_eq!(&bytes[12..20], &1u64.to_le_bytes()); // entity_id = 1
+    }
+
+    #[test]
+    fn update_fitting_uebersteht_bincode_roundtrip() {
+        // v0.4.0 (Prompt 4.1): gemischtes Fitting (belegte + freie Slots,
+        // mehrere Kategorien) muss symmetrisch coden/lesbar sein.
+        let msg = ClientMessage::UpdateFitting {
+            fitting: ShipFitting {
+                high: vec![Some("laser_01".to_string()), None],
+                mid: vec![],
+                low: vec![Some("laser_01".to_string())],
+            },
+        };
+        let bytes =
+            bincode::serialize(&msg).expect("Serialisierung von UpdateFitting muss klappen");
+        let decoded: ClientMessage =
+            bincode::deserialize(&bytes).expect("Deserialisierung von UpdateFitting muss klappen");
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn fitting_result_uebersteht_bincode_roundtrip() {
+        // Erfolg mit Stats …
+        let ok_msg = ServerMessage::FittingResult {
+            ok: true,
+            error: None,
+            stats: Some(EffectiveShipStats {
+                ship_id: "frigate_01".to_string(),
+                mass_kg: 127500.0,
+                powergrid_used_mw: 6.0,
+                powergrid_max_mw: 20.0,
+                cpu_used_tf: 1.5,
+                cpu_max_tf: 5.0,
+                capacitor_used_gj: 3.0,
+                capacitor_max_gj: 40.0,
+                high_used: 3,
+                mid_used: 0,
+                low_used: 0,
+                total_modules: 3,
+            }),
+        };
+        let bytes =
+            bincode::serialize(&ok_msg).expect("Serialisierung von FittingResult muss klappen");
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("Deserialisierung von FittingResult muss klappen");
+        assert_eq!(ok_msg, decoded);
+
+        // … und Ablehnung ohne Stats.
+        let err_msg = ServerMessage::FittingResult {
+            ok: false,
+            error: Some("Powergrid-Überlast: 24 MW benötigt, nur 20 MW verfügbar".to_string()),
+            stats: None,
+        };
+        let bytes =
+            bincode::serialize(&err_msg).expect("Serialisierung von FittingResult muss klappen");
+        let decoded: ServerMessage =
+            bincode::deserialize(&bytes).expect("Deserialisierung von FittingResult muss klappen");
+        assert_eq!(err_msg, decoded);
+    }
+
+    #[test]
+    fn update_fitting_wire_format_index_zwei() {
+        // Wire-Kompatibilitätsregel: neue Varianten werden nur
+        // ANGEHÄNGT. `UpdateFitting` ist damit Varianten-Index 2 (nach
+        // Ping=0, FlightInput=1); Payload = drei Vec-Listen (je u64-
+        // Länge + Elemente) — leer => 4 + 3*8 = 28 Bytes.
+        let msg = ClientMessage::UpdateFitting { fitting: ShipFitting::default() };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &2u32.to_le_bytes()); // Varianten-Index 2
+        assert_eq!(bytes.len(), 28);
+    }
+
+    #[test]
+    fn fitting_result_wire_format_index_zwei() {
+        // `FittingResult` ist Varianten-Index 2 (nach Pong=0,
+        // WorldSnapshot=1); Payload: ok-Flag (bincode 1.3: bool =
+        // 1 Byte), danach je Option eine Disciminante.
+        let msg = ServerMessage::FittingResult { ok: true, error: None, stats: None };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &2u32.to_le_bytes()); // Varianten-Index 2
+        assert_eq!(bytes[4], 1); // ok = true
     }
 }

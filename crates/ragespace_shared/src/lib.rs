@@ -4,7 +4,7 @@
 //! dem Dedicated Server (`ragespace_server`) und dem Client
 //! (`ragespace_client` bzw. später die Godot-GDExtension).
 //
-//! ## Inhalt (v0.2.2)
+//! ## Inhalt (v0.4.0)
 //
 //! - [`messages`]: serialisierbare Netzwerk-Nachrichten ([`ClientMessage`],
 //!   [`ServerMessage`]), codiert mit `bincode` über `serde`; v0.2.2:
@@ -22,18 +22,25 @@
 //!   Basis von `glam` (`Vec3`/`Quat`) — [`ShipPhysicsState`],
 //!   [`step_ship_physics`] und der Steuer-Input [`FlightInput`];
 //!   die Koordinatensystem-Regeln stehen in der Modul-Doku.
-//
+//! - [`fitting`] (Prompt 4.1): Fitting-Logik — [`ShipFitting`],
+//!   [`FittingError`], [`EffectiveShipStats`] und die reine,
+//!   deterministische [`validate_fitting`] (Slot-Grenzen/-Typen,
+//!   Powergrid, CPU, Capacitor inkl. Effective-Masse); die strikte
+//!   Validierung läuft serverautoritär.
+//!
 //! Server und Client müssen exakt dieselben Typen (und dieselbe
 //! Crate-Version) verwenden, damit Serialisierung und Deserialisierung
 //! symmetrisch bleiben.
 
 pub mod codec;
+pub mod fitting;
 pub mod messages;
 pub mod physics;
 pub mod protocol;
 pub mod templates;
 
 pub use codec::{decode, encode};
+pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFitting};
 pub use messages::{ClientMessage, EntityId, ServerMessage, ShipSnapshot};
 pub use physics::{step_ship_physics, FlightInput, ShipPhysicsState};
 pub use protocol::PROTOCOL_ID;

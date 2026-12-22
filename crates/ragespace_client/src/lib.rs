@@ -30,10 +30,17 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// erzeugt keine direkte Antwort, sondern wird serverseitig auf den
 /// Physik-Zustand des Schiffes angewandt (Server-Autorität); sichtbares
 /// Feedback folgt mit dem World-Snapshot (Schritt 2.3).
+///
+/// v0.4.0 (Prompt 4.1): [`ClientMessage::UpdateFitting`] liefert ebenfalls
+/// `None` — die Fitting-Validierung ist strikt serverautoritär (siehe
+/// `validate_fitting` in `ragespace_shared`); der Server antwortet
+/// asynchron mit [`ServerMessage::FittingResult`], nicht als direkte
+/// 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong { timestamp: *timestamp }),
         ClientMessage::FlightInput { .. } => None,
+        ClientMessage::UpdateFitting { .. } => None,
     }
 }
 
@@ -59,6 +66,18 @@ mod tests {
         let msg = ClientMessage::FlightInput {
             thrust: empty.thrust,
             rotation: empty.rotation,
+        };
+        assert_eq!(respond(&msg), None);
+    }
+
+    #[test]
+    fn update_fitting_liefert_keine_direkte_antwort() {
+        // v0.4.0 (Prompt 4.1): Die Fitting-Validierung läuft strikt
+        // serverautoritär; der Server antwortet asynchron mit
+        // ServerMessage::FittingResult — keine direkte 1:1-Antwort.
+        use ragespace_shared::ShipFitting;
+        let msg = ClientMessage::UpdateFitting {
+            fitting: ShipFitting::default(),
         };
         assert_eq!(respond(&msg), None);
     }

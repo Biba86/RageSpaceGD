@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig};
-use ragespace_shared::ShipTemplate;
+use ragespace_shared::{GameCatalog, ShipTemplate};
 
 /// Maximale Wartezeit fuer Bind-Adresse, Handshake und Pong. Der
 /// Netcode-Handshake braucht mehrere Roundtrips; der Server tickt mit 30 Hz
@@ -56,6 +56,14 @@ fn udp_handshake_ping_pong_mit_rtt() {
                 "/../../assets_data/ships/frigate_01.ron"
             ))
             .expect("assets_data/ships/frigate_01.ron muss parsebar sein"),
+            // v0.4.0 (Prompt 4.1): Echter Katalog für die
+            // serverautoritative Fitting-Validierung (gleicher Pfad wie
+            // das Startschiff).
+            catalog: GameCatalog::load_from_dir(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data"
+            ))
+            .expect("assets_data/ muss parsebar sein"),
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
         // Grenze in einen String umwandeln (Test-lokal, Server-API bleibt).

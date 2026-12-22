@@ -29,6 +29,11 @@
 //! v0.3.1 (Prompt 3.2): Die Admin-Bind-Adresse ist konfigurierbar
 //! (CLI/Env/Default, siehe `pick_admin_addr`); ein fehlgeschlagener
 //! Admin-Bind ist nicht mehr fatal (siehe [`crate::net::run`]).
+//!
+//! v0.4.0 (Prompt 4.1): Der `GameCatalog` geht zusätzlich geklont in die
+//! `ServerRunConfig` über (`catalog`) — der Server validiert
+//! `ClientMessage::UpdateFitting` strikt gegen Schiffsvorlage und
+//! Modul-Katalog; das Modul-Logging nennt jetzt auch die Masse.
 //
 //! ## CLI
 //
@@ -93,6 +98,10 @@ fn main() {
             id = %id,
             name = %module.name,
             slot_type = ?module.slot_type,
+            // v0.4.0 (Prompt 4.1): Masse fließt in die Effective-Masse
+            // des Schiffes (Leermasse + Modulmassen). `f64::from`, weil
+            // `tracing::Value` nicht für `f32` implementiert ist.
+            mass_kg = f64::from(module.mass_kg),
             "Modulvorlage geladen"
         );
     }
@@ -137,6 +146,8 @@ fn resolve_assets_dir() -> PathBuf {
 /// (CLI > Env > Default, siehe `pick_admin_addr`).
 /// v0.2.1: Das Startschiff (`DEFAULT_SHIP_ID`) wird aus dem Katalog
 /// ausgewählt und als `initial_ship` mitgegeben.
+/// v0.4.0: Der Katalog wird zusätzlich geklont in die Config übergeben
+/// (serverautoritative Fitting-Validierung, siehe `crate::net::run`).
 fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
     let bind_addr = DEFAULT_BIND_ADDR
         .parse()
@@ -172,6 +183,10 @@ fn load_config(catalog: &GameCatalog) -> Result<ServerRunConfig, String> {
                      (assets_data/ships/{DEFAULT_SHIP_ID}.ron)"
                 )
             })?,
+        // v0.4.0 (Prompt 4.1): Modul-Katalog für die serverautoritative
+        // Fitting-Validierung (`validate_fitting`) — geklont, damit `run`
+        // unabhängig vom Katalog in `main` lebt.
+        catalog: catalog.clone(),
     })
 }
 

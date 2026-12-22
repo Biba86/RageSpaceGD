@@ -1,5 +1,122 @@
 # VERSION.md — RageSpace
 
+## v0.4.0 — 22.12.2026 (Roadmap Prompt 4.1: „Fitting-Logik")
+
+**Status: ✅ Abgeschlossen** — `cargo test --workspace`: EXIT 0, **56 passed,
+0 failed** (client lib 3, `handshake_binary` 1, server lib 4, server bin 1,
+`admin_api` 1, `fitting_authority` 2, `ping_pong` 1, `world_snapshot` 1,
+shared 42). Der neue End-to-End-Integrationstest `fitting_authority.rs`
+prüft den kompletten Wire-Weg `UpdateFitting` → `FittingResult` über echtes
+UDP. `cargo build`/`cargo test`/`cargo clippy --workspace --all-targets`
+laufen **warnungsfrei** (EXIT 0; die sechs vorbestehenden Clippy-Warnungen
+aus v0.2.x sind als Begleit-Fix beseitigt — siehe unten). `cargo fmt --all`
+wurde bewusst **nicht** angewendet: das Repo wurde nie durchgerustfmt
+(rustfmt war bis heute nicht im Toolchain installiert und wurde erst für
+den Closeout nachinstalliert) — ein kompletter Fmt-Lauf würde ~14 Dateien
+jenseits des Prompt-Umfangs umstrukturieren; der Code folgt dem etablierten
+manuellen Stil.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Neues `fitting`-Modul in `ragespace_shared`:**
+  - `ShipFitting { high, mid, low: Vec<Option<String>> }` (`Default`,
+    `PartialEq`) — Fitting-Zustand pro Slot-Kategorie; `None` = Slot frei.
+  - `FittingError` (6 Varianten: `UnknownModule`, `SlotOutOfBounds`,
+    `InvalidSlotType`, `InsufficientPowerGrid`, `InsufficientCpu`,
+    `InsufficientCapacitor`) mit menschenlesbarem deutschem `Display`
+    (z. B. „Unbekanntes Modul 'X' in High-Slot #0 — nicht im Katalog
+    gefunden"); das Wire-Format trägt die Meldung bewusst nur als `String`.
+  - `EffectiveShipStats` (12 Felder: `ship_id`, `mass_kg`, je Ressource
+    used/max für Powergrid/CPU/Capacitor, Slot-Belegung pro Kategorie +
+    `total_modules`).
+  - `validate_fitting(template, fitting, catalog) -> Result<EffectiveShipStats,
+    FittingError>` — reine, deterministische Funktion: strukturelle Prüfung
+    pro Kategorie in fester Reihenfolge **High, Mid, Low** (Listenlänge →
+    unbekannte ID → Slot-Typ), danach Ressourcen-Limits in fester Reihenfolge
+    **Powergrid, CPU, Capacitor** (exakte Übereinstimmung gilt als passt).
+    `mass_kg` = Leermasse + Summe der Modulmassen (fehlende `mass_kg` in der
+    RON zählt als 0 kg — rückwärtskompatibel). Ein leeres Fitting ist gültig.
+- **Wire-Protokoll (`messages.rs`):** `ClientMessage::UpdateFitting { fitting }`
+  als Varianten-Index 2 angehängt, `ServerMessage::FittingResult { ok, error:
+  Option<String>, stats: Option<EffectiveShipStats> }` ebenfalls als Index 2.
+  **`PROTOCOL_ID` bleibt 1** — es wurden ausschließlich Varianten angehängt,
+  die bestehenden Indizes sind unverändert → bincode-kompatibel zu v0.3.x.
+- **Server (`net.rs`, `main.rs`):** `ServerRunConfig` erhält das Feld
+  `catalog: GameCatalog` (in `load_config` geklont); pro Client ein
+  `ship_templates: HashMap<u64, ShipTemplate>` (Kopie von `initial_ship` bei
+  Connect eingesetzt, bei Disconnect entfernt). Der `UpdateFitting`-Zweig
+  ruft `validate_fitting(base_ship, &fitting, catalog)` auf: bei Erfolg wird
+  die `mass_kg` des client-eigenen Templates auf `stats.mass_kg` gesetzt —
+  die **Effective-Masse wirkt ab dem nächsten Physik-Tick**; bei Misserfolg
+  bleibt das letzte gültige Fitting aktiv. Die Antwort geht immer über den
+  **ReliableOrdered**-Channel (Fitting-Änderungen sind zustandsbehaftet und
+  dürfen nicht verloren gehen — anders als `FlightInput` auf Unreliable).
+  Das Modul-Logging in `main.rs` nennt jetzt auch `mass_kg`
+  (`tracing::Value` hat keine `f32`-Implementierung → `f64::from`).
+- **Client (`lib.rs`, `net.rs`):** `respond()` liefert für `UpdateFitting`
+  `None` (strikt serverautoritär, asynchrone Antwort); neu
+  `NetClient::send_update_fitting(&ShipFitting)` (ReliableOrdered) und
+  `recv_fitting_result()` (symmetrisch zu `recv_world_snapshot`: holt den
+  ersten `FittingResult` aus der internen `rx_queue`, fremde Nachrichten
+  bleiben liegen).
+- **Assets:** `laser_01.ron` erhält `mass_kg: 2500.0` (3× Laser = 127 500 kg
+  Effective-Masse auf der `frigate_01`; a = F/m: 5,00 → 4,71 m/s² bei
+  600 kN Schub).
+
+### Tests
+
+- **`ragespace_shared` (42 gesamt, zuvor 23):** Tests für das `fitting`-Modul
+  (gültiges Fitting mit exakten Stats, alle Fehlervarianten samt `Display`-
+  Texten, Prüfreihenfolge, leeres Fitting) plus Wire-Roundtrip-Tests für
+  `UpdateFitting`/`FittingResult` in `messages`/`codec`.
+- **Server-Unit-Test:** `effektive_masse_verraechert_die_beschleunigung` —
+  Basis- vs. +3×2500 kg über 90 Ticks: das schwere Schiff fliegt messbar
+  kürzer.
+- **Neuer Integrationstest `tests/fitting_authority.rs` (2 Tests, echtes
+  UDP, ephemerer Port):** (1) 3× `laser_01` angenommen mit exakten Stats
+  (127 500 kg, 6/20 MW, 1,5/5 TF, 3/40 GJ), unbekannte Modul-ID abgelehnt
+  (Meldung nennt die ID), leeres Fitting stellt die Leermasse 120 000 kg
+  wieder her; (2) Powergrid-Überlast (synthetisches 3-MW-Template gegen
+  6 MW Laser) wird serverseitig abgelehnt.
+- **Angepasst:** `ping_pong`, `world_snapshot` und `admin_api` erhalten das
+  neue `catalog`-Feld (echter `assets_data`-Katalog, CWD-unabhängig über
+  `CARGO_MANIFEST_DIR`).
+
+### Design-Entscheidungen
+
+- Das Fitting wird gegen die **Basis**-Schiffsvorlage (`cfg.initial_ship`,
+  unveränderlich) validiert: die Effective-Masse wird nie „promotet" —
+  jede Fitting-Änderung rechnet immer neu aus Leermasse + aktueller Modulliste.
+- **Abgelehnte Fittings lassen den bisherigen Zustand unverändert** (kein
+  teilweises Anwenden).
+- Die Godot-Brücke exponiert weiterhin nur `connected`/`disconnected`/
+  `world_snapshot_received` — ein `FittingResult`-Signal und das Fitting-UI
+  folgen mit **Prompt 4.3 (v0.4.2)**.
+
+### Bewusste Limits / Offene Punkte
+
+- Kein Capacitor-Verbrauch im Kampf: der Capacitor wird beim Fitting nur als
+  Budget geprüft (Aktivierungs-Logik folgt mit den Waffen in Prompt 4.2).
+- `FittingResult` trägt bei jeder Antwort komplette Stats mit (kein Diff) —
+  für die Fitting-Frequenz ausreichend.
+- Keine Modul-Aktivierungszustände (nur montiert/frei).
+
+### Begleit-Änderungen (Repo-Polish im selben Zug)
+
+- **Sechs vorbestehende Clippy-Warnungen beseitigt** (alle aus v0.2.x, keine
+  aus Prompt 4.1): `doc_lazy_continuation` in `ragespace_shared/src/lib.rs`
+  (Trennerzeile `//` → `//!`, damit die Schlussnotiz ein eigener Absatz
+  bleibt) und `ragespace_server/src/net.rs` (Einzug der `4b./4c.`-Zeilen
+  als Kontinuation von Listeneintrag 4), sowie `new_without_default` in
+  `physics.rs` (`impl Default for ShipPhysicsState`, delegiert an `new()`).
+  Rein kosmetisch bzw. additive API — keine Verhaltensänderung.
+
+### Nächster Schritt
+
+- Roadmap Prompt 4.2 (`v0.4.1`): Waffen, Mining & Schaden — Zielerfassung
+  (`LockTarget`), Laser/Projektile, Schild-/Panzerungs-/Struktur-Schaden und
+  Zerstörung inkl. Loot-Container-Spawn.
+
 ## v0.3.2 — 22.12.2026 (Roadmap Schritt 3.3: „3D-Visualisierung & Interpolation")
 
 **Status: ✅ Abgeschlossen** — `cargo build --workspace`: EXIT 0. `cargo test --workspace`: EXIT 0, **33 passed, 0 failed** (client lib 2, `handshake_binary` 1, server lib 3, server bin 1, `admin_api` 1, `ping_pong` 1, `world_snapshot` 1, shared 23). Zwei Headless-Smoke-Tests (Godot ↔ auto-gestarteter Dedikations-Server): **bestanden** — Handshake im 1. Verbindungsversuch, Schiff-Spawn, temporaerer Auto-Flug (3 s Vollschub) fuhr das Schiff von `(0,0,0)` auf `(0,0,-17.1)`; nach Entfernung des Auto-Flugs: Schiff steht stationary, in beiden Laeufen `GODOT_EXIT=0`, keine Waisen-Prozesse, keine Skript-Fehler.

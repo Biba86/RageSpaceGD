@@ -17,4 +17,8 @@
     cpu_usage_tf: 0.5,
     // Energiekosten pro Aktivierung in GJ (aus dem Capacitor).
     capacitor_cost_gj: 1.0,
+    // Masse in kg (v0.4.0, Prompt 4.1): fließt in die serverseitige
+    // Effective-Masse ein (Leermasse + Modulmassen) — 3× laser_01
+    // wiegen 7,5 t und machen die 120-t-Fregatte spürbar träger.
+    mass_kg: 2500.0,
 )

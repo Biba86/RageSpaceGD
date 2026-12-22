@@ -88,6 +88,13 @@ impl ShipPhysicsState {
     }
 }
 
+impl Default for ShipPhysicsState {
+    /// Entspricht [`ShipPhysicsState::new`] — Ruhezustand.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Treibt den Physik-Zustand [`state`] um einen festen Zeitschritt
 /// `dt` Sekunden weiter (deterministisch, semi-implizite Euler-
 /// Integration — die exakte Reihenfolge steht in der Modul-Doku).

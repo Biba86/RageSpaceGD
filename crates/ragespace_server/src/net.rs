@@ -20,6 +20,14 @@
 //!
 //! v0.3.1 (Prompt 3.2): Ein fehlgeschlagener Admin-Bind ist nicht mehr
 //! fatal — nur ein `warn!`; der UDP-Game-Loop läuft ohne HTTP-API weiter.
+//!
+//! v0.4.0 (Prompt 4.1): Serverautoritäre Fitting-Logik —
+//! [`ServerRunConfig::catalog`] trägt den Modul-Katalog für
+//! [`validate_fitting`]; jedes [`ClientMessage::UpdateFitting`] wird
+//! gegen das Basis-Schiff (Slot-Anzahlen, Powergrid/CPU/Capacitor) und
+//! die Modul-Massen validiert und mit [`ServerMessage::FittingResult`]
+//! beantwortet. Bei Erfolg wirkt die Effective-Masse (Leermasse +
+//! Modulmassen) ab dem nächsten Tick auf die Physik des Clients.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -32,8 +40,9 @@ use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
-    decode, encode, ClientMessage, EntityId, FlightInput, ServerMessage, ShipPhysicsState,
-    ShipSnapshot, ShipTemplate, step_ship_physics, PROTOCOL_ID,
+    decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
+    GameCatalog, ServerMessage, ShipPhysicsState, ShipSnapshot, ShipTemplate,
+    PROTOCOL_ID,
 };
 
 use crate::admin;
@@ -95,6 +104,11 @@ pub struct ServerRunConfig {
     /// Client-Verbindung (z. B. `frigate_01`). Alle verbundenen Schiffe
     /// werden in jedem Tick mit [`step_ship_physics`] simuliert.
     pub initial_ship: ShipTemplate,
+    /// v0.4.0 (Prompt 4.1): Game-Catalog für die serverautoritative
+    /// Fitting-Validierung — [`validate_fitting`] schlägt jede belegte
+    /// Modul-ID hier nach (Masse, Slot-Typ, Powergrid/CPU/Capacitor).
+    /// Eigener Besitz, damit [`run`] unabhängig von `main` lebt.
+    pub catalog: GameCatalog,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -106,9 +120,9 @@ pub struct ServerRunConfig {
 /// 2. `NetcodeServerTransport::update` – eingehende Pakete empfangen,
 /// 3. Verbindungs-Events verarbeiten (Logging via `tracing`),
 /// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong, FlightInput
-///    einsammeln),
-/// 4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
-/// 4c. v0.2.2: World-Snapshot an alle Clients broadcasten,
+///    einsammeln, v0.4.0: UpdateFitting validieren),
+///    4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
+///    4c. v0.2.2: World-Snapshot an alle Clients broadcasten,
 /// 5. `NetcodeServerTransport::send_packets` – gepufferte Pakete senden.
 ///
 /// Danach Schlaf bis zur nächsten Tick-Deadline (drift-frei via
@@ -197,6 +211,10 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // nicht angewandte FlightInput pro Client (letzter Wert gewinnt).
     let mut ship_states: HashMap<u64, ShipPhysicsState> = HashMap::new();
     let mut pending_flight_inputs: HashMap<u64, FlightInput> = HashMap::new();
+    // v0.4.0 (Prompt 4.1): Effektive Schiffsvorlage pro Client (anfangs
+    // eine Kopie des Startschiffs; bei gültigem `UpdateFitting` wird
+    // `mass_kg` auf die Effective-Masse gesetzt).
+    let mut ship_templates: HashMap<u64, ShipTemplate> = HashMap::new();
 
     loop {
         // 0) Shutdown-Signal (Integrationstests, Schritt 1.3): sauber vor dem
@@ -220,27 +238,40 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 ServerEvent::ClientConnected { client_id } => {
                     // v0.2.1: Neue Verbindung bekommt das Startschiff im
                     // Ruhezustand (Nullort, keine Bewegung) zugewiesen.
+                    // v0.4.0: dazu die effektive Vorlage (Kopie) — bei
+                    // gültigem `UpdateFitting` wird deren `mass_kg` auf
+                    // die Effective-Masse gesetzt.
                     ship_states.insert(client_id, ShipPhysicsState::new());
+                    ship_templates.insert(client_id, cfg.initial_ship.clone());
                     pending_flight_inputs.remove(&client_id);
                     info!(client_id, ship = %cfg.initial_ship.id, "Client verbunden");
                 }
                 ServerEvent::ClientDisconnected { client_id, reason } => {
                     ship_states.remove(&client_id);
+                    ship_templates.remove(&client_id);
                     pending_flight_inputs.remove(&client_id);
                     info!(client_id, ?reason, "Client getrennt");
                 }
             }
         }
 
-        // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick)
-        //    und FlightInput einsammeln (Anwendung in Schritt 4b).
-        handle_client_messages(&mut server, &mut pending_flight_inputs);
+        // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick),
+        //    FlightInput einsammeln (Anwendung in Schritt 4b) und v0.4.0:
+        //    UpdateFitting validieren (Antwort sofort im selben Tick).
+        handle_client_messages(
+            &mut server,
+            &mut pending_flight_inputs,
+            &cfg.catalog,
+            &cfg.initial_ship,
+            &mut ship_templates,
+        );
 
         // 4b) v0.2.1: 6-DOF-Physik für alle aktiven Schiffe — fester Tick-
         //     Schritt; auch ohne neue Nachricht wirkt der Trägheitsdämpfer.
         step_all_ship_physics(
             &mut ship_states,
             &mut pending_flight_inputs,
+            &ship_templates,
             &cfg.initial_ship,
             TICK_DURATION.as_secs_f32(),
         );
@@ -327,18 +358,44 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
 /// `pending_flight_inputs` abgelegt — pro Client gewinnt der letzte Wert
 /// — und im nächsten Physik-Schritt (4b des Tick-Loops) angewandt.
 ///
+/// v0.4.0 (Prompt 4.1): `ClientMessage::UpdateFitting` wird mit
+/// [`validate_fitting`] gegen `base_ship` + `catalog` validiert; bei
+/// Erfolg setzt die effektive Vorlage `mass_kg = Effective-Masse`, und
+/// das `ServerMessage::FittingResult` geht zuverlässig sortiert zurück.
+///
 /// Hinweis: `DefaultChannel` ist nicht `Copy`, daher prüft jeder Channel
 /// eine eigene Schleife mit frischem Enum-Wert.
 fn handle_client_messages(
     server: &mut RenetServer,
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
+    // v0.4.0 (Prompt 4.1): Fitting-Kontext — Katalog (Modul-Nachschlage),
+    // Basis-Schiff (Slot-/Ressourcen-Limits) und die effektiven Vorlagen.
+    catalog: &GameCatalog,
+    base_ship: &ShipTemplate,
+    ship_templates: &mut HashMap<u64, ShipTemplate>,
 ) {
     for client_id in server.clients_id() {
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::Unreliable) {
-            handle_raw_message(server, client_id, &raw, pending_flight_inputs);
+            handle_raw_message(
+                server,
+                client_id,
+                &raw,
+                pending_flight_inputs,
+                catalog,
+                base_ship,
+                ship_templates,
+            );
         }
         while let Some(raw) = server.receive_message(client_id, DefaultChannel::ReliableOrdered) {
-            handle_raw_message(server, client_id, &raw, pending_flight_inputs);
+            handle_raw_message(
+                server,
+                client_id,
+                &raw,
+                pending_flight_inputs,
+                catalog,
+                base_ship,
+                ship_templates,
+            );
         }
     }
 }
@@ -348,11 +405,20 @@ fn handle_client_messages(
 /// Der `match` ist bewusst ohne `_`-Zweig exhaustiv: Sobald
 /// `ClientMessage` weitere Varianten erhält, erzwingt der Compiler hier
 /// die Behandlung (kein stilles Verwerfen unbekannter Nachrichten).
+///
+/// v0.4.0 (Prompt 4.1): Der `UpdateFitting`-Zweig validiert strikt
+/// serverautoritär gegen `base_ship` + `catalog` und antwortet mit
+/// `ServerMessage::FittingResult` auf dem zuverlässig sortierten Channel.
 fn handle_raw_message(
     server: &mut RenetServer,
     client_id: u64,
     raw: &[u8],
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
+    // v0.4.0 (Prompt 4.1): Fitting-Kontext — Katalog (Modul-Nachschlage),
+    // Basis-Schiff (Slot-/Ressourcen-Limits) und die effektiven Vorlagen.
+    catalog: &GameCatalog,
+    base_ship: &ShipTemplate,
+    ship_templates: &mut HashMap<u64, ShipTemplate>,
 ) {
     match decode::<ClientMessage>(raw) {
         Ok(ClientMessage::Ping { timestamp }) => {
@@ -374,6 +440,51 @@ fn handle_raw_message(
             pending_flight_inputs.insert(client_id, FlightInput { thrust, rotation });
             debug!(client_id, "FlightInput angenommen");
         }
+        Ok(ClientMessage::UpdateFitting { fitting }) => {
+            // v0.4.0 (Prompt 4.1): Strikt serverautoritative Validierung
+            // gegen das Basis-Schiff (Slot-Anzahlen, Powergrid/CPU/
+            // Capacitor) und den Modul-Katalog (Massen, Slot-Typen). Bei
+            // Erfolg wird die Effective-Masse (Leermasse + Modulmassen)
+            // ab dem nächsten Tick auf die Physik des Clients angewandt;
+            // bei Ablehnung bleibt das zuvor gültige Fitting aktiv.
+            let result = match validate_fitting(base_ship, &fitting, catalog) {
+                Ok(stats) => {
+                    if let Some(template) = ship_templates.get_mut(&client_id) {
+                        template.mass_kg = stats.mass_kg;
+                    }
+                    debug!(
+                        client_id,
+                        mass_kg = f64::from(stats.mass_kg),
+                        total_modules = stats.total_modules,
+                        "Fitting angenommen"
+                    );
+                    ServerMessage::FittingResult {
+                        ok: true,
+                        error: None,
+                        stats: Some(stats),
+                    }
+                }
+                Err(err) => {
+                    warn!(client_id, %err, "Fitting abgelehnt");
+                    ServerMessage::FittingResult {
+                        ok: false,
+                        error: Some(err.to_string()),
+                        stats: None,
+                    }
+                }
+            };
+            // Zustandsbehaftet wie Ping/Pong: Antwort auf dem
+            // zuverlässig sortierten Channel — der Client muss genau
+            // eine Antwort pro Anfrage erhalten.
+            match encode(&result) {
+                Ok(bytes) => {
+                    server.send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+                }
+                Err(err) => {
+                    error!(client_id, %err, "FittingResult konnte nicht codiert werden");
+                }
+            }
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }
@@ -385,14 +496,22 @@ fn handle_raw_message(
 /// neueste `FlightInput` eines Clients wird genau einmal verbraucht;
 /// ohne neue Nachricht gilt der leere Input — dann wirkt nur der
 /// Trägheitsdämpfer.
+///
+/// v0.4.0 (Prompt 4.1): Die Massendaten kommen aus `ship_templates`
+/// (pro Client); `default_template` ist der Fallback für Clients ohne
+/// Eintrag. Nach einem gültigen `UpdateFitting` trägt die Vorlage die
+/// Effective-Masse (Leermasse + Modulmassen) — bestückte Schiffe
+/// beschleunigen messbar träger (`a = F/m`).
 fn step_all_ship_physics(
     ship_states: &mut HashMap<u64, ShipPhysicsState>,
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
-    template: &ShipTemplate,
+    ship_templates: &HashMap<u64, ShipTemplate>,
+    default_template: &ShipTemplate,
     dt: f32,
 ) {
     for (client_id, state) in ship_states.iter_mut() {
         let input = pending_flight_inputs.remove(client_id).unwrap_or_default();
+        let template = ship_templates.get(client_id).unwrap_or(default_template);
         step_ship_physics(state, template, &input, dt);
     }
 }
@@ -451,6 +570,8 @@ fn broadcast_world_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Welt-Koordinaten (Vec3) für den Effective-Masse-Physik-Test (4.1).
+    use glam::Vec3;
 
     /// v0.2.1: Echtes Startschiff aus `assets_data/` (CWD-unabhängig
     /// über `CARGO_MANIFEST_DIR`).
@@ -460,6 +581,17 @@ mod tests {
             "/../../assets_data/ships/frigate_01.ron"
         ))
         .expect("assets_data/ships/frigate_01.ron muss parsebar sein")
+    }
+
+    /// v0.4.0 (Prompt 4.1): Echter Katalog aus `assets_data/`
+    /// (frigate_01 + laser_01) — CWD-unabhängig über `CARGO_MANIFEST_DIR`,
+    /// gleicher Pfad wie `test_ship_template`.
+    fn test_catalog() -> GameCatalog {
+        GameCatalog::load_from_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets_data"
+        ))
+        .expect("assets_data/ muss parsebar sein")
     }
 
     #[test]
@@ -475,6 +607,7 @@ mod tests {
             admin_bind_addr: None,
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
+            catalog: test_catalog(),
         };
         let result = run(cfg);
         assert!(
@@ -498,6 +631,7 @@ mod tests {
             admin_bind_addr: None,
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
+            catalog: test_catalog(),
         };
         assert!(run(cfg).is_err(), "Bind auf belegten Port muss fehlschlagen");
     }
@@ -520,11 +654,60 @@ mod tests {
             admin_bind_addr: Some(admin_addr),
             bound_admin_addr_tx: None,
             initial_ship: test_ship_template(),
+            catalog: test_catalog(),
         };
         let result = run(cfg);
         assert!(
             result.is_ok(),
             "Belegter Admin-Port darf den Server nicht stoppen, bekam: {result:?}"
+        );
+    }
+
+    /// v0.4.0 (Prompt 4.1): Die Effective-Masse aus einem gültigen
+    /// Fitting fließt in die Flugphysik — zwei Schiffe mit identischem
+    /// Schub, eines davon mit drei Lasern (3 × 2,5 t) bestückt: über
+    /// denselben 3-Sekunden-Flug mit identischem Input fährt das
+    /// schwerere Schiff kürzere Strecke (`a = F/m`: 5,00 vs. 4,71 m/s²).
+    #[test]
+    fn effektive_masse_verraechert_die_beschleunigung() {
+        let base = test_ship_template();
+        let mut fitted = base.clone();
+        fitted.mass_kg = base.mass_kg + 3.0 * 2500.0; // 3 × laser_01 = 127,5 t
+
+        let dt = TICK_DURATION.as_secs_f32();
+        let ticks = 90; // 3 s bei 30 Hz
+        let input = FlightInput {
+            thrust: Vec3::new(0.0, 0.0, -1.0),
+            rotation: Vec3::ZERO,
+        };
+
+        let mut states: HashMap<u64, ShipPhysicsState> = HashMap::new();
+        states.insert(1, ShipPhysicsState::new());
+        states.insert(2, ShipPhysicsState::new());
+        let mut templates: HashMap<u64, ShipTemplate> = HashMap::new();
+        templates.insert(1, base.clone());
+        templates.insert(2, fitted);
+        let mut pending: HashMap<u64, FlightInput> = HashMap::new();
+
+        for _ in 0..ticks {
+            // Wie ein echter Client, der den Input jeden Tick sendet
+            // (pro Tick gewinnt der letzte Wert).
+            pending.insert(1, input);
+            pending.insert(2, input);
+            step_all_ship_physics(&mut states, &mut pending, &templates, &base, dt);
+        }
+
+        let light = states[&1].position.z;
+        let heavy = states[&2].position.z;
+        assert!(
+            light < heavy && heavy < 0.0,
+            "Leichteres Schiff muss weiter vorfliegen (-Z): light={light}, heavy={heavy}"
+        );
+        // Erwartete Differenz nach 3 s: ~1 m — weiche Untergrenze gegen
+        // f32-Akkumulationsfehler.
+        assert!(
+            light - heavy < -0.05,
+            "Massedifferenz muss die Strecke messbar verkürzen: light={light}, heavy={heavy}"
         );
     }
 }

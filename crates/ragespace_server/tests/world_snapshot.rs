@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig, DEFAULT_SHIP_ID};
-use ragespace_shared::{ServerMessage, ShipTemplate};
+use ragespace_shared::{GameCatalog, ServerMessage, ShipTemplate};
 
 /// Maximale Wartezeit für Bind-Adresse, Handshake und Snapshots. Der
 /// Netcode-Handshake braucht mehrere Roundtrips; der Server tickt mit
@@ -75,6 +75,14 @@ fn world_snapshot_broadcast_zeigt_bewegung() {
                 "/../../assets_data/ships/frigate_01.ron"
             ))
             .expect("assets_data/ships/frigate_01.ron muss parsebar sein"),
+            // v0.4.0 (Prompt 4.1): Echter Katalog für die
+            // serverautoritative Fitting-Validierung (gleicher Pfad wie
+            // das Startschiff).
+            catalog: GameCatalog::load_from_dir(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data"
+            ))
+            .expect("assets_data/ muss parsebar sein"),
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die
         // Thread-Grenze in einen String umwandeln (Test-lokal).

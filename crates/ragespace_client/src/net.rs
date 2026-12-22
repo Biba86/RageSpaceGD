@@ -26,6 +26,13 @@
 //! Incoming-Nachrichten landen in einer internen Queue
 //! ([`NetClient::rx_queue`]), damit [`NetClient::recv_pong`] fremde Pakete
 //! (z. B. Snapshots) nicht mehr verwirft.
+//!
+//! v0.4.0 (Prompt 4.1): [`NetClient::send_update_fitting`] reiht
+//! [`ClientMessage::UpdateFitting`] auf den zuverlaessigen Channel ein
+//! (der Server validiert strikt und antwortet mit
+//! [`ServerMessage::FittingResult`]); [`NetClient::recv_fitting_result`]
+//! holt das Ergebnis aus der internen Queue. Die Godot-Brücke konsumiert
+//! `FittingResult` erst ab Prompt 4.3 (Fitting-UI).
 
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
@@ -35,7 +42,9 @@ use glam::Vec3;
 use renet::{ConnectionConfig, DefaultChannel, RenetClient};
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
-use ragespace_shared::{decode, encode, ClientMessage, ServerMessage, PROTOCOL_ID};
+use ragespace_shared::{
+    decode, encode, ClientMessage, ServerMessage, ShipFitting, PROTOCOL_ID,
+};
 
 /// Lokale Bind-Adresse des Clients: Port `0` laesst das OS einen freien
 /// ephemeren Port vergeben (parallel-test-safe, analog zum Server).
@@ -60,6 +69,12 @@ const LOCAL_BIND_ADDR: &str = "127.0.0.1:0";
 ///    unzuverlaessigen Channel ein (Flush erst im naechsten `update`),
 /// 6. [`NetClient::recv_world_snapshot`] / [`NetClient::recv_messages`]
 ///    holen die 30-Hz-Welt-Snapshots aus der internen [`NetClient::rx_queue`].
+///
+/// v0.4.0 (Prompt 4.1) ergaenzen:
+/// 7. [`NetClient::send_update_fitting`] — Fitting-Änderung auf dem
+///    zuverlässigen Channel (Server validiert strikt, Server-Autorität),
+/// 8. [`NetClient::recv_fitting_result`] holt [`ServerMessage::FittingResult`]
+///    aus der [`NetClient::rx_queue`].
 pub struct NetClient {
     client: RenetClient,
     transport: NetcodeClientTransport,
@@ -186,6 +201,26 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.4.0 (Prompt 4.1): Reiht `ClientMessage::UpdateFitting { fitting }`
+    /// auf den **zuverlässig sortierten** Channel ein (Flush erst im
+    /// nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der Server validiert das Fitting strikt gegen
+    /// Schiffsvorlage und Modul-Katalog (`validate_fitting` in
+    /// `ragespace_shared`) und antwortet mit [`ServerMessage::FittingResult`]
+    /// — bei Erfolg wirkt die Effective-Masse ab dem nächsten Physik-Tick.
+    /// Eine Fitting-Änderung ist zustandsbehaftet und darf nicht verloren
+    /// gehen, daher zuverlässiger Channel (anders als `FlightInput`).
+    pub fn send_update_fitting(
+        &mut self,
+        fitting: &ShipFitting,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::UpdateFitting { fitting: fitting.clone() })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.2.2: Holt **alle** aktuell in der [`NetClient::rx_queue`]
     /// liegenden, decodierten `ServerMessage`s ab (die Queue wird danach
     /// geleert) — einschliesslich Pong-Antworten und World-Snapshots.
@@ -206,6 +241,23 @@ impl NetClient {
             .rx_queue
             .iter()
             .position(|msg| matches!(msg, ServerMessage::WorldSnapshot { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// v0.4.0 (Prompt 4.1): Holt den ersten eingehenden
+    /// [`ServerMessage::FittingResult`] aus der [`NetClient::rx_queue`]
+    /// (dort entfernen). `None` = noch keines eingegangen; im Zweifel
+    /// nach dem nächsten [`NetClient::update`] erneut pollen.
+    ///
+    /// Symmetrisch zu [`NetClient::recv_world_snapshot`]: fremde
+    /// Nachrichten (z. B. World-Snapshots) bleiben in der Queue und
+    /// werden von deren Accessor abgeholt.
+    pub fn recv_fitting_result(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::FittingResult { .. }))?;
         self.rx_queue.remove(index)
     }
 

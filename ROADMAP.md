@@ -85,7 +85,7 @@
 ## Stufe 4: Kampf, Fitting & Inventar (Der Gameplay-Loop)
 *Ziel: Du kannst dein Schiff ausrüsten, Asteroiden abbauen oder Drohnen abschießen.*
 
-- [ ] **Prompt 4.1: Fitting-Logik (`v0.4.0`)**
+- [x] **Prompt 4.1: Fitting-Logik (`v0.4.0`)**
   - **Aufgabe:** Schiff im Server um High/Mid/Low-Slots, Energiehaushalt (Capacitor) und CPU/Powergrid-Limits erweitern. Validierung erfolgt strikt auf dem Server.
   - **Auto-Check & Debug:** KI schreibt Unit-Tests für gültige und überladene Fittings und debuggt bis alle Tests bestehen.
   - **Historie & Report:** `VERSION.md` (`v0.4.0`) aktualisieren + Report senden.
