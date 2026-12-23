@@ -1,5 +1,29 @@
 # VERSION.md — RageSpace
 
+## v0.1.5.7 — 23.12.2026 (Hardening: GDExtension-Fehler-Sichtbarkeit, Partikel-Fix, Doctor-Skript, Release-Library)
+
+**Status: ✅ Abgeschlossen** — Vier Härtungen nach dem stale-`.so`-Vorfall
+(„verbunden, aber leer": HUD 0/0/0, kein Schiff): (1) `net.rs::pump_rx_queue`
+verwirft nicht dekodierbare Nachrichten nicht mehr still (`Err(_) => continue`),
+sondern zählt sie (`decode_errors`) und loggt rate-limited (max. 1× je 10 s,
+`log::error!` über den stderr-Adapter) — eine veraltete Library gegen einen
+neueren Server ist damit im Log sichtbar statt als leeres HUD; alle
+`recv_*`-Zugriffe konsumieren diese eine Stelle. (2)
+`target/release/libragespace_client.so` neu gebaut (war 21.12., ohne
+`cruise_state`; jetzt mit Debug-Parität, `strings`-Marker verifiziert). (3)
+Doctor-Skript `scripts/check_gdextension.sh` (Existenz + `gdext_rust_init`
++ Mtime-Veraltung gegen die Quellen; Exit 0 = ok, 1 = Problem) und neues
+`README.md` mit Troubleshooting-Abschnitt angelegt. (4) `ship.gd::_apply_cruise_fx`:
+`particles.amount` auf `maxi(1, …)` geklemmt — Phase 0 (strength 0) setzte
+sonst `amount = 0` und Godot meldete pro Triebwerk „Amount of particles
+cannot be smaller than 1." Gates: `cargo fmt --all --check` EXIT 0;
+`cargo clippy --workspace --all-targets` EXIT 0, **0 Warnungen**;
+`cargo test --workspace` EXIT 0, **144 passed / 0 failed**. Headless-Lauf
+(`godot --headless --quit-after 300`): EXIT 0, Schiff gespawnt
+(`frigate_01`), `Snapshot #30, 1 Schiff(e)`, **0 `ERROR:`-Zeilen** (zuvor
+2× Particle-Fehler), 0 Decode-Fehler, Server automatisch gestartet + sauber
+beendet. Doctor: vor dem Rebuild `VERALTET` (Exit 1), danach `ok` (Exit 0).
+
 ## v0.1.5.6 — 23.12.2026 (Roadmap Prompt 5.7: „Cruise Engine")
 
 **Status: ✅ Abgeschlossen** — Die serverautoritative Cruise-Engine ist

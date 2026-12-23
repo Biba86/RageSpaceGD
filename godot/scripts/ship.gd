@@ -160,6 +160,9 @@ func _apply_cruise_fx() -> void:
 			strength = 0.25
 	for particles in _engine_particles:
 		particles.emitting = strength > 0.0
-		particles.amount = int(round(32.0 * strength))
+		# Godot erzwingt amount >= 1: Phase 0 (strength = 0.0) setzte sonst
+		# amount = 0 und die Engine meldet pro Triebwerk "Amount of particles
+		# cannot be smaller than 1." (2 Fehler pro Schiff — Fix v0.1.5.7).
+		particles.amount = maxi(1, int(round(32.0 * strength)))
 	for light in _engine_lights:
 		light.light_energy = 2.2 * strength

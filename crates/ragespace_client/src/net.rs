@@ -54,7 +54,7 @@
 
 use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use glam::Vec3;
 use renet::{ConnectionConfig, DefaultChannel, RenetClient};
@@ -67,6 +67,12 @@ use ragespace_shared::{
 /// Lokale Bind-Adresse des Clients: Port `0` laesst das OS einen freien
 /// ephemeren Port vergeben (parallel-test-safe, analog zum Server).
 const LOCAL_BIND_ADDR: &str = "127.0.0.1:0";
+
+/// v0.1.5.7 (Hardening): Minimalabstand zwischen zwei Decode-Fehler-Logs in
+/// `pump_rx_queue` (Rate-Limiting). Ein perpetuell fehlschlagender Decode-Stream
+/// (z. B. veraltete `.so` gegen neueren Server) soll das Log nicht fluten, die
+/// Fehler aber rate-limited sichtbar bleiben.
+const DECODE_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Nicht-blockierender Netzwerk-Client fuer RageSpace.
 ///
@@ -118,6 +124,12 @@ pub struct NetClient {
     /// World-Snapshots) nicht verwirft und `recv_messages` /
     /// `recv_world_snapshot` sie abholen koennen.
     rx_queue: VecDeque<ServerMessage>,
+    /// v0.1.5.7 (Hardening): Anzahl der in `pump_rx_queue` nicht dekodierbaren
+    /// Nachrichten (Diagnose; wird mit in das rate-limitede Fehler-Log geschrieben).
+    decode_errors: u64,
+    /// v0.1.5.7 (Hardening): Zeitstempel des letzten geloggten Decode-Fehlers
+    /// (Rate-Limit-Anker; `None` = noch keiner geloggt).
+    last_decode_error_log: Option<Instant>,
 }
 
 impl NetClient {
@@ -146,6 +158,8 @@ impl NetClient {
             client,
             transport,
             rx_queue: VecDeque::new(),
+            decode_errors: 0,
+            last_decode_error_log: None,
         })
     }
 
@@ -505,6 +519,14 @@ impl NetClient {
     /// (anders als das alte `recv_pong`): Die Queue ist variantenoffen
     /// gedacht und reicht jede decodierbare Nachricht durch — unbegrenzte
     /// neue [`ServerMessage`]-Varianten erfordern hier keine Anpassung.
+    ///
+    /// v0.1.5.7 (Hardening): Nicht dekodierbare Nachrichten werden nicht mehr
+    /// still verworfen, sondern mit `decode_errors` mitgezählt und rate-limited
+    /// geloggt (max. 1x je [`DECODE_ERROR_LOG_INTERVAL`]). Hintergrund: Eine
+    /// veraltete GDExtension (`.so`) gegen einen neueren Server dekodiert keine
+    /// `WorldSnapshot`s mehr — das äußerte sich bisher als „verbunden, aber
+    /// leer“ (HUD 0/0/0, kein Schiff), ohne dass eine einzige Logzeile den
+    /// Grund nannte.
     fn pump_rx_queue(&mut self) {
         loop {
             // DefaultChannel ist nicht Copy -> pro Channel ein frischer Wert.
@@ -515,7 +537,24 @@ impl NetClient {
             match raw {
                 Some(msg) => match decode::<ServerMessage>(&msg) {
                     Ok(decoded) => self.rx_queue.push_back(decoded),
-                    Err(_) => continue,
+                    Err(err) => {
+                        self.decode_errors += 1;
+                        let now = Instant::now();
+                        let should_log = self.last_decode_error_log.is_none_or(|last| {
+                            now.duration_since(last) >= DECODE_ERROR_LOG_INTERVAL
+                        });
+                        if should_log {
+                            self.last_decode_error_log = Some(now);
+                            log::error!(
+                                "Nachricht konnte nicht dekodiert werden ({err}); bisher {} \
+                                 Fehler — läuft eine veraltete GDExtension \
+                                 (target/debug/libragespace_client.so) gegen einen neueren \
+                                 Server? Bitte `cargo build --workspace` ausführen.",
+                                self.decode_errors
+                            );
+                        }
+                        continue;
+                    }
                 },
                 None => return,
             }
