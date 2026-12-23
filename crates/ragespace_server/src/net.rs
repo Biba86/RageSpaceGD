@@ -74,6 +74,16 @@
 //! eingebettetes HTML-Dashboard (`GET /`); Kick/Broadcast laufen über
 //! einen mpsc-Kommandokanal ([`admin::AdminCommand`]), den der
 //! Tick-Loop pro Tick non-blocking abarbeitet.
+//!
+//! v0.1.5.6 (Prompt 5.7): Cruise-Engine — [`ClientMessage::ToggleCruise`]
+//! trägt den rohen Tasten-Zustand in die serverautoritative
+//! Zustandsmaschine ([`crate::combat::CombatWorld::toggle_cruise`]);
+//! während `Charging`/`Active` lehnt der Server Waffen/Bergbau mit
+//! `CruiseActive` ab. Der Schub-Limit-Multiplikator
+//! ([`crate::combat::CombatWorld::cruise_speed_multiplier`]) fließt in
+//! Schritt 4b in [`step_ship_physics`]; die Phase läuft dem Client über
+//! den [`ServerMessage::WorldSnapshot`] (`cruise_state`) zurück — ein
+//! dediziertes Antwort-Paket gibt es bewusst nicht.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -423,10 +433,11 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         // 4) Applikations-Nachrichten: Ping -> Pong (sofort, im selben Tick),
         //    FlightInput einsammeln (Anwendung in Schritt 4b), v0.4.0:
         //    UpdateFitting validieren, v0.4.1: Kampf-/Bergbau-Befehle
-        //    (LockTarget/FireWeapons/StartMining/StopMining) und v0.5.0:
-        //    Warp-/Sprungtor-Befehle (WarpToZone/ActivateStargate)
-        //    serverautoritär ausführen — Antwort jeweils sofort im selben
-        //    Tick.
+        //    (LockTarget/FireWeapons/StartMining/StopMining), v0.5.0:
+        //    Warp-/Sprungtor-Befehle (WarpToZone/ActivateStargate) und
+        //    v0.1.5.6: Cruise-Tasten-Zustand (ToggleCruise) serverautoritär
+        //    ausführen — Antwort (außer FlightInput/ToggleCruise) jeweils
+        //    sofort im selben Tick.
         let positions = world_positions(&ship_states);
         {
             let mut ctx = MessageContext {
@@ -448,6 +459,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             &mut pending_flight_inputs,
             &ship_templates,
             &cfg.initial_ship,
+            &combat,
             TICK_DURATION.as_secs_f32(),
         );
 
@@ -991,6 +1003,17 @@ fn handle_raw_message(
                 },
             );
         }
+        Ok(ClientMessage::ToggleCruise { active }) => {
+            // v0.1.5.6 (Prompt 5.7): Roher Cruise-Tasten-Zustand —
+            // serverautoritative Zustandsmaschine in der CombatWorld
+            // (Laden 1,5 s → Active, Entladen 2,0 s → Off). Kein eigenes
+            // Antwort-Paket (wie FlightInput): die Phase läuft dem Client
+            // über den WorldSnapshot (`cruise_state`) zurück; Waffen und
+            // Bergbau sind während Charging/Active gesperrt
+            // (CombatError::CruiseActive).
+            ctx.combat.toggle_cruise(client_id, active);
+            debug!(client_id, active, "Cruise-Tasten-Zustand übernommen");
+        }
         Ok(ClientMessage::WarpToZone { zone_id }) => {
             // v0.5.0 (Prompt 5.1): Direkter Zonenwechsel innerhalb
             // des eigenen Sternsystems. Serverautoritative Prüfung
@@ -1255,17 +1278,24 @@ fn handle_hangar_transfer(
 /// Eintrag. Nach einem gültigen `UpdateFitting` trägt die Vorlage die
 /// Effective-Masse (Leermasse + Modulmassen) — bestückte Schiffe
 /// beschleunigen messbar träger (`a = F/m`).
+///
+/// v0.1.5.6 (Prompt 5.7): `combat` liefert pro Client den Cruise-Limit-
+/// Multiplikator ([`CombatWorld::cruise_speed_multiplier`]); der Boost
+/// hebt das Geschwindigkeitslimit in `step_ship_physics` (kein extra
+/// Schub). Unbekannte Schiffe erhalten den Neutralwert `1.0`.
 fn step_all_ship_physics(
     ship_states: &mut HashMap<u64, ShipPhysicsState>,
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
     ship_templates: &HashMap<u64, ShipTemplate>,
     default_template: &ShipTemplate,
+    combat: &CombatWorld,
     dt: f32,
 ) {
     for (client_id, state) in ship_states.iter_mut() {
         let input = pending_flight_inputs.remove(client_id).unwrap_or_default();
         let template = ship_templates.get(client_id).unwrap_or(default_template);
-        step_ship_physics(state, template, &input, dt);
+        let speed_multiplier = combat.cruise_speed_multiplier(*client_id);
+        step_ship_physics(state, template, &input, dt, speed_multiplier);
     }
 }
 
@@ -1504,13 +1534,16 @@ mod tests {
         templates.insert(1, base.clone());
         templates.insert(2, fitted);
         let mut pending: HashMap<u64, FlightInput> = HashMap::new();
+        // v0.1.5.6 (Prompt 5.7): Leere CombatWorld — beide Test-Schiffe
+        // sind dort nicht registriert und erhalten den Neutral-Multiplikator.
+        let combat = CombatWorld::new();
 
         for _ in 0..ticks {
             // Wie ein echter Client, der den Input jeden Tick sendet
             // (pro Tick gewinnt der letzte Wert).
             pending.insert(1, input);
             pending.insert(2, input);
-            step_all_ship_physics(&mut states, &mut pending, &templates, &base, dt);
+            step_all_ship_physics(&mut states, &mut pending, &templates, &base, &combat, dt);
         }
 
         let light = states[&1].position.z;
@@ -1667,6 +1700,36 @@ mod tests {
             rig.combat.ship_zone(7).cloned(),
             Some(ZoneLocation::start_zone()),
             "Rück-Sprung muss in die Startzone führen"
+        );
+    }
+
+    /// v0.1.5.6 (Prompt 5.7): `ToggleCruise` fließt über den Message-
+    /// Handler in die CombatWorld-Zustandsmaschine (Lade-Phase) und läuft
+    /// dem Client als `cruise_state` im Ship-Snapshot zurück — ein
+    /// dediziertes Antwort-Paket gibt es bewusst nicht. Ein Abbruch
+    /// während des Ladens geht sofort auf `Off` (ohne Entladephase).
+    #[test]
+    fn cruise_taste_steuert_zustandsmaschine_und_snapshot() {
+        let mut rig = WarpRig::new();
+        rig.send(&ClientMessage::ToggleCruise { active: true });
+        assert_eq!(
+            rig.combat.cruise_phase(7),
+            Some(ragespace_shared::CruisePhase::Charging),
+            "ToggleCruise muss den Lade-Vorgang starten"
+        );
+        let snapshots = rig
+            .combat
+            .build_ship_snapshots(&rig.ship_states, &rig.base_ship);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(
+            snapshots[0].cruise_state,
+            ragespace_shared::CruisePhase::Charging.as_u8()
+        );
+        // Abbruch während des Ladens: sofort Off (keine Entladephase).
+        rig.send(&ClientMessage::ToggleCruise { active: false });
+        assert_eq!(
+            rig.combat.cruise_phase(7),
+            Some(ragespace_shared::CruisePhase::Off)
         );
     }
 

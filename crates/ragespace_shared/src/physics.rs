@@ -34,10 +34,19 @@
 //! 4. Trägheitsdämpfer **kontinuierlich** auf `velocity` und
 //!    `angular_velocity` wirken lassen (Faktor
 //!    `1 - inertia_damping * dt`, abgesichert auf `>= 0`),
-//! 5. Geschwindigkeitslimit `max_speed_m_s` strikt einhalten
-//!    (`clamp_length_max`),
+//! 5. Geschwindigkeitslimit `max_speed_m_s * speed_multiplier` strikt
+//!    einhalten (`clamp_length_max`) — der Multiplikator stammt aus der
+//!    Cruise-Engine (v0.1.5.6, Prompt 5.7),
 //! 6. Position integrating (semi-implizit: erst `velocity`, dann
 //!    `position`).
+//!
+//! ## Cruise-Engine (v0.1.5.6, Prompt 5.7)
+//!
+//! [`CruiseController`] modelliert den serverautoriteten Boost-Zustand
+//! pro Schiff (aus → lädt → aktiv → entlädt → aus). Solange die Phase
+//! [`CruisePhase::Active`] ist, multipliziert Schritt 5 das Limit um
+//! [`CRUISE_SPEED_MULTIPLIER`]; die Lade-/Entlade-Verzögerungen laufen
+//! deterministisch über [`CruiseController::update`] pro Tick.
 
 use glam::{Quat, Vec3};
 
@@ -103,12 +112,16 @@ impl Default for ShipPhysicsState {
 ///   Trägheitsdämpfer, Limit),
 /// * `input` — Steuer-Input des Clients (wird hier absichernd geklemmt),
 /// * `dt` — Zeitschritt in Sekunden; muss positiv sein (der Server
-///   nutzt den festen 30-Hz-Tick).
+///   nutzt den festen 30-Hz-Tick),
+/// * `speed_multiplier` — Boost-Faktor auf `max_speed_m_s` (v0.1.5.6,
+///   Prompt 5.7; `1.0` = kein Boost). Der Server ermittelt ihn aus
+///   [`CruiseController::speed_multiplier`].
 pub fn step_ship_physics(
     state: &mut ShipPhysicsState,
     template: &ShipTemplate,
     input: &FlightInput,
     dt: f32,
+    speed_multiplier: f32,
 ) {
     debug_assert!(
         dt > 0.0,
@@ -139,11 +152,176 @@ pub fn step_ship_physics(
     //    ohne ihn würde das Schiff im Vakuum für immer beschleunigen.
     state.velocity *= damping;
 
-    // 5) Geschwindigkeitslimit strikt einhalten.
-    state.velocity = state.velocity.clamp_length_max(template.max_speed_m_s);
+    // 5) Geschwindigkeitslimit strikt einhalten — mit Cruise-Boost
+    //    (v0.1.5.6, Prompt 5.7) wird das Limit um den Faktor
+    //    `speed_multiplier` angehoben.
+    state.velocity = state
+        .velocity
+        .clamp_length_max(template.max_speed_m_s * speed_multiplier);
 
     // 6) Position integrating.
     state.position += state.velocity * dt;
+}
+
+/// Phase der Cruise-Engine (v0.1.5.6, Prompt 5.7).
+///
+/// Serverautoritete Zustandsmaschine pro Schiff: Der Client sendet nur
+/// den rohen Tasten-Zustand ([`CruiseController::request`]); sämtliche
+/// Timings laufen deterministisch über [`CruiseController::update`] im
+/// Server-Tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CruisePhase {
+    /// Aus — kein Boost, Waffen und Bergbau freigegeben.
+    Off,
+    /// lädt — Taste wird gehalten; nach [`CRUISE_CHARGE_DELAY_S`] geht
+    /// automatisch in [`CruisePhase::Active`] über.
+    Charging,
+    /// aktiv — [`CRUISE_SPEED_MULTIPLIER`] auf `max_speed_m_s`; Waffen
+    /// und Bergbau sind gesperrt.
+    Active,
+    /// entlädt — Taste nach [`CruisePhase::Active`] gelöst; nach
+    /// [`CRUISE_DISCHARGE_DELAY_S`] geht die Phase wieder auf
+    /// [`CruisePhase::Off`] über. Boost und Sperre sind bereits beendet.
+    Discharging,
+}
+
+impl CruisePhase {
+    /// Stabile Nummer für Wire/Snapshot/HUD (0 = aus, 1 = lädt,
+    /// 2 = aktiv, 3 = entlädt).
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            CruisePhase::Off => 0,
+            CruisePhase::Charging => 1,
+            CruisePhase::Active => 2,
+            CruisePhase::Discharging => 3,
+        }
+    }
+
+    /// Umkehrung von [`CruisePhase::as_u8`]; unbekannte Werte bilden
+    /// deterministisch auf [`CruisePhase::Off`] ab.
+    pub const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => CruisePhase::Charging,
+            2 => CruisePhase::Active,
+            3 => CruisePhase::Discharging,
+            _ => CruisePhase::Off,
+        }
+    }
+}
+
+/// Minimale Haltezeit, bevor die Cruise-Engine durchlädt (Sekunden).
+pub const CRUISE_CHARGE_DELAY_S: f32 = 1.5;
+
+/// Verzögerung vom Lösen der Taste bis zum abgeschlossenen Entladen (s).
+pub const CRUISE_DISCHARGE_DELAY_S: f32 = 2.0;
+
+/// `max_speed_m_s`-Multiplikator, solange [`CruisePhase::Active`] ist.
+pub const CRUISE_SPEED_MULTIPLIER: f32 = 1.5;
+
+/// Serverautoriteter Cruise-Zustand pro Schiff (v0.1.5.6, Prompt 5.7).
+///
+/// Lebenszyklus: `Off` → `Charging` (1,5 s) → `Active` → `Discharging`
+/// (2,0 s) → `Off`. Ein Abbruch während `Charging` geht sofort auf `Off`
+/// zurück (ohne Entladephase); ein erneutes Drücken während
+/// `Discharging` startet einen neuen Ladezyklus.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CruiseController {
+    phase: CruisePhase,
+    /// Sekunden, die die aktuelle Phase bereits läuft (bei jedem
+    /// Übergang auf 0 zurückgesetzt).
+    phase_time: f32,
+}
+
+impl CruiseController {
+    /// Frischer Controller — Phase [`CruisePhase::Off`], kein Boost.
+    pub const fn new() -> Self {
+        Self {
+            phase: CruisePhase::Off,
+            phase_time: 0.0,
+        }
+    }
+
+    /// Aktuelle Phase (für Snapshot/HUD).
+    pub const fn phase(&self) -> CruisePhase {
+        self.phase
+    }
+
+    /// `true`, solange [`CruisePhase::Charging`] oder
+    /// [`CruisePhase::Active`] — in genau diesen Phasen sperrt der
+    /// Server Waffen und Bergbau.
+    pub const fn is_engaged(&self) -> bool {
+        matches!(self.phase, CruisePhase::Charging | CruisePhase::Active)
+    }
+
+    /// Limit-Multiplikator der aktuellen Phase:
+    /// [`CRUISE_SPEED_MULTIPLIER`] in [`CruisePhase::Active`], sonst
+    /// `1.0`.
+    pub fn speed_multiplier(&self) -> f32 {
+        if self.phase == CruisePhase::Active {
+            CRUISE_SPEED_MULTIPLIER
+        } else {
+            1.0
+        }
+    }
+
+    /// Roher Tasten-Zustand vom Client
+    /// ([`ClientMessage::ToggleCruise`](crate::messages::ClientMessage::ToggleCruise)).
+    ///
+    /// * `true` ab `Off`/`Discharging`: startet den Lade-Vorgang; in
+    ///   `Charging`/`Active` ein No-Op.
+    /// * `false` ab `Active`: Übergang zu `Discharging`; ab `Charging`:
+    ///   sofortiger Abbruch auf `Off`; in `Off`/`Discharging` ein No-Op.
+    pub fn request(&mut self, active: bool) {
+        match (active, self.phase) {
+            (true, CruisePhase::Off) | (true, CruisePhase::Discharging) => {
+                self.phase = CruisePhase::Charging;
+                self.phase_time = 0.0;
+            }
+            (false, CruisePhase::Active) => {
+                self.phase = CruisePhase::Discharging;
+                self.phase_time = 0.0;
+            }
+            (false, CruisePhase::Charging) => {
+                self.phase = CruisePhase::Off;
+                self.phase_time = 0.0;
+            }
+            _ => {}
+        }
+    }
+
+    /// Treibt die Zustandsmaschine um `dt` Sekunden weiter (Server-Tick).
+    ///
+    /// Übergänge: `Charging` + [`CRUISE_CHARGE_DELAY_S`] ⇒
+    /// [`CruisePhase::Active`]; `Discharging` +
+    /// [`CRUISE_DISCHARGE_DELAY_S`] ⇒ [`CruisePhase::Off`].
+    pub fn update(&mut self, dt: f32) {
+        debug_assert!(dt >= 0.0, "dt darf nicht negativ sein");
+        self.phase_time += dt;
+        match self.phase {
+            CruisePhase::Charging if self.phase_time >= CRUISE_CHARGE_DELAY_S => {
+                self.phase = CruisePhase::Active;
+                self.phase_time = 0.0;
+            }
+            CruisePhase::Discharging if self.phase_time >= CRUISE_DISCHARGE_DELAY_S => {
+                self.phase = CruisePhase::Off;
+                self.phase_time = 0.0;
+            }
+            _ => {}
+        }
+    }
+
+    /// Setzt den Controller sofort auf [`CruisePhase::Off`] zurück
+    /// (z. B. bei Zerstörung oder Verlassen der Zone).
+    pub fn reset(&mut self) {
+        self.phase = CruisePhase::Off;
+        self.phase_time = 0.0;
+    }
+}
+
+impl Default for CruiseController {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +405,7 @@ mod tests {
             rotation: Vec3::ZERO,
         };
         for _ in 0..TICKS_3S {
-            step_ship_physics(&mut state, &tpl, &input, DT);
+            step_ship_physics(&mut state, &tpl, &input, DT, 1.0);
         }
 
         // Reine -Z-Bewegung: die Querachsen exakt bei Null (kein Drift).
@@ -279,7 +457,7 @@ mod tests {
         let tpl = frigate();
         let mut state = ShipPhysicsState::new();
         for tick in 1..=600 {
-            step_ship_physics(&mut state, &tpl, &input, DT);
+            step_ship_physics(&mut state, &tpl, &input, DT, 1.0);
             assert!(
                 state.velocity.length() <= tpl.max_speed_m_s,
                 "Geschwindigkeitslimit in Tick {tick} verletzt: {:?}",
@@ -294,7 +472,7 @@ mod tests {
         let fast = fast_test_ship();
         let mut state = ShipPhysicsState::new();
         for tick in 1..=30 {
-            step_ship_physics(&mut state, &fast, &input, DT);
+            step_ship_physics(&mut state, &fast, &input, DT, 1.0);
             assert!(
                 state.velocity.length() <= fast.max_speed_m_s + 1e-4,
                 "Clamp in Tick {tick} verletzt: {:?}",
@@ -320,7 +498,7 @@ mod tests {
 
         let mut previous_speed = state.velocity.length();
         for _ in 0..300 {
-            step_ship_physics(&mut state, &tpl, &input, DT);
+            step_ship_physics(&mut state, &tpl, &input, DT, 1.0);
             let speed = state.velocity.length();
             assert!(
                 speed <= previous_speed + 1e-9,
@@ -360,8 +538,8 @@ mod tests {
             rotation: Vec3::new(1.0, -1.0, 0.0),
         };
         for _ in 0..30 {
-            step_ship_physics(&mut wild, &tpl, &wild_input, DT);
-            step_ship_physics(&mut bounded, &tpl, &bounded_input, DT);
+            step_ship_physics(&mut wild, &tpl, &wild_input, DT, 1.0);
+            step_ship_physics(&mut bounded, &tpl, &bounded_input, DT, 1.0);
         }
         assert_eq!(
             wild, bounded,
@@ -379,7 +557,7 @@ mod tests {
             rotation: Vec3::new(0.0, 1.0, 0.0),
         };
         for _ in 0..60 {
-            step_ship_physics(&mut state, &tpl, &yaw, DT);
+            step_ship_physics(&mut state, &tpl, &yaw, DT, 1.0);
         }
         assert!(
             state.angular_velocity.y > 0.0,
@@ -403,7 +581,7 @@ mod tests {
         let idle = FlightInput::default();
         let mut previous = state.angular_velocity.length();
         for _ in 0..120 {
-            step_ship_physics(&mut state, &tpl, &idle, DT);
+            step_ship_physics(&mut state, &tpl, &idle, DT, 1.0);
             let speed = state.angular_velocity.length();
             assert!(
                 speed <= previous + 1e-9,
@@ -415,6 +593,166 @@ mod tests {
             state.angular_velocity.length() < 0.1,
             "Damping must nearly bring the angular velocity to a stop after 4 s, got {:?}",
             state.angular_velocity
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // v0.1.5.6 (Prompt 5.7): Cruise-Engine — Zustandsmaschine + Boost.
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn cruise_phase_wire_umbralaeuft_verlustfrei() {
+        assert_eq!(CruisePhase::Off.as_u8(), 0);
+        assert_eq!(CruisePhase::Charging.as_u8(), 1);
+        assert_eq!(CruisePhase::Active.as_u8(), 2);
+        assert_eq!(CruisePhase::Discharging.as_u8(), 3);
+        let alle = [
+            CruisePhase::Off,
+            CruisePhase::Charging,
+            CruisePhase::Active,
+            CruisePhase::Discharging,
+        ];
+        for phase in &alle {
+            assert_eq!(CruisePhase::from_u8(phase.as_u8()), *phase);
+        }
+        // Unbekannte Werte fallen sicher auf Off zurück.
+        assert_eq!(CruisePhase::from_u8(4), CruisePhase::Off);
+        assert_eq!(CruisePhase::from_u8(255), CruisePhase::Off);
+    }
+
+    #[test]
+    fn cruise_durchoeufuehrt_lade_und_entladezyklus() {
+        let mut cruise = CruiseController::new();
+        assert_eq!(cruise.phase(), CruisePhase::Off);
+        assert!(!cruise.is_engaged());
+        assert_eq!(cruise.speed_multiplier(), 1.0);
+
+        // Taste halten => Laden; Waffen/Bergbau sind sofort gesperrt,
+        // der Boost greift aber erst in Phase Active.
+        cruise.request(true);
+        assert_eq!(cruise.phase(), CruisePhase::Charging);
+        assert!(cruise.is_engaged());
+        assert_eq!(cruise.speed_multiplier(), 1.0);
+
+        // Ladeverzögerung 1,5 s = 45 Ticks à 30 Hz. Nach 40 Ticks
+        // (~1,33 s) muss noch geladen werden; nach 50 Ticks (~1,67 s)
+        // ist Active erreicht — Toleranzfenster statt Float-Grenze.
+        for _ in 0..40 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Charging);
+        for _ in 0..10 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Active);
+        assert!(cruise.is_engaged());
+        assert_eq!(cruise.speed_multiplier(), CRUISE_SPEED_MULTIPLIER);
+
+        // Loslassen => Entladen: Boost und Sperre enden sofort, die
+        // Phase bleibt 2,0 s (= 60 Ticks) als Discharging sichtbar.
+        cruise.request(false);
+        assert_eq!(cruise.phase(), CruisePhase::Discharging);
+        assert!(!cruise.is_engaged());
+        assert_eq!(cruise.speed_multiplier(), 1.0);
+        for _ in 0..50 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Discharging);
+        for _ in 0..20 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Off);
+    }
+
+    #[test]
+    fn cruise_abbruch_waehrend_des_ladens_geht_sofort_aus() {
+        let mut cruise = CruiseController::new();
+        cruise.request(true);
+        for _ in 0..30 {
+            cruise.update(DT); // ~1,0 s — noch unter der Ladeverzögerung.
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Charging);
+        cruise.request(false);
+        assert_eq!(
+            cruise.phase(),
+            CruisePhase::Off,
+            "Abbruch vor Active muss ohne Entladephase sofort auf Off gehen"
+        );
+        // Auch nach weiter verstrichener Zeit bleibt Off (kein Übergang).
+        for _ in 0..120 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Off);
+    }
+
+    #[test]
+    fn cruise_reaktivierung_waehrend_des_entladens_laeedt_neu() {
+        let mut cruise = CruiseController::new();
+        cruise.request(true);
+        for _ in 0..50 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Active);
+        cruise.request(false);
+        assert_eq!(cruise.phase(), CruisePhase::Discharging);
+        // Erneutes Drücken während des Entladens startet einen neuen
+        // Ladezyklus (nicht sprungartig zurück auf Active).
+        cruise.request(true);
+        assert_eq!(cruise.phase(), CruisePhase::Charging);
+        assert!(cruise.is_engaged());
+        for _ in 0..50 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Active);
+    }
+
+    #[test]
+    fn cruise_reset_bringt_jeden_zustand_sofort_aus() {
+        let mut cruise = CruiseController::new();
+        cruise.request(true);
+        for _ in 0..50 {
+            cruise.update(DT);
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Active);
+        cruise.reset();
+        assert_eq!(cruise.phase(), CruisePhase::Off);
+        assert!(!cruise.is_engaged());
+        assert_eq!(cruise.speed_multiplier(), 1.0);
+        // Gelöste Taste in Off ist ein No-Op.
+        cruise.request(false);
+        assert_eq!(cruise.phase(), CruisePhase::Off);
+    }
+
+    #[test]
+    fn cruise_boost_erhoeht_das_geschwindigkeitslimit_um_den_faktor() {
+        let fast = fast_test_ship(); // Limit 10 m/s, Dämpfung 0, a = 50 m/s².
+        let input = FlightInput {
+            thrust: Vec3::new(0.0, 0.0, -1.0),
+            rotation: Vec3::ZERO,
+        };
+        let mut cruise = CruiseController::new();
+        let mut state = ShipPhysicsState::new();
+        cruise.request(true);
+        // 2 s Volllast: ab ~1,5 s Active => Limit 10 * 1,5 = 15 m/s.
+        for _ in 0..60 {
+            cruise.update(DT);
+            step_ship_physics(&mut state, &fast, &input, DT, cruise.speed_multiplier());
+            assert!(
+                state.velocity.length() <= fast.max_speed_m_s * cruise.speed_multiplier() + 1e-4,
+                "Clamp mit Cruise-Faktor verletzt: {:?}",
+                state.velocity
+            );
+        }
+        assert_eq!(cruise.phase(), CruisePhase::Active);
+        assert!(
+            state.velocity.length() > fast.max_speed_m_s,
+            "Boost muss über das Basis-Limit hinaus beschleunigen, war {}",
+            state.velocity.length()
+        );
+        assert!(
+            state.velocity.length() <= fast.max_speed_m_s * CRUISE_SPEED_MULTIPLIER + 1e-4,
+            "Boost darf das um den Faktor erhöhte Limit nicht reißen, war {}",
+            state.velocity.length()
         );
     }
 }

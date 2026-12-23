@@ -141,7 +141,7 @@
   - **Auto-Check & Debug:** KI testet headless, dass beide Sprachen ohne `SCRIPT ERROR` laden und die Umschaltung alle sichtbaren Texte aktualisiert; `cargo test --workspace` bleibt grün (inkl. `GET /api/locales/{lang}`: 200 mit Mod-Overlay-Wert, 404 für unbekannte Sprache).
   - **Historie & Report:** `VERSION.md` (`v0.1.5.5`) aktualisieren + Report senden.
 
-- [ ] **Prompt 5.7: Cruise Engine (`v0.1.5.6`)**
+- [x] **Prompt 5.7: Cruise Engine (`v0.1.5.6`)**
   - **Aufgabe:** Neue Antriebsstufe „Cruise“ (Taste `Shift+W`): Gedrückthalten lädt die Cruise Engine auf (Ladeverzögerung); danach wird die maximale Schubgeschwindigkeit um einen Boost-Faktor überschrieben. Solange Cruise aktiv ist, sind Waffen und Bergbau gesperrt (serverautoritativ); das Heck zeigt Engine-FX (Partikel/Glühen) in Cruise-Stärke. Mit `WarpToZone` kombinierbar (Sprungtor-Nutzung auch im Cruise-Boost möglich).
   - **Auto-Check & Debug:** KI schreibt Unit-Tests für Lade-/Entlade-Verzögerung und Boost-Faktor (serverautoritative Physik in `ragespace_shared`) und prüft die HUD-/FX-Anzeige headless ohne `SCRIPT ERROR`.
   - **Historie & Report:** `VERSION.md` (`v0.1.5.6`) aktualisieren + Report senden.

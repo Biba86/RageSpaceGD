@@ -22,6 +22,7 @@ use crate::fitting::{EffectiveShipStats, ShipFitting};
 // v0.5.0 (Prompt 5.1, Teil B): `WarpToZone` (Index 7) und
 // `ActivateStargate` (8) hängen dahinter an.
 // v0.5.2 (Prompt 5.3): `HangarTransfer` (Index 9) hängt dahinter an.
+// v0.1.5.6 (Prompt 5.7): `ToggleCruise` (Index 10) hängt dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -122,6 +123,18 @@ pub enum ClientMessage {
         /// `true` = Schiff -> Hangar, `false` = Hangar -> Schiff.
         to_hangar: bool,
     },
+    /// Cruise-Engine-Schalter (v0.1.5.6, Prompt 5.7).
+    ///
+    /// `active = true` startet das Laden (nach 1,5 s Haltezeit geht die
+    /// Cruise-Engine in `Active` über — Schub-Limit-Boost), `active =
+    /// false` löst das Entladen aus (2,0 s, danach `Off`). Solange die
+    /// Engine lädt oder aktiv ist, lehnt der Server `FireWeapons` und
+    /// `StartMining` mit dem Fehler `CruiseActive` ab. Die aktuelle
+    /// Phase läuft dem Client über [`ShipSnapshot::cruise_state`] zurück.
+    ToggleCruise {
+        /// `true` = Taste gedrückt gehalten, `false` = Taste gelöst.
+        active: bool,
+    },
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -164,6 +177,10 @@ pub struct ShipSnapshot {
     pub hull_hp: f32,
     /// Maximale Rumpf-Trefferpunkte.
     pub max_hull_hp: f32,
+    /// Cruise-Engine-Phase (v0.1.5.6, Prompt 5.7): 0 = aus, 1 = lädt,
+    /// 2 = aktiv, 3 = entlädt (siehe
+    /// [`CruisePhase::as_u8`](crate::physics::CruisePhase::as_u8)).
+    pub cruise_state: u8,
 }
 
 /// Momentaufnahme eines Asteroiden im Welt-Zustand (Prompt 4.2, v0.4.1).
@@ -423,6 +440,8 @@ mod tests {
                 max_armor_hp: 150.0,
                 hull_hp: 250.0,
                 max_hull_hp: 250.0,
+                // v0.1.5.6 (Prompt 5.7): Phase 2 = Active (Roundtrip-Wert).
+                cruise_state: 2,
             },
             ShipSnapshot {
                 entity_id: 42,
@@ -436,6 +455,7 @@ mod tests {
                 max_armor_hp: 0.0,
                 hull_hp: 0.0,
                 max_hull_hp: 0.0,
+                cruise_state: 0,
             },
         ];
         // v0.4.1 (Prompt 4.2): zusätzlich ein Asteroid und ein Wrack.
@@ -483,6 +503,7 @@ mod tests {
                 max_armor_hp: 0.0,
                 hull_hp: 0.0,
                 max_hull_hp: 0.0,
+                cruise_state: 0,
             }],
             // v0.4.1 (Prompt 4.2): Leere Zusatz-Listen ändern das
             // Präfix-Layout NICHT (`ships` bleibt die erste Payload-Liste).
@@ -808,5 +829,24 @@ mod tests {
         let decoded: ServerMessage =
             bincode::deserialize(&bytes).expect("Broadcast muss symmetrisch dekodieren");
         assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn toggle_cruise_wire_format_index_zehn() {
+        // v0.1.5.6 (Prompt 5.7): `ToggleCruise` ist Varianten-Index 10
+        // (nach Ping=0 … HangarTransfer=9); Payload = ein `bool` ohne
+        // Längen-Präfix (bincode): 4 + 1 = 5 Bytes.
+        let msg = ClientMessage::ToggleCruise { active: true };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &10u32.to_le_bytes()); // Varianten-Index 10
+        assert_eq!(&bytes[4..5], &[1u8]); // true
+        assert_eq!(bytes.len(), 5);
+        let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
+        let msg_off = ClientMessage::ToggleCruise { active: false };
+        let bytes_off = bincode::serialize(&msg_off).unwrap();
+        assert_eq!(&bytes_off[4..5], &[0u8]);
+        let decoded_off: ClientMessage = bincode::deserialize(&bytes_off).unwrap();
+        assert_eq!(msg_off, decoded_off);
     }
 }

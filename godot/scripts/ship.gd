@@ -40,6 +40,21 @@ var velocity: Vector3 = Vector3.ZERO
 ## reine Info fuer HUD/Logs, ohne Physik-Wirkung.
 var template_id: String = ""
 
+## v0.1.5.6 (Prompt 5.7): Cruise-Phase aus dem Snapshot-Eintrag
+## (`cruise_state`: 0 = aus, 1 = lädt auf, 2 = aktiv, 3 = entlädt —
+## gesetzt in godot_bridge.rs). Treibt die Engine-FX am Heck an.
+var _cruise_state: int = 0
+
+## v0.1.5.6: Heck-Offsets der beiden Triebwerke (lokal: -Z = Bug,
+## +Z = Heck; EngineMesh sitzt bei z=2.9, Rueckseite bei ~3.35).
+## Partikel + Glow werden in _ready() code-seitig erzeugt (kein
+## .tscn-Edit — die Platzhalter-Szene bleibt stabil).
+const ENGINE_FX_OFFSETS: Array[Vector3] = [Vector3(-0.75, 0.0, 3.4), Vector3(0.75, 0.0, 3.4)]
+
+## Erzeugte FX-Knoten (pro Triebwerk: GPUParticles3D + OmniLight3D).
+var _engine_particles: Array = []
+var _engine_lights: Array = []
+
 ## Seit dem letzten Snapshot vergangene Zeit (s), begrenzt durch
 ## MAX_DEAD_RECKONING_S.
 var _age_s: float = 0.0
@@ -47,14 +62,20 @@ var _age_s: float = 0.0
 
 ## Uebernimmt den Physik-Zustand aus einem Snapshot-Eintrag (Keys laut
 ## `snapshot_dictionary` in godot_bridge.rs: entity_id,
-## ship_template_id, position, rotation, velocity) und setzt das
-## Dead-Reckoning-Alter zurueck.
+## ship_template_id, position, rotation, velocity, sowie v0.1.5.6:
+## cruise_state) und setzt das Dead-Reckoning-Alter zurueck.
 func set_target(entry: Dictionary) -> void:
 	target_position = entry.get("position", Vector3.ZERO)
 	target_rotation = entry.get("rotation", Quaternion.IDENTITY)
 	velocity = entry.get("velocity", Vector3.ZERO)
 	template_id = str(entry.get("ship_template_id", ""))
 	_age_s = 0.0
+	# v0.1.5.6 (Prompt 5.7): Cruise-Phase uebernehmen; FX nur bei
+	# Phasenwechsel neu anwenden (set_target kommt 30 x/s pro Schiff).
+	var cruise: int = clampi(int(entry.get("cruise_state", 0)), 0, 3)
+	if cruise != _cruise_state:
+		_cruise_state = cruise
+		_apply_cruise_fx()
 
 
 ## Setzt Position/Orientierung sofort auf den Zielzustand - fuer den
@@ -85,3 +106,60 @@ func _process(delta: float) -> void:
 	var current_rotation: Quaternion = global_basis.get_rotation_quaternion()
 	var next_rotation: Quaternion = current_rotation.slerp(target_rotation, rot_weight)
 	global_transform = Transform3D(Basis(next_rotation), global_position)
+
+
+## v0.1.5.6 (Prompt 5.7): baut die Cruise-Engine-FX (Partikel + Glow
+## fuer beide Triebwerke) und wendet die Start-Phase (0 = aus) an.
+func _ready() -> void:
+	_build_engine_fx()
+	_apply_cruise_fx()
+
+
+## Baut pro Triebwerk ein GPUParticles3D (Schubkegel nach hinten, +Z)
+## und ein OmniLight3D (Cruise-Glühen). Bewusst code-seitig: kein
+## .tscn-Edit, damit die Platzhalter-Szene stabil bleibt.
+func _build_engine_fx() -> void:
+	for offset in ENGINE_FX_OFFSETS:
+		var particles := GPUParticles3D.new()
+		var process_mat := ParticleProcessMaterial.new()
+		process_mat.direction = Vector3(0.0, 0.0, 1.0)
+		process_mat.spread = 14.0
+		process_mat.gravity = Vector3.ZERO
+		process_mat.initial_velocity_min = 5.0
+		process_mat.initial_velocity_max = 9.0
+		process_mat.scale_min = 0.10
+		process_mat.scale_max = 0.26
+		process_mat.color = Color(1.0, 0.55, 0.18, 0.85)
+		particles.process_material = process_mat
+		particles.amount = 32
+		particles.lifetime = 0.35
+		particles.position = offset
+		particles.emitting = false
+		add_child(particles)
+		_engine_particles.append(particles)
+
+		var light := OmniLight3D.new()
+		light.position = offset
+		light.light_color = Color(1.0, 0.45, 0.12)
+		light.omni_range = 5.0
+		light.light_energy = 0.0
+		add_child(light)
+		_engine_lights.append(light)
+
+
+## Setzt Partikel + Glow gemäss Cruise-Phase ("Cruise-Stärke"):
+## 0 = aus, 1 = lädt auf (halb), 2 = aktiv (voll), 3 = entlädt (schwach).
+func _apply_cruise_fx() -> void:
+	var strength := 0.0
+	match _cruise_state:
+		1:
+			strength = 0.5
+		2:
+			strength = 1.0
+		3:
+			strength = 0.25
+	for particles in _engine_particles:
+		particles.emitting = strength > 0.0
+		particles.amount = int(round(32.0 * strength))
+	for light in _engine_lights:
+		light.light_energy = 2.2 * strength

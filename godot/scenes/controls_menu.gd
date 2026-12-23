@@ -301,6 +301,13 @@ func _capture_input(event: InputEvent) -> bool:
 		_cancel_listening()
 		_set_status(LOCALES.t("controls.cancelled"))
 		return true
+	# Modifier-Tasten allein werden nicht capturet (v0.1.5.6): so sind
+	# Akkorde wie Shift+W rebindbar — Shift halten, dann die eigentliche
+	# Taste drücken; deren Event trägt shift_pressed = true.
+	if event is InputEventKey:
+		var keycode: int = (event as InputEventKey).keycode
+		if keycode == KEY_SHIFT or keycode == KEY_CTRL or keycode == KEY_ALT or keycode == KEY_META:
+			return true
 	# Nur das "gedrückte" Event beruecksichtigen (Loslassen ignorieren).
 	if not (event is InputEventKey or event is InputEventMouseButton or event is InputEventJoypadButton or event is InputEventJoypadMotion):
 		return true

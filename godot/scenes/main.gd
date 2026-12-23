@@ -173,6 +173,12 @@ var _own_hp: Dictionary = {}
 ## Server — das Flag dient nur der Tasten-Logik).
 var _mining_active: bool = false
 
+## v0.1.5.6 (Prompt 5.7): gewünschter Cruise-Haltezustand (Shift+W). Der
+## Server ist Autorität über die Lade-/Aktiv-/Entlade-Phasen; das Flag
+## dient nur der Flankenerkennung, damit pro Haltevorgang genau einmal
+## ToggleCruise gesendet wird (siehe _sync_cruise_input).
+var _cruise_wanted: bool = false
+
 ## v0.4.2: letzte Kampf-Rueckmeldung fuer das HUD (Text + Ablaufzeit in
 ## ms seit Start, damit die Zeile nach kurzer Zeit wieder verschwindet).
 var _combat_status: String = ""
@@ -320,6 +326,9 @@ func _handle_gameplay_actions() -> void:
 			_set_mouse_flight(false)
 			controls_menu.open_menu()
 		return
+	# v0.1.5.6 (Prompt 5.7): Cruise-Haltezustand spiegeln — bewusst VOR den
+	# Modal-Guards, damit ein verpasstes Loslassen Cruise nicht hängen lässt.
+	_sync_cruise_input()
 	if controls_menu.visible:
 		return
 	if CONTROLS.is_action_just_pressed("toggle_fitting"):
@@ -341,6 +350,27 @@ func _handle_gameplay_actions() -> void:
 			print("RageSpace: Feuerbefehl gesendet (Salve).")
 		else:
 			push_warning("RageSpace: Feuerbefehl nicht gesendet (keine Verbindung?).")
+
+
+## v0.1.5.6 (Prompt 5.7): Cruise-Engine ist eine Halte-Aktion (Shift+W):
+## Halten = ToggleCruise(true) (Ladeverzögerung, dann Schub-Boost),
+## Loslassen = ToggleCruise(false) (Entladeverzögerung). Autorität für die
+## Phasen (0 = aus, 1 = lädt auf, 2 = aktiv, 3 = entlädt) hat der Server;
+## der Client bekommt die Phase im Snapshot zurück (`cruise_state`,
+## HUD-Zeile + Engine-FX in ship.gd). Bewusst Zustands-Spiegelung statt
+## Flanken-Event: `is_action_pressed` korrigiert auch dann, wenn ein
+## modales Fenster dazwischengekommen ist.
+func _sync_cruise_input() -> void:
+	var cruise_held := CONTROLS.is_action_pressed("cruise")
+	if cruise_held == _cruise_wanted:
+		return
+	_cruise_wanted = cruise_held
+	if not network.is_server_connected():
+		return
+	if network.toggle_cruise(cruise_held):
+		print("RageSpace: Cruise %s." % ["eingeleitet (Shift+W halten)" if cruise_held else "ausgeschaltet"])
+	else:
+		push_warning("RageSpace: Cruise-Befehl nicht gesendet (keine Verbindung?).")
 
 
 ## Leitet den 6-DOF-Input pro Frame an den Server weiter. Der Server
@@ -790,6 +820,9 @@ func _update_hud() -> void:
 		lines.append(LOCALES.t("hud.target_lock", [locked_id, _target_distance_text(locked_id)]))
 	else:
 		lines.append(LOCALES.t("hud.target_none"))
+	# v0.1.5.6 (Prompt 5.7): Cruise-Phase aus dem eigenen Snapshot-Eintrag
+	# (`cruise_state`: 0 = aus, 1 = lädt auf, 2 = aktiv, 3 = entlädt).
+	lines.append(_cruise_status_text())
 	# v0.4.2: Kampf-Statuszeile (nur solange gueltig, 4 s).
 	if _combat_status != "" and Time.get_ticks_msec() < _combat_status_until_ms:
 		lines.append(_combat_status)
@@ -810,6 +843,25 @@ func _target_distance_text(target_entity_id: int) -> String:
 	if target_pos == null:
 		return ""
 	return " (%.0f m)" % own_pos.distance_to(target_pos)
+
+
+## v0.1.5.6 (Prompt 5.7): Cruise-Phasen-Zeile fuer das HUD. Die Phase
+## kommt aus dem Snapshot-Eintrag des eigenen Schiffs (`cruise_state`,
+## gesetzt in godot_bridge.rs); "—" solange noch kein eigener Eintrag da
+## ist (gleicher Zustand wie die HP-Statusbalken).
+func _cruise_status_text() -> String:
+	if _own_hp.is_empty():
+		return LOCALES.t("hud.cruise", [LOCALES.t("hud.cruise_none")])
+	var phase := clampi(int(_own_hp.get("cruise_state", 0)), 0, 3)
+	var phase_key := "hud.cruise_off"
+	match phase:
+		1:
+			phase_key = "hud.cruise_charging"
+		2:
+			phase_key = "hud.cruise_active"
+		3:
+			phase_key = "hud.cruise_discharging"
+	return LOCALES.t("hud.cruise", [LOCALES.t(phase_key)])
 
 
 ## v0.4.2: Statusbalken Schild/Panzerung/Rumpf aus dem letzten
@@ -1042,6 +1094,10 @@ func _clear_ships() -> void:
 	_last_snapshot = {}
 	_own_hp = {}
 	_mining_active = false
+	# v0.1.5.6: Cruise-Spiegelung zuruecksetzen — haelt die Taste nach der
+	# Trennung weiter, sendet _sync_cruise_input beim naechsten Frame
+	# erneut (sobald wieder verbunden).
+	_cruise_wanted = false
 	_combat_status = ""
 	# v0.5.4: Asteroiden-/Wrack-Visuals entfernen, Throttle/Strahl
 	# zuruecksetzen (die Welt ist leer, bis wieder Snapshots eintreffen).

@@ -58,6 +58,16 @@
 //! des eigenen Systems per Warp, systemübergreifend per Sprungtor.
 //! Die Server-Startzone ist [`DEFAULT_SYSTEM_ID`] /
 //! [`DEFAULT_ZONE_ID`].
+//!
+//! # Cruise-Engine (v0.1.5.6, Prompt 5.7)
+//! [`CruiseController`] modelliert den serverautoriteten Boost-Zustand
+//! pro Schiff (aus → lädt → aktiv → entlädt → aus). Solange die Phase
+//! [`CruisePhase::Charging`] oder [`CruisePhase::Active`] ist, sperren
+//! [`CombatWorld::fire_weapons`] und [`CombatWorld::start_mining`] mit
+//! [`CombatError::CruiseActive`]; der Schub-Limit-Boost
+//! ([`CruiseController::speed_multiplier`]) wird von `crate::net` pro
+//! Tick in die Physik eingespeist. Die Phase läuft dem Client über
+//! [`ShipSnapshot::cruise_state`] zurück.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -65,8 +75,9 @@ use std::fmt;
 use glam::Vec3;
 
 use ragespace_shared::{
-    apply_damage, AsteroidSnapshot, EntityId, GameCatalog, ModuleKind, ModuleTemplate,
-    ShipCombatState, ShipFitting, ShipPhysicsState, ShipSnapshot, ShipTemplate, WreckSnapshot,
+    apply_damage, AsteroidSnapshot, CruiseController, CruisePhase, EntityId, GameCatalog,
+    ModuleKind, ModuleTemplate, ShipCombatState, ShipFitting, ShipPhysicsState, ShipSnapshot,
+    ShipTemplate, WreckSnapshot,
 };
 
 /// Anzahl Asteroiden im deterministischen Startfeld (Prompt 4.2).
@@ -208,6 +219,9 @@ pub enum CombatError {
         /// Die ID des Sprungtors.
         gate_id: String,
     },
+    /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine lädt oder ist aktiv —
+    /// Waffen und Bergbau sind in diesen Phasen serverseitig gesperrt.
+    CruiseActive,
 }
 
 impl fmt::Display for CombatError {
@@ -264,6 +278,10 @@ impl fmt::Display for CombatError {
             Self::GateNotInCurrentZone { gate_id } => {
                 write!(f, "Sprungtor {gate_id} liegt nicht in der aktuellen Zone")
             }
+            Self::CruiseActive => write!(
+                f,
+                "Cruise-Engine lädt/aktiv — Waffen und Bergbau sind gesperrt"
+            ),
         }
     }
 }
@@ -274,7 +292,8 @@ impl fmt::Display for CombatError {
 /// (`ClientMessage::StartMining`; wirkt pro Tick über
 /// [`CombatWorld::tick`]), das effektive Fitting (Waffen-/Bergbau-Module
 /// werden per ID im Katalog nachgeschlagen), den aufladbaren
-/// Capacitor sowie (v0.5.0) den [`ZoneLocation`]-Aufenthalt.
+/// Capacitor, (v0.5.0) den [`ZoneLocation`]-Aufenthalt sowie
+/// (v0.1.5.6) die Cruise-Engine ([`CruiseController`]).
 #[derive(Debug, Clone)]
 pub struct ShipCombat {
     /// HP-Kaskade (Schild -> Panzerung -> Rumpf); Schaden ausschließlich
@@ -297,6 +316,14 @@ pub struct ShipCombat {
     /// Wechsel per [`CombatWorld::warp_to_zone`] /
     /// [`CombatWorld::activate_stargate`].
     pub zone: ZoneLocation,
+    /// v0.1.5.6 (Prompt 5.7): Serverautoritater Cruise-Engine-Zustand
+    /// (Lade-/Boost-/Entlade-Phasen). Solange die Phase lädt oder aktiv
+    /// ist, sperren [`CombatWorld::fire_weapons`] und
+    /// [`CombatWorld::start_mining`] (`CombatError::CruiseActive`);
+    /// [`CombatWorld::tick`] treibt die Phasen weiter, `crate::net`
+    /// liest den Limit-Multiplikator über
+    /// [`CombatWorld::cruise_speed_multiplier`].
+    pub cruise: CruiseController,
 }
 
 /// Ein Asteroid des deterministischen Startfelds (Prompt 4.2).
@@ -488,8 +515,9 @@ impl CombatWorld {
     /// Vorlage (Schild/Panzerung/Rumpf via
     /// [`ShipCombatState::from_template`]), ohne Ziel-Lock, ohne
     /// Bergbau, mit vollem Capacitor und (v0.5.0) in der
-    /// Server-Startzone ([`ZoneLocation::start_zone`]). Ein
-    /// bestehender Eintrag bleibt **unverändert** (Reconnect = neue
+    /// Server-Startzone ([`ZoneLocation::start_zone`]); die Cruise-
+    /// Engine startet ausgeschaltet (v0.1.5.6, [`CruisePhase::Off`]).
+    /// Ein bestehender Eintrag bleibt **unverändert** (Reconnect = neue
     /// renet-Client-ID; ein zerstörtes Schiff wird erst nach einem
     /// Respawn neu registriert).
     pub fn ensure_ship(&mut self, entity_id: EntityId, template: &ShipTemplate) {
@@ -506,6 +534,8 @@ impl CombatWorld {
             capacitor_gj: template.capacitor_gj,
             capacitor_max_gj: template.capacitor_gj,
             zone: start_zone,
+            // v0.1.5.6 (Prompt 5.7): Cruise-Engine startet ausgeschaltet.
+            cruise: CruiseController::new(),
         });
     }
 
@@ -579,15 +609,17 @@ impl CombatWorld {
     /// Prüfreihenfolge (deterministisch, dokumentiert):
     /// 1. ausführendes Schiff existiert (sonst
     ///    [`CombatError::UnknownShip`]),
-    /// 2. Ziel-Lock vorhanden (sonst [`CombatError::NoLock`]),
-    /// 3. Ziel ist ein existierendes, LEBENDES Schiff — ein Asteroid
+    /// 2. Cruise-Engine nicht geladen/aktiv (v0.1.5.6, Prompt 5.7;
+    ///    sonst [`CombatError::CruiseActive`]),
+    /// 3. Ziel-Lock vorhanden (sonst [`CombatError::NoLock`]),
+    /// 4. Ziel ist ein existierendes, LEBENDES Schiff — ein Asteroid
     ///    liefert [`CombatError::TargetNotShip`], ein fehlendes/toodes
     ///    Ziel [`CombatError::UnknownTarget`],
-    /// 4. Waffen-Module montiert (sonst [`CombatError::NoWeapons`]),
-    /// 5. Reichweite: nur Module mit `distance <= range_m` feuern;
+    /// 5. Waffen-Module montiert (sonst [`CombatError::NoWeapons`]),
+    /// 6. Reichweite: nur Module mit `distance <= range_m` feuern;
     ///    trifft es Keins, gibt es [`CombatError::OutOfRange`] (mit der
     ///    größten montierten Reichweite im Fehler),
-    /// 6. Capacitor: die Summe der `capacitor_cost_gj` der FEUERNDEN
+    /// 7. Capacitor: die Summe der `capacitor_cost_gj` der FEUERNDEN
     ///    Module wird einmalig pro Aktivierung abgebucht (sonst
     ///    [`CombatError::CapacitorEmpty`]).
     ///
@@ -610,13 +642,22 @@ impl CombatWorld {
         if !self.ships.contains_key(&shooter) {
             return Err(CombatError::UnknownShip { entity_id: shooter });
         }
-        // 2) Ziel-Lock vorhanden?
+        // 2) v0.1.5.6 (Prompt 5.7): Cruise-Engine gesperrt? Solange sie
+        //    lädt oder aktiv ist, ist Feuern verboten.
+        if self
+            .ships
+            .get(&shooter)
+            .is_some_and(|ship| ship.cruise.is_engaged())
+        {
+            return Err(CombatError::CruiseActive);
+        }
+        // 3) Ziel-Lock vorhanden?
         let target = self
             .ships
             .get(&shooter)
             .and_then(|ship| ship.target)
             .ok_or(CombatError::NoLock)?;
-        // 3) Ziel-Kategorie: Waffen treffen ausschließlich Schiffe.
+        // 4) Ziel-Kategorie: Waffen treffen ausschließlich Schiffe.
         if self.asteroids.iter().any(|a| a.entity_id == target) {
             return Err(CombatError::TargetNotShip);
         }
@@ -627,7 +668,7 @@ impl CombatWorld {
         if !target_alive {
             return Err(CombatError::UnknownTarget { entity_id: target });
         }
-        // 4) Waffen-Module in deterministischer Slot-Reihenfolge
+        // 5) Waffen-Module in deterministischer Slot-Reihenfolge
         //    (High, Mid, Low) sammeln.
         let weapons: Vec<&ModuleTemplate> = {
             let Some(ship) = self.ships.get(&shooter) else {
@@ -638,7 +679,7 @@ impl CombatWorld {
         if weapons.is_empty() {
             return Err(CombatError::NoWeapons);
         }
-        // 5) Reichweite: Zielentfernung (Positionen aus dem letzten
+        // 6) Reichweite: Zielentfernung (Positionen aus dem letzten
         //    Physik-Schritt) gegen die Reichweite jedes Moduls.
         let shooter_pos = positions.get(&shooter).copied().unwrap_or(Vec3::ZERO);
         let target_pos = positions.get(&target).copied().unwrap_or(Vec3::ZERO);
@@ -660,7 +701,7 @@ impl CombatWorld {
         }
         let total_damage: f32 = firing.iter().map(|module| module.damage).sum();
         let capacitor_cost_gj: f32 = firing.iter().map(|module| module.capacitor_cost_gj).sum();
-        // 6) Capacitor-Restladung (einmalige Abbuchung pro Aktivierung).
+        // 7) Capacitor-Restladung (einmalige Abbuchung pro Aktivierung).
         let ship = self
             .ships
             .get_mut(&shooter)
@@ -708,13 +749,15 @@ impl CombatWorld {
     /// Prüfreihenfolge (deterministisch):
     /// 1. ausführendes Schiff existiert (sonst
     ///    [`CombatError::UnknownShip`]),
-    /// 2. Ziel-Lock vorhanden (sonst [`CombatError::NoLock`]),
-    /// 3. gesperrtes Ziel ist ein Asteroid (ein Schiff liefert
+    /// 2. Cruise-Engine nicht geladen/aktiv (v0.1.5.6, Prompt 5.7;
+    ///    sonst [`CombatError::CruiseActive`]),
+    /// 3. Ziel-Lock vorhanden (sonst [`CombatError::NoLock`]),
+    /// 4. gesperrtes Ziel ist ein Asteroid (ein Schiff liefert
     ///    [`CombatError::TargetNotAsteroid`], ein fehlendes Ziel
     ///    [`CombatError::UnknownTarget`]),
-    /// 4. Bergbau-Laser montiert (sonst [`CombatError::NoMiningLasers`]),
-    /// 5. Reichweite (sonst [`CombatError::OutOfRange`]),
-    /// 6. Capacitor-Restladung für die einmalige Aktivierungs-Kosten-
+    /// 5. Bergbau-Laser montiert (sonst [`CombatError::NoMiningLasers`]),
+    /// 6. Reichweite (sonst [`CombatError::OutOfRange`]),
+    /// 7. Capacitor-Restladung für die einmalige Aktivierungs-Kosten-
     ///    summe (sonst [`CombatError::CapacitorEmpty`]).
     ///
     /// Bei Erfolg wird das `mining`-Flag gesetzt; [`CombatWorld::tick`]
@@ -731,13 +774,22 @@ impl CombatWorld {
         if !self.ships.contains_key(&shooter) {
             return Err(CombatError::UnknownShip { entity_id: shooter });
         }
-        // 2) Ziel-Lock vorhanden?
+        // 2) v0.1.5.6 (Prompt 5.7): Cruise-Engine gesperrt? Solange sie
+        //    lädt oder aktiv ist, ist Bergbau verboten.
+        if self
+            .ships
+            .get(&shooter)
+            .is_some_and(|ship| ship.cruise.is_engaged())
+        {
+            return Err(CombatError::CruiseActive);
+        }
+        // 3) Ziel-Lock vorhanden?
         let target = self
             .ships
             .get(&shooter)
             .and_then(|ship| ship.target)
             .ok_or(CombatError::NoLock)?;
-        // 3) Ziel muss ein existierender Asteroid sein.
+        // 4) Ziel muss ein existierender Asteroid sein.
         if self.ships.contains_key(&target) {
             return Err(CombatError::TargetNotAsteroid);
         }
@@ -749,7 +801,7 @@ impl CombatWorld {
         else {
             return Err(CombatError::UnknownTarget { entity_id: target });
         };
-        // 4) Bergbau-Laser in deterministischer Slot-Reihenfolge.
+        // 5) Bergbau-Laser in deterministischer Slot-Reihenfolge.
         let lasers: Vec<&ModuleTemplate> = {
             let Some(ship) = self.ships.get(&shooter) else {
                 return Err(CombatError::UnknownShip { entity_id: shooter });
@@ -759,7 +811,7 @@ impl CombatWorld {
         if lasers.is_empty() {
             return Err(CombatError::NoMiningLasers);
         }
-        // 5) Reichweite: Distanz Schiff -> Asteroid gegen die größte
+        // 6) Reichweite: Distanz Schiff -> Asteroid gegen die größte
         //    montierte Reichweite.
         let shooter_pos = positions.get(&shooter).copied().unwrap_or(Vec3::ZERO);
         let distance_m = (asteroid_position - shooter_pos).length();
@@ -773,7 +825,7 @@ impl CombatWorld {
                 range_m: max_range_m,
             });
         }
-        // 6) Capacitor: einmalige Aktivierungs-Kosten (Summe der
+        // 7) Capacitor: einmalige Aktivierungs-Kosten (Summe der
         //    capacitor_cost_gj aller Bergbau-Laser).
         let activation_cost_gj: f32 = lasers.iter().map(|module| module.capacitor_cost_gj).sum();
         let ship = self
@@ -801,6 +853,47 @@ impl CombatWorld {
         }
     }
 
+    /// v0.1.5.6 (Prompt 5.7): Roher Cruise-Tasten-Zustand vom Client
+    /// (`ClientMessage::ToggleCruise`).
+    ///
+    /// * `active = true`: startet bzw. hält den Lade-Vorgang,
+    /// * `active = false`: löst das Entladen aus (bricht das Laden ab).
+    ///
+    /// Sobald die Cruise-Engine engagiert ist (Phase lädt oder aktiv),
+    /// wird ein laufender Bergbau sofort gestoppt (`mining = false`;
+    /// der Ziel-Lock bleibt bestehen) — die Sperrwirkung von
+    /// [`CombatWorld::fire_weapons`] / [`CombatWorld::start_mining`]
+    /// (`CombatError::CruiseActive`) greift damit konsistent.
+    /// Unbekannte IDs sind ein No-op. Die Phasen-Timer treibt
+    /// [`CombatWorld::tick`] über [`CruiseController::update`] weiter;
+    /// die Boost-Wirkung läuft über `crate::net` in das
+    /// Geschwindigkeitslimit von `step_ship_physics`.
+    pub fn toggle_cruise(&mut self, entity_id: EntityId, active: bool) {
+        if let Some(ship) = self.ships.get_mut(&entity_id) {
+            ship.cruise.request(active);
+            if ship.cruise.is_engaged() {
+                ship.mining = false;
+            }
+        }
+    }
+
+    /// v0.1.5.6 (Prompt 5.7): Aktuelle Cruise-Phase eines Schiffes für
+    /// Snapshot/HUD; `None` für unbekannte/zerstörte Schiffe.
+    #[must_use]
+    pub fn cruise_phase(&self, entity_id: EntityId) -> Option<CruisePhase> {
+        self.ships.get(&entity_id).map(|ship| ship.cruise.phase())
+    }
+
+    /// v0.1.5.6 (Prompt 5.7): Limit-Multiplikator der Cruise-Engine für
+    /// `crate::net` (Schritt 4b Physik). Unbekannte/zerstörte Schiffe
+    /// liefern defensiv `1.0`.
+    #[must_use]
+    pub fn cruise_speed_multiplier(&self, entity_id: EntityId) -> f32 {
+        self.ships
+            .get(&entity_id)
+            .map_or(1.0, |ship| ship.cruise.speed_multiplier())
+    }
+
     /// v0.5.0 (Prompt 5.1): Aktuelle Zone eines Schiffes — Grundlage
     /// des zonen-gefilterten Snapshot-Broadcasts (`crate::net`).
     /// `None` für unbekannte/zerstörte Schiffe.
@@ -824,6 +917,9 @@ impl CombatWorld {
     /// gewarptes Schiff zieht seine alten Gefechte nicht mit). Das
     /// Zurücksetzen des Physik-Zustands (Ruhe im Zonen-Ursprung)
     /// erledigt `crate::net`.
+    ///
+    /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine behält ihren Zustand —
+    /// ein Warp während eines Boosts ist ausdrücklich erlaubt.
     ///
     /// # Errors
     /// Liefert einen Fehler, wenn Schiff/Zone unbekannt ist oder die
@@ -874,6 +970,10 @@ impl CombatWorld {
     /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben. Das
     /// Zurücksetzen des Physik-Zustands erledigt `crate::net`.
     ///
+    /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine behält ihren Zustand —
+    /// ein Stargate-Sprung während eines Boosts ist ausdrücklich
+    /// erlaubt.
+    ///
     /// # Errors
     /// Liefert einen Fehler, wenn Schiff/Sprungtor unbekannt ist oder
     /// das Sprungtor nicht in der aktuellen Zone liegt.
@@ -911,10 +1011,14 @@ impl CombatWorld {
     /// Tickt die Kampfschaden-Welt um `dt` Sekunden weiter — aufrufbar
     /// pro Server-Tick aus `crate::net` (Schritt 4c):
     ///
-    /// 1. **Capacitor-Aufladung:** jedes Schiff lädt mit
+    /// 1. **Cruise-Engine (v0.1.5.6, Prompt 5.7):** treibt die
+    ///    Phasen-Zustandsmaschine jedes Schiffes um `dt` weiter
+    ///    ([`CruiseController::update`]): Laden → Aktiv (1,5 s),
+    ///    Entladen → Aus (2,0 s).
+    /// 2. **Capacitor-Aufladung:** jedes Schiff lädt mit
     ///    [`CAPACITOR_RECHARGE_GJ_PER_S`] GJ/s, gedeckelt bei
     ///    `capacitor_max_gj`.
-    /// 2. **Bergbau:** jedes Schiff mit aktivem `mining`-Flag und
+    /// 3. **Bergbau:** jedes Schiff mit aktivem `mining`-Flag und
     ///    gültigem Asteroid-Ziel-Lock senkt den Asteroiden um
     ///    `Summe(damage) * dt` (Reichweite: größte montierte
     ///    Bergbau-Reichweite; Positionen wie bei
@@ -940,13 +1044,21 @@ impl CombatWorld {
             return report;
         }
 
-        // 1) Capacitor-Aufladung aller Schiffe (gedeckelt).
+        // 1) Cruise-Phasen aller Schiffe um dt weiter (v0.1.5.6,
+        //    Prompt 5.7): Laden → Aktiv (1,5 s), Entladen → Aus
+        //    (2,0 s); der Boost-Wirkungsgrad läuft als
+        //    Geschwindigkeitslimit über crate::net.
+        for ship in self.ships.values_mut() {
+            ship.cruise.update(dt);
+        }
+
+        // 2) Capacitor-Aufladung aller Schiffe (gedeckelt).
         for ship in self.ships.values_mut() {
             ship.capacitor_gj =
                 (ship.capacitor_gj + CAPACITOR_RECHARGE_GJ_PER_S * dt).min(ship.capacitor_max_gj);
         }
 
-        // 2a) Abbau-Plan deterministisch sammeln (Miner aufsteigend
+        // 3a) Abbau-Plan deterministisch sammeln (Miner aufsteigend
         //     nach Entity-ID). Pro Miner: Ziels-Asteroid + Abauerate
         //     (Trefferpunkte/Sekunde) — oder Auto-Stop-Grund.
         let mut miner_ids: Vec<EntityId> = self.ships.keys().copied().collect();
@@ -985,7 +1097,7 @@ impl CombatWorld {
             mining_plan.push((target, mining_dps));
         }
 
-        // 2b) Abbau-Schaden anwenden (Plan-Reihenfolge = Miner-ID-
+        // 3b) Abbau-Schaden anwenden (Plan-Reihenfolge = Miner-ID-
         //     Reihenfolge; mehrere Miner am selben Asteroiden
         //     summieren sich).
         for (asteroid_id, mining_dps) in mining_plan {
@@ -998,14 +1110,14 @@ impl CombatWorld {
             }
         }
 
-        // 2c) Auto-Stops anwenden.
+        // 3c) Auto-Stops anwenden.
         for miner_id in auto_stop {
             if let Some(ship) = self.ships.get_mut(&miner_id) {
                 ship.mining = false;
             }
         }
 
-        // 2d) Erschöpfte Asteroiden entfernen + Erz-Container spawnen.
+        // 3d) Erschöpfte Asteroiden entfernen + Erz-Container spawnen.
         //     v0.5.0 (Prompt 5.1): Das Wrack erbt die Zone des
         //     Asteroiden (Erschörungsort).
         let depleted: Vec<(EntityId, Vec3, ZoneLocation)> = self
@@ -1095,6 +1207,7 @@ impl CombatWorld {
                     max_armor_hp: base_template.max_armor_hp,
                     hull_hp: combat.damage.hull_hp,
                     max_hull_hp: base_template.max_hull_hp,
+                    cruise_state: combat.cruise.phase().as_u8(),
                 })
             })
             .collect();
@@ -1942,5 +2055,124 @@ mod tests {
         };
         assert_eq!(world.wreck_snapshots_in_zone(&start).len(), 1);
         assert!(world.wreck_snapshots_in_zone(&fremde_zone).is_empty());
+    }
+
+    /// v0.1.5.6 (Prompt 5.7, Schritt C.1): Der Cruise-Zustandsbaum
+    /// durchläuft nach 1,5 s Laden die Phase `Active` mit vollem
+    /// Multiplikator; nach Loslassen entlädt er und ist nach 2,0 s
+    /// wieder `Off`. Ein laufender Bergbau stoppt beim Einschalten der
+    /// Cruise-Engine sofort (Ziel-Lock bleibt).
+    #[test]
+    fn cruise_engine_durchnimmt_lade_und_entlade_phasen() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        // Bergbau vorab aktivieren — der Cruise-Einschalter muss es
+        // stoppen (Sperrwirkung greift konsistent).
+        world.set_fitting(SCHUTZE, ein_mining_laser());
+        let asteroid_id = world.asteroid_snapshots()[0].entity_id;
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
+        world
+            .start_mining(SCHUTZE, &positions, &catalog)
+            .expect("Bergbau muss starten");
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Off));
+        // Einschalten: Bergbau stoppt sofort, Phase geht auf Charging.
+        world.toggle_cruise(SCHUTZE, true);
+        assert!(!world.ships[&SCHUTZE].mining);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Charging));
+        // Nach 1,5 s Ladezeit: volle Boost-Geschwindigkeit.
+        world.tick(1.5, &positions, &catalog);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
+        assert_eq!(world.cruise_speed_multiplier(SCHUTZE), 1.5);
+        // Loslassen: Entlade-Phase mit abgesunkenem Limit.
+        world.toggle_cruise(SCHUTZE, false);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Discharging));
+        assert_eq!(world.cruise_speed_multiplier(SCHUTZE), 1.0);
+        world.tick(2.0, &positions, &catalog);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Off));
+        // Unbekanntes Schiff: Accessoren liefern defensiv Neutralwerte.
+        assert_eq!(world.cruise_phase(u64::MAX), None);
+        assert_eq!(world.cruise_speed_multiplier(u64::MAX), 1.0);
+        world.toggle_cruise(u64::MAX, true); // No-op
+    }
+
+    /// v0.1.5.6 (Prompt 5.7, Schritt C.1): Solange die Cruise-Engine
+    /// lädt oder aktiv ist, lehnen `fire_weapons` und `start_mining`
+    /// mit `CombatError::CruiseActive` ab.
+    #[test]
+    fn cruise_blockiert_feuer_und_bergbau() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, -Vec3::new(100.0, 0.0, 0.0))]);
+        // Vorab-Bedingung: Ohne Cruise-Engine feuern beide frei (nur
+        // damit die Sperre eindeutig isoliert prüfbar ist).
+        assert_eq!(world.lock_target(SCHUTZE, ZIEL), Ok(()));
+        assert!(world.fire_weapons(SCHUTZE, &positions, &catalog).is_ok());
+        // Cruise einschalten: das Feuern ist gesperrt.
+        world.toggle_cruise(SCHUTZE, true);
+        assert!(matches!(
+            world.fire_weapons(SCHUTZE, &positions, &catalog),
+            Err(CombatError::CruiseActive)
+        ));
+        // Nach abgeschlossenem Laden bleibt die Sperre (Phase Active).
+        world.tick(1.5, &positions, &catalog);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
+        assert!(matches!(
+            world.fire_weapons(SCHUTZE, &positions, &catalog),
+            Err(CombatError::CruiseActive)
+        ));
+        // Auch StartMining läuft in die gleiche Sperre.
+        let asteroid_id = world.asteroid_snapshots()[0].entity_id;
+        assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
+        world.set_fitting(SCHUTZE, ein_mining_laser());
+        assert!(matches!(
+            world.start_mining(SCHUTZE, &positions, &catalog),
+            Err(CombatError::CruiseActive)
+        ));
+        // Nach Entladen ist wieder alles freigegeben.
+        world.toggle_cruise(SCHUTZE, false);
+        world.tick(2.0, &positions, &catalog);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Off));
+        // Das Fitting steht für den Bergbau-Check auf dem Mining-Laser —
+        // für den Schluss-Feuer wieder drei Laser mounten.
+        world.set_fitting(SCHUTZE, drei_laser());
+        assert_eq!(world.lock_target(SCHUTZE, ZIEL), Ok(()));
+        assert!(world.fire_weapons(SCHUTZE, &positions, &catalog).is_ok());
+    }
+
+    /// v0.1.5.6 (Prompt 5.7, Schritt C.1): Warp und Sprungtor lassen
+    /// die Cruise-Engine unangetastet — ein aktiver Boost überlebt
+    /// beide Zonenwechsel (der Zustand hängt an der CombatWorld, nicht
+    /// an Physik oder Zone).
+    #[test]
+    fn cruise_uebersteht_warp_und_stargate() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field();
+        world.ensure_ship(SCHUTZE, &template);
+        // Lade-Vorgang abschließen: Phase Active mit vollem Boost.
+        world.toggle_cruise(SCHUTZE, true);
+        world.tick(1.5, &HashMap::new(), &catalog);
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
+        // Warp in die eigene Zone (gleiches System): erlaubt, Boost bleibt.
+        assert_eq!(
+            world.warp_to_zone(SCHUTZE, DEFAULT_ZONE_ID, &catalog),
+            Ok(ZoneLocation::start_zone())
+        );
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
+        // Stargate-Sprung aus der Startzone: auch hier bleibt der Boost.
+        let ziel_zone = world
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog)
+            .expect("Sprungtor der Startzone muss aktivierbar sein");
+        assert_eq!(ziel_zone.system_id, "tau_ceti");
+        assert_eq!(ziel_zone.zone_id, "tau_ceti_belt");
+        assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
+        assert_eq!(world.cruise_speed_multiplier(SCHUTZE), 1.5);
     }
 }

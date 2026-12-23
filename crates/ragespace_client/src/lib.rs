@@ -56,6 +56,13 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// siehe `handle_hangar_transfer` im Server); der Server antwortet
 /// asynchron mit [`ServerMessage::HangarResult`], nicht als direkte
 /// 1:1-Antwort.
+///
+/// v0.1.5.6 (Prompt 5.7): [`ClientMessage::ToggleCruise`] liefert
+/// ebenfalls `None` — die Cruise-Engine-Zustandsmaschine (Laden 1,5 s →
+/// Active mit Schub-Limit-Boost → Entladen 2,0 s → Off) läuft strikt
+/// serverautoritär in `combat::CombatWorld`; die aktuelle Phase kommt
+/// asynchron mit [`ServerMessage::WorldSnapshot`] (`cruise_state`)
+/// zurück, nicht als direkte 1:1-Antwort.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {
@@ -70,6 +77,7 @@ pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
         ClientMessage::WarpToZone { .. } => None,
         ClientMessage::ActivateStargate { .. } => None,
         ClientMessage::HangarTransfer { .. } => None,
+        ClientMessage::ToggleCruise { .. } => None,
     }
 }
 
@@ -120,5 +128,18 @@ mod tests {
         assert_eq!(respond(&ClientMessage::FireWeapons), None);
         assert_eq!(respond(&ClientMessage::StartMining), None);
         assert_eq!(respond(&ClientMessage::StopMining), None);
+    }
+
+    #[test]
+    fn cruise_taste_liefert_keine_direkte_antwort() {
+        // v0.1.5.6 (Prompt 5.7): Der rohe Cruise-Tasten-Zustand wird in
+        // der serverseitigen CombatWorld-Zustandsmaschine verarbeitet;
+        // die Phase kommt asynchron im WorldSnapshot (cruise_state)
+        // zurück — keine direkte 1:1-Antwort.
+        assert_eq!(respond(&ClientMessage::ToggleCruise { active: true }), None);
+        assert_eq!(
+            respond(&ClientMessage::ToggleCruise { active: false }),
+            None
+        );
     }
 }

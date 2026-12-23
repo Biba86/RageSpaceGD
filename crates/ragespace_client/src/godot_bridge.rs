@@ -38,6 +38,9 @@
 //!   v0.5.3 (Prompt 5.4): `get_loaded_mods()` (alle im Repo-`mods/`-
 //!   Overlay gefundenen Mods — client-seitiger Handshake-Check; dieselbe
 //!   Liste wie `GET /api/mods` des Servers).
+//!   v0.1.5.6 (Prompt 5.7): `toggle_cruise(active)` (Cruise-Engine-
+//!   Tastenzustand; serverautoritative Zustandsmaschine, Phase via
+//!   Snapshot-Schluessel `cruise_state` zurueck).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -396,6 +399,22 @@ impl NetworkNode {
             return false;
         };
         client.send_stop_mining().is_ok()
+    }
+
+    /// v0.1.5.6 (Prompt 5.7): Sendet den rohen Cruise-Tasten-Zustand
+    /// (`ClientMessage::ToggleCruise`, zuverlässiger Channel). `true` =
+    /// Taste gedrueckt (Lade-Vorgang; nach 1,5 s Boost mit erhoehtem
+    /// Schub-Limit, Waffen/Bergbau gesperrt), `false` = Taste geloest
+    /// (Entladen, 2,0 s bis `Off`). Es gibt keine dedizierte Antwort —
+    /// die Phase laeuft ueber den Snapshot-Schluessel `"cruise_state"`
+    /// (0=aus, 1=laedt, 2=aktiv, 3=entlaedt) zurueck. `false` = nicht
+    /// verbunden oder Encode-Fehler.
+    #[func]
+    pub fn toggle_cruise(&mut self, active: bool) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_toggle_cruise(active).is_ok()
     }
 
     /// v0.5.0 (Prompt 5.1): Warp in eine andere Zone desselben Systems
@@ -793,7 +812,8 @@ impl INode for NetworkNode {
 ///       "velocity": Vector3,
 ///       "shield_hp": float, "max_shield_hp": float,   // v0.4.1-Kampfschicht 1
 ///       "armor_hp": float,  "max_armor_hp": float,    // v0.4.1-Kampfschicht 2
-///       "hull_hp": float,    "max_hull_hp": float     // v0.4.1-Kampfschicht 3
+///       "hull_hp": float,    "max_hull_hp": float,    // v0.4.1-Kampfschicht 3
+///       "cruise_state": int                           // v0.1.5.6 Cruise-Phase (0-3)
 ///     }
 ///     // ... weitere Schiffe, sortiert nach EntityId (serverseitig)
 ///   ],
@@ -819,6 +839,11 @@ impl INode for NetworkNode {
 ///
 /// v0.5.0 (Prompt 5.1): `system_id`/`zone_id` identifizieren die Zone,
 /// deren Entities der Snapshot traegt (zone-gefilterter Broadcast).
+///
+/// v0.1.5.6 (Prompt 5.7): `cruise_state` pro Schiff traegt die
+/// serverautoritaire Cruise-Engine-Phase (0=aus, 1=laedt, 2=aktiv,
+/// 3=entlaedt) fuer HUD/Feedback; waehrend 1/2 sind Waffen und Bergbau
+/// serverseitig gesperrt.
 ///
 /// Bewusst `VarDictionary`/`VarArray` (ungetypte Variant-Behaelter) statt
 /// eines benutzerdefinierten Godot-Typs: GDScript konsumiert das Payload
@@ -862,6 +887,9 @@ fn snapshot_dictionary(
         entry.set("max_armor_hp", f64::from(ship.max_armor_hp));
         entry.set("hull_hp", f64::from(ship.hull_hp));
         entry.set("max_hull_hp", f64::from(ship.max_hull_hp));
+        // v0.1.5.6 (Prompt 5.7): Cruise-Engine-Phase (0=aus, 1=laedt,
+        // 2=aktiv, 3=entlaedt) — serverautoritater Boost-Zustand.
+        entry.set("cruise_state", i64::from(ship.cruise_state));
         ship_entries.push(&entry);
     }
 

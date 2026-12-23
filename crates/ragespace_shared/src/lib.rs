@@ -68,7 +68,9 @@ pub use locales::{LocaleCatalog, LocaleError, DEFAULT_LANGUAGE, SUPPORTED_LANGUA
 pub use messages::{
     AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WreckSnapshot,
 };
-pub use physics::{step_ship_physics, FlightInput, ShipPhysicsState};
+pub use physics::{
+    step_ship_physics, CruiseController, CruisePhase, FlightInput, ShipPhysicsState,
+};
 pub use protocol::PROTOCOL_ID;
 pub use templates::{
     EconomyConfig, GameCatalog, ModManifest, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate,

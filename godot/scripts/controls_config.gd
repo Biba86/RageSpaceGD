@@ -1,6 +1,7 @@
 extends RefCounted
 ## Konfigurierbare Steuerung (Prompt 5.5, v0.5.4; v0.1.5.5 = Prompt 5.6:
-## Lokalisierung der Anzeigenamen + persistierte Sprach-Option).
+## Lokalisierung der Anzeigenamen + persistierte Sprach-Option; v0.1.5.6 =
+## Prompt 5.7: Cruise-Aktion "cruise" (Shift+W) inkl. Modifier-Persistenz).
 ##
 ## Bewusst ein reiner Logik-Singleton ueber `static var`/`static func`,
 ## geladen per `preload` — NICHT als Autoload (keine project.godot-Ände-
@@ -13,8 +14,8 @@ extends RefCounted
 ##     UI-Sprache, ...).
 ##
 ## Freelancer-Defaults: Leertaste = Maus-Flug, G+LMB = Feuer, B+M = Bergbau,
-## T/Y = Ziel, I/Tab = Fitting, W/S = Schub, X = Engine-Kill, A/D = Seite,
-## R/F = hoch/runter, Q/E = Roll, Pfeile = Nick/Gier.
+## Shift+W = Cruise, T/Y = Ziel, I/Tab = Fitting, W/S = Schub, X = Engine-Kill,
+## A/D = Seite, R/F = hoch/runter, Q/E = Roll, Pfeile = Nick/Gier.
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie ship.gd).
 
@@ -35,6 +36,7 @@ const ACTIONS := [
 	"throttle_up",
 	"throttle_down",
 	"engine_kill",
+	"cruise",
 	"strafe_left",
 	"strafe_right",
 	"strafe_up",
@@ -252,6 +254,11 @@ static func _default_bindings() -> Dictionary:
 	b["throttle_up"] = [_key(KEY_W)]
 	b["throttle_down"] = [_key(KEY_S)]
 	b["engine_kill"] = [_key(KEY_X)]
+	# v0.1.5.6 (Prompt 5.7): Cruise = Shift+W (Halten lädt auf, Loslassen
+	# entlädt; Autorität für die Phasen hat der Server). Godot 4.8 gleicht
+	# die Modifier-Maske des Events ab — ein schlichtes W triggert diese
+	# Aktion nicht (empirisch gemessen).
+	b["cruise"] = [_key(KEY_W, true)]
 	b["strafe_left"] = [_key(KEY_A)]
 	b["strafe_right"] = [_key(KEY_D)]
 	b["strafe_up"] = [_key(KEY_R)]
@@ -273,10 +280,13 @@ static func _default_bindings() -> Dictionary:
 	return b
 
 
-static func _key(keycode: int) -> InputEventKey:
+## Tasten-Event; `shift = true` erzeugt das Akkord-Event Shift+Taste
+## (v0.1.5.6: Cruise-Default Shift+W).
+static func _key(keycode: int, shift: bool = false) -> InputEventKey:
 	var ev := InputEventKey.new()
 	ev.keycode = keycode
 	ev.physical_keycode = keycode
+	ev.shift_pressed = shift
 	return ev
 
 
@@ -301,7 +311,11 @@ static func _serialize_events(events: Array) -> String:
 	var parts := PackedStringArray()
 	for ev in events:
 		if ev is InputEventKey:
-			parts.append("k:%d" % ev.keycode)
+			# v0.1.5.6: Modifier-Maske muss die Persistenz überstehen —
+			# Akkorde wie Shift+W werden als "k:87+shift" gespeichert; das
+			# Alt-Format "k:87" (ohne Modifier) bleibt lesbar.
+			var modifier_suffix := "+shift" if ev.shift_pressed else ""
+			parts.append("k:%d%s" % [ev.keycode, modifier_suffix])
 		elif ev is InputEventMouseButton:
 			parts.append("m:%d" % ev.button_index)
 		elif ev is InputEventJoypadButton:
@@ -330,9 +344,12 @@ static func _event_from_token(token: String) -> InputEvent:
 		"k":
 			if pieces.size() < 2:
 				return null
+			# v0.1.5.6: "k:87" (ohne Modifier, Alt-Format) oder "k:87+shift".
+			var key_pieces: PackedStringArray = str(pieces[1]).split("+")
 			var ev := InputEventKey.new()
-			ev.keycode = int(pieces[1])
-			ev.physical_keycode = int(pieces[1])
+			ev.keycode = int(key_pieces[0])
+			ev.physical_keycode = int(key_pieces[0])
+			ev.shift_pressed = key_pieces.size() > 1 and key_pieces[1] == "shift"
 			return ev
 		"m":
 			if pieces.size() < 2:
@@ -368,7 +385,12 @@ static func binding_texts(action: String) -> PackedStringArray:
 
 static func binding_display_name(event: InputEvent) -> String:
 	if event is InputEventKey:
-		return _key_display_name(event.keycode)
+		# v0.1.5.6: Akkorde als "Shift+W" anzeigen (Locale-Schlüssel
+		# controls.key.shift existiert bereits für die Sonder-Tasten).
+		var key_name := _key_display_name(event.keycode)
+		if event.shift_pressed:
+			return LOCALES.t("controls.key.shift") + "+" + key_name
+		return key_name
 	elif event is InputEventMouseButton:
 		return _mouse_display_name(event.button_index)
 	elif event is InputEventJoypadButton:

@@ -1,5 +1,99 @@
 # VERSION.md — RageSpace
 
+## v0.1.5.6 — 23.12.2026 (Roadmap Prompt 5.7: „Cruise Engine")
+
+**Status: ✅ Abgeschlossen** — Die serverautoritative Cruise-Engine ist
+implementiert: `Shift+W` halten lädt sie auf (`CRUISE_CHARGE_DELAY_S = 1,5 s`),
+danach überschreibt `CRUISE_SPEED_MULTIPLIER = 1,5` das Schub-Limit, bis die
+Taste losgelassen wird (`CRUISE_DISCHARGE_DELAY_S = 2,0 s` bis `Off`). Solange
+Cruise lädt oder aktiv ist, sperren Waffen und Bergbau durch
+(`CombatError::CruiseActive`); die Phase läuft dem Client als `cruise_state`
+(0–3) im WorldSnapshot zurück und treibt HUD-Zeile + Heck-Engine-FX an. Mit
+`WarpToZone` kombinierbar — Cruise übersteht Warp/Stargate-Nutzung (Test
+`cruise_uebersteht_warp_und_stargate`). Gates: `cargo test --workspace`
+EXIT 0, **144 passed / 0 failed** (v0.1.5.5-Baseline 132 + **12 neue
+Cruise-Tests**: 6 `physics` + 1 `messages` in `ragespace_shared`, 3 `combat` +
+1 `net` in `ragespace_server`, 1 in `ragespace_client`); `cargo clippy
+--workspace --all-targets` **0 Warnungen** (EXIT 0); `cargo fmt --all --check`
+EXIT 0. Headless-Lauf (`godot --headless --quit-after 300`): EXIT 0, **0
+`SCRIPT ERROR`-/`ERROR:`-Zeilen**, Server startet automatisch, Verbindung in
+Versuch 1 (`frigate_01`). `godot --headless --check-only --script` über die
+vier geänderten Skripte (`main.gd`, `controls_menu.gd`, `controls_config.gd`,
+`ship.gd`): Exit-Code 0. JSON-Parität DE/EN: **161 = 161** (jq, keine
+Differenz). Serialisierungs-Sonde: Default `Shift+W` ⇒ `"k:87+shift"`,
+Round-trip und Alt-Format `"k:87"` (ohne Modifier) korrekt.
+
+### Was in diesem Schritt umgesetzt wurde
+
+- **Gemeinsame Physik (`ragespace_shared::physics`):** `CruisePhase`
+  (Off/Charging/Active/Discharging inkl. `as_u8`/`phase`), `CruiseController`
+  (`request(active)`, `update(dt)`, `speed_multiplier()`, `reset()`) und die
+  Konstanten 1,5 s / 2,0 s / ×1,5; `step_ship_physics` nimmt den
+  Limit-Multiplikator entgegen und hält das erhöhte Speed-Limit strikt ein.
+- **Wire-Protokoll (`messages.rs`):** `ClientMessage::ToggleCruise { active }`
+  (Varianten-Index 10, Wire-Format-Test) + `ShipSnapshot.cruise_state: u8`
+  (Phasen-Umbruch verlustfrei getestet).
+- **Server (`combat.rs`, `net.rs`):** `CombatWorld.cruise` pro Schiff;
+  `fire_weapons`/`start_mining` schlagen mit `CombatError::CruiseActive` fehl
+  (symmetrische Sperre); `ToggleCruise` speist die Zustandsmaschine; der
+  Boost-Multiplikator fließt in den Physik-Schritt und als `cruise_state` in
+  den Snapshot zurück.
+- **Client (`godot_bridge.rs`, `net.rs`, `lib.rs`):**
+  `network.toggle_cruise(active) -> bool` (gesendet nur bei bestehender
+  Verbindung) und `cruise_state` pro Schiff im Snapshot-Dictionary.
+- **Godot-Steuerung (`controls_config.gd`):** neue Aktion `cruise` mit Default
+  `Shift+W`; `_key(keycode, shift)` erzeugt Akkord-Events; **Modifier-
+  Persistenz** (`"k:87+shift"`, Alt-Format `"k:87"` bleibt lesbar) in
+  `_serialize_events`/`_event_from_token`; Anzeige „Shift+W" über den
+  vorhandenen Schlüssel `controls.key.shift`. `controls_menu.gd`: Modifier-
+  Tasten allein werden beim Rebind-Capture ignoriert — Akkorde sind damit
+  rebindbar.
+- **Eingabe-Verdrahtung (`main.gd`):** `_sync_cruise_input()` spiegelt pro
+  Frame den Haltezustand (`is_action_pressed("cruise")` →
+  `toggle_cruise(true/false)`) — bewusst vor den Modal-Guards und als
+  Zustands-Spiegelung statt Flanken-Event (korrigiert sich selbst, kein
+  hängendes Cruise); Reset in `_clear_ships()`.
+- **HUD (`main.gd`):** neue Phase-Zeile `_cruise_status_text()` aus
+  `_own_hp.cruise_state` („Cruise-Engine: lädt auf / aktiv (Tempo ×1,5) /
+  lädt ab / aus", „—" ohne eigenen Eintrag).
+- **Engine-FX (`ship.gd`):** code-seitig erzeuge `GPUParticles3D` +
+  `OmniLight3D` pro Heck-Triebwerk (kein `.tscn`-Edit); die Phase aus
+  `set_target` skaliert Emitter/Partikelanzahl und Lichtenergie
+  (0 / 0,25 / 0,5 / 1,0 je Phase).
+- **Locales (DE+EN):** 7 neue Schlüssel (`hud.cruise*` ×6,
+  `controls.action.cruise`), `hud.keys_actions` um „Shift+W Cruise" erweitert,
+  `hud.title` auf v0.1.5.6; Parität 161 = 161.
+
+### Design-Entscheidungen & Findings
+
+- **Gemessen (Godot 4.8):** schlichte Aktionen werden von einer gehaltenen
+  Modifier-Taste **nicht** unterdrückt — W bleibt bei Shift+W gesetzt,
+  `throttle_up` (W) feuert also parallel. Gewählt: Hold-Shift-Semantik (Cruise
+  ist die Halte-Aktion, Schub rampet weiter) statt Konfliktvermeidung durch
+  eine andere Default-Taste; die Server-Sperre (Feuer/Bergbau) gilt
+  unabhängig davon.
+- **Zustands-Spiegelung statt Edge-Events:** `is_action_just_pressed/
+  released` könnte bei modalen Fenstern (Pause/Overlay) verlorener gehen —
+  `is_action_pressed` spiegelt den aktuellen Zustand, die Synchronisation
+  korrigiert sich selbst.
+- **Persistenz vor Erweiterbarkeit:** Modifier-Suffix nur `+shift` (der einzige
+  von der Roadmap geforderte Modifier); das Alt-Format bleibt lesbar,
+  bestehende `user://controls.cfg` funktionieren unverändert weiter.
+- **FX code-seitig statt in `ship.tscn`:** hält die Platzhalter-Szene stabil
+  und vermeidet Re-Import-Probleme im Headless-Test. Empirisch:
+  `CPUParticles3D.process_material` wirft in diesem Godot-Build einen
+  `SCRIPT ERROR` — die FX nutzen daher `GPUParticles3D` (Sonde: EXIT 0).
+
+### Bewusste Limits / Offene Punkte
+
+- **Rebind-Capture ignoriert Modifier allein:** „Shift" als Einzel-Bindung ist
+  nicht mehr setzbar (Akkord-Rebinds funktionieren dafür: Shift halten, dann
+  die Ziel-Taste drücken). Bewusste Kosten-Nutzen-Entscheidung.
+- **Cruise-FX ist Platzhalter-Qualität** (Partikel + Glühen, keine
+  Mesh-Animation) — konsistent mit der restlichen Platzhalter-Schiffsoptik.
+- **Headless-Smoke-Verbindung:** unverändert zu v0.1.5.5 (Retry-Warnungen
+  „unschädlich"); der native `handshake_binary`-Test bleibt die Autorität.
+
 ## v0.1.5.5 — 22.12.2026 (Roadmap Prompt 5.6: „Lokalisierung DE/EN")
 
 **Status: ✅ Abgeschlossen** — Alle Client-UI-Texte (HUD, Fitting-Fenster,

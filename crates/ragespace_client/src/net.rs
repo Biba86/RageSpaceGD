@@ -319,6 +319,23 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.1.5.6 (Prompt 5.7): Reiht `ClientMessage::ToggleCruise { active }`
+    /// auf den **zuverlässig sortierten** Channel ein (Flush erst im
+    /// nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: `active = true` startet den Lade-Vorgang
+    /// (1,5 s → Phase `Active` mit Schub-Limit-Boost), `false` leitet
+    /// die Entladung ein (2,0 s → `Off`); während `Charging`/`Active`
+    /// lehnt der Server `FireWeapons`/`StartMining` mit `CruiseActive`
+    /// ab. Es gibt keine dedizierte Antwort — die Phase läuft dem Client
+    /// über [`ServerMessage::WorldSnapshot`] (`cruise_state`) zurück.
+    pub fn send_toggle_cruise(&mut self, active: bool) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::ToggleCruise { active })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.5.0 (Prompt 5.1): Reiht `ClientMessage::WarpToZone { zone_id }`
     /// auf den **zuverlässig sortierten** Channel ein (Flush erst im
     /// nächsten [`NetClient::update`]).
