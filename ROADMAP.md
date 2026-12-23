@@ -152,23 +152,67 @@
 ## Stufe 6: Sonnensystem, Navigation & Stations-UI (Pre-Alpha-Ausbau)
 *Ziel: Ein beavigbares Sonnensystem mit Orbiten und Skybox, eine Galaxie-Übersicht samt Sprungtor-Navigation, die ersten Stations-UIs (Hangar/Fracht/Markt) und ein echtes Login-Menü mit Cockpit-HUD.*
 
-- [ ] **Prompt 6.1: Erstes komplettes Sonnensystem (`v0.1.6.0`)**
-  - **Aufgabe:** Das erste Sternsystem als komplettes Sonnensystem aufbauen: Himmelskörper (Sonne/Planeten/Monde) mit deterministischen Umlaufbahnen im 30-Hz-Loop, eigene Skybox pro System und Platzhalter-Visuals (prozedurale Meshes/Materialien) für alle Körper. Die bestehenden Zonen (`assets_data/systems/*.ron`) bleiben die Gameplay-Struktur — das Sonnensystem ist die visuelle Simulation darüber.
-  - **Auto-Check & Debug:** KI prüft die Orbit-Simulation per Unit-Test (deterministische Positionen über Ticks) und dass die Szene headless ohne `SCRIPT ERROR`/`ERROR` startet.
+### Design-, Grafik- & Performance-Leitlinie (verbindlich für alle Prompts 6.x)
+
+Die Concept-Mockups (Freelancer-/EVE-Online-/Star-Citizen-Stil) definieren für
+Stufe 6 eine feste Design- und Grafiksprache — alle Prompts 6.1–6.4 halten sie
+ein:
+
+- **Fotorealistischer Weltraum-Look bei stabilen FPS:**
+  - **ACES Filmic Tonemapping:** `tonemap_mode = TONE_MAPPER_ACES` im
+    `WorldEnvironment` — tiefe Weltraum-Kontraste ohne ausgebrannte Lichter.
+  - **Selektiver HDR-Glow:** `glow_enabled = true` mit
+    `glow_hdr_threshold > 1.2` — nur sehr helle Quellen (Sonne, Triebwerke,
+    Sprungtor-Horizont, Laser-/Schildtreffer) glühen natürlich, während
+    Planeten und UI gestochen scharf bleiben.
+  - **PBR-Materialien & scharfes Sonnenlicht:** `DirectionalLight3D` aus
+    Richtung der Sonne mit kontrastreichen Weltraum-Schatten (`PCFSoft`),
+    PBR-Oberflächen (`metallic`, `roughness`, prozedurale Normal-/Detail-Maps)
+    und dezentem SSAO.
+- **Performance-Architektur:**
+  - Trennung von **Hintergrund-Kulisse** (Skybox, Sonne, Planeten, Monde) und
+    **lokalem Sektor-Grid** `(0, 0, 0)` — kein Floating-Point-Jitter, sicherer
+    `spawn_offset` vor Stationen/Sprungtoren.
+  - **`MultiMeshInstance3D`** / LOD für dichte Asteroiden- und
+    Trümmerfelder — minimale Draw-Calls.
+- **Einheitliches Sci-Fi-UI-Theme:** halbtransparentes Dark-Slate/Steel-Blue-
+  Interface (`#0d1824`) mit feinen Cyan-/Ice-Blue-Rahmen (`#3a6b8c`) und
+  segmentierten Status-Balken — durchgehend lokalisiert (DE/EN über das
+  bestehende `locales`-System).
+
+- [ ] **Prompt 6.1: Erstes vollwertiges Sonnensystem (Hybrid-Skybox, Himmelskörper & austauschbare 3D-Platzhalter) (`v0.1.6.0`)**
+  - **Aufgabe:** Das erste Sternsystem als komplettes Sonnensystem aufbauen — Himmelskörper (Sonne/Planeten/Monde) mit deterministischen Umlaufbahnen im 30-Hz-Loop. Die bestehenden Zonen (`assets_data/systems/*.ron`) bleiben die Gameplay-Struktur; das Sonnensystem ist die visuelle (und datenseitig erweiterte) Simulation darüber:
+    - **Hybrid-Skybox:** prozeduraler Weltraum-Shader (unendlich scharfe Sterne & Nebelwolken aus den System-Farben) plus optionales `skybox_texture`-Feld in der System-`.ron` (für 4K/8K-HDR/EXR-Panoramen und Mods).
+    - **Konkrete Sonnensystem-Struktur (`sol_alpha.ron`):** 1 Zentralstern (Sonne) mit heller Korona, HDR-Glow und `DirectionalLight3D` passend zu `sun_color`; **4 Planeten** mit je 0–5 Monden — innerer Felsplanet (0 Monde), erdähnlicher Kolonie-Planet (1 Mond + Haupt-Handelsstation im Orbit), großer Gasriese mit Ringsystem (4 Monde + Außenposten), äußerer Eisriese (2 Monde); **3 Asteroidenfelder/-gürtel** mit unterschiedlichen Erz-Schwerpunkten und dichten 3D-Asteroiden-Clustern (`MultiMeshInstance3D` + abbaubare Server-Asteroiden); **2 Sprungtore** — Tor 1 nach *Tau Ceti* (bestehend), Tor 2 in ein zweites Nachbarsystem (z. B. *Sirius Prime*; neues System-`.ron`, fail-fast via `GameCatalog::validate_systems`).
+    - **Austauschbare 3D-Platzhalter (`.tscn` mit PBR-Details):** modulare Raumstationen, monumentale Sprungtore mit leuchtendem Ereignishorizont, Trade-Lane-/Schnellreise-Ringe mit Leitlinien sowie Signalbojen — alle über Szenen-Pfade ladbar, damit sie später 1:1 durch Blender-`.glb`-Modelle oder Mods ersetzt werden können.
+    - **Kopplung beachten:** `sol_alpha_belt` (`asteroid_count`) hängt am Server-Start-Set in `ragespace_server::net` — Erweiterungen müssen die Server-Start-Kopplung konsistent halten.
+  - **Auto-Check & Debug:** KI prüft die Orbit-Simulation per Unit-Test (deterministische Positionen über Ticks), dass die Szene headless ohne `SCRIPT ERROR`/`ERROR` startet, sowie Katalog-Validierung (fail-fast) und Platzhalter-Ladepfade (`.tscn`-Referenzen) im Test.
   - **Historie & Report:** `VERSION.md` (`v0.1.6.0`) aktualisieren + Report senden.
 
-- [ ] **Prompt 6.2: Navigations- & Übersichts-UI (`v0.1.6.1`)**
-  - **Aufgabe:** Galaxie-Übersicht im Client: alle Sternsysteme/Zonen/Sprungtore aus dem Server-Katalog (`GET /api/sectors` bzw. der Bridge) mit Sprungtor-Auswahl und Reise-Anzeige (Distanz/ETA), Übergabe an die bestehende `WarpToZone`-Logik.
-  - **Auto-Check & Debug:** KI testet die UI headless (öffnen/schließen, System-/Tor-Auswahl, Warp-Anfrage) ohne `SCRIPT ERROR`.
+- [ ] **Prompt 6.2: System-Navigation, 3D-Zielklammern & Overview-UI im Client (`v0.1.6.1`)**
+  - **Aufgabe:** Navigations-UI im Stil der Concept-Mockups:
+    - **Rechtes `OVERVIEW`-Panel:** scrollbare, filterbare Sci-Fi-Tabelle mit Typ-Icons, **Name**, **Distance**, **Velocity** und **Alliance/Faction** für alle Schiffe, Stationen, Sprungtore, Trade-Lane-Ringe, Gürtel, Asteroiden und Wracks.
+    - **3D-Welt-Zielklammern & Kontext-Banner:** eckige Ziel-Klammern (`[ ]`) direkt über aufgeschalteten Zielen im 3D-Raum (Name, Entfernung, Status wie `[ ALIGNED ]` oder `[ TRADE LANE CURVE LOCK ]`); kontextbezogene Aktions-Banner über der unteren Leiste (z. B. *„APPROACHING EVENT HORIZON – PRESS [J] TO JUMP“* oder *„TRADE LANE TRANSIT – WEAPONS SAFE“*).
+    - **Interaktion:** per Klick Ziel aufschalten (`lock_target`), innerhalb des Systems warpen (`warp_to_zone`) und Sprungtore aktivieren (`activate_stargate`) — Übergabe an die bestehende Warp-/Stargate-Logik.
+  - **Auto-Check & Debug:** KI testet die UI headless (öffnen/schließen, Filtern, Ziel-Aufschaltung, System-/Tor-Auswahl, Warp-Anfrage) ohne `SCRIPT ERROR`; alle neuen Texte über die Lokalisierungstabellen (DE/EN).
   - **Historie & Report:** `VERSION.md` (`v0.1.6.1`) aktualisieren + Report senden.
 
-- [ ] **Prompt 6.3: Stations-UI — Hangar, Fracht & Markt (`v0.1.6.2`)**
-  - **Aufgabe:** In Stations-Zonen (`ZoneKind::Station`) ein Stations-Menü mit drei Bereichen: Hangar (Schiffsauswahl/Wechsel), Fracht (Inventar-Transfer, nutzend die Hangar-Endpunkte) und Markt (Buy/Sell-Orders der SQLite-Welt anlegen/ausführen, nutzend `/api/world/orders` + Execute).
-  - **Auto-Check & Debug:** KI testet Order-Anlage/-Ausführung Ende-zu-Ende gegen den Server (Integrationstest) und alle UI-Texte über die Lokalisierungstabellen (DE/EN).
+- [ ] **Prompt 6.3: Stations-Hangar-, 3D-Fitting- & Markt-UI im Client (`v0.1.6.2`)**
+  - **Aufgabe:** Stations-Menü in Stations-Zonen (`ZoneKind::Station`) nach den Concept-Mockups:
+    - **Stations-Top-Bar:** Pilotenname (`COMMANDER`), aktuelles Guthaben (`CREDITS` live aus SQLite), Stationsname sowie Reiter-Navigation zwischen **`HANGAR`**, **`FITTING`**, **`MARKET`**, **`MISSIONS`** und **`STAR MAP`**.
+    - **3-Spalten-Hangar- & Fitting-Ansicht:**
+      - Links (`INVENTORY & MODULES`): Filter-Tabs (`[ WEAPONS ] [ DEFENSE ] [ PROPULSION ] [ CARGO ]`) mit Kacheln für alle Module & Erze aus Stations-Hangar und Schiffs-Frachtraum (`Equipped` / `Stored`) sowie Drag-and-Drop / Transfer (`transfer_cargo`).
+      - Mitte (3D-Hangar-Dock): das aktive 3D-Schiff steht im Hangar mit Verbindungslinien und Slot-Karten (`[ HARDPOINT 01 ]`, `[ CORE ]`, `[ PROPULSION ]`) direkt an den Modul-Punkten.
+      - Rechts (`SHIP TELEMETRY & FITTING`): segmentierte Live-Balken für **Shield Capacity**, **Armor Integrity**, **Reactor Power**, **Firepower**, **Agility / Warp** sowie **Max Velocity / Targeting Range** und die Buttons **`LAUNCH / UNDOCK`**, `AUTO-REPAIR` und `RESTOCK AMMO`.
+    - **Markt-Tab (`MARKET`):** Kauf- und Verkaufsaufträge einsehen, annehmen und erstellen (nutzend die bestehenden Order-Endpunkte `/api/world/orders` + Execute).
+  - **Auto-Check & Debug:** KI testet Order-Anlage/-Ausführung und Hangar-Transfers Ende-zu-Ende gegen den Server (Integrationstest) und alle UI-Texte über die Lokalisierungstabellen (DE/EN).
   - **Historie & Report:** `VERSION.md` (`v0.1.6.2`) aktualisieren + Report senden.
 
-- [ ] **Prompt 6.4: Cockpit-HUD, Ziel-Map & Login-Menü (`v0.1.6.3`)**
-  - **Aufgabe:** Cockpit-HUD-Overlay (Kurs-/Kreis-Instrumente, Tempo- und Höhenband), 2D-Ziel-Map (relative Positionen aller Snapshot-Entities) und ein Login-/Account-Menü (Kontoanlage + -Auswahl, nutzend `/api/world/players`) als Einstieg statt Direktverbindung.
+- [ ] **Prompt 6.4: Poliertes Cockpit-HUD, Tactical-Sensors-Radar & Login-Menü (`v0.1.6.3`)**
+  - **Aufgabe:** Cockpit-UI nach den Concept-Mockups:
+    - **Linkes `TACTICAL SENSORS`-Panel:** 2D-Sektor-Radar mit eigener Position & umliegenden Objekten sowie Status-Bereich (*Current Mission*, *Navigation / Warp Status* und *Targeted Sensors* mit Schild-/Panzerungs-/Hüllen-Balken des Ziels).
+    - **Untere Cockpit-Leiste:** zentrale Geschwindigkeitsanzeige (`m/s`), Status-Zeile (`CRUISE ACTIVE` / `ENGINE: READY`), Frachtraum-Füllstand (`CARGO: XX% FULL`), segmentierte Balken für **SHD / ARM / HUL** links und **PWR / SYS** rechts sowie die **6 Modul-Slots** (`01`–`06`) mit Cooldown-/Munitionsstatus.
+    - **Start-/Login-Maske:** sauberes Einstiegsmenü zur Eingabe des Pilotennamens (lädt oder erstellt den Account in SQLite, nutzend `/api/world/players`) vor dem Betreten des Weltraums — Einstieg statt Direktverbindung.
   - **Auto-Check & Debug:** KI prüft alle neuen Skripte headless (`--check-only` + `--quit-after` ohne `SCRIPT ERROR`) und fährt `cargo test --workspace` unverändert nach, bis beides grün ist.
   - **Historie & Report:** `VERSION.md` (`v0.1.6.3`) aktualisieren + Report senden.
 
