@@ -29,7 +29,7 @@ extends Node3D
 ##   X                      Engine-Kill (Throttle sofort 0)
 ##   Leertaste              Maus-Flug (Twin-Stick) ein/aus
 ##   Rechte Maustaste       Orbit-Kamera um das eigene Schiff (halten + ziehen)
-##   Mausrad                Zoom (Orbit) bzw. Throttle (Optional)
+##   Mausrad                Zoom (beide Kameramodi, immer) bzw. Throttle (Optional)
 ##   Linksklick             Ziel unter dem Cursor sperren (Raycast; nur im
 ##                          Tastatur-Modus — im Maus-Flug feuert LMB statt)
 ##
@@ -73,7 +73,9 @@ const CAMERA_POSITION_RATE: float = 6.0
 const CAMERA_ROTATION_RATE: float = 5.0
 
 ## Versatz der Verfolgekamera im lokalen Schiffsraum: hinter (+Z) und
-## ueber (+Y) dem Bug, mit der Schiffsausrichtung ausgerichtet.
+## ueber (+Y) dem Bug, mit der Schiffsausrichtung ausgerichtet. Nur die
+## RICHTUNG zaehlt — der Abstand skaliert mit `_orbit_distance`, damit
+## beide Kameramodi dieselbe (Mausrad-)Distanz nutzen.
 const CAMERA_OFFSET: Vector3 = Vector3(0, 3.5, 12)
 
 ## v0.5.3 (Prompt 5.4): Repo-Mods-Ordner relativ zum Godot-Projekt
@@ -95,16 +97,18 @@ const LOCALES := preload("res://scripts/locales.gd")
 ## (Einheiten pro Sekunde); X = Engine-Kill setzt sie sofort auf 0.
 const THROTTLE_RATE: float = 0.7
 
-## Mausrad: Zoom-Staerke (m pro Kerbe, Orbit) bzw. Throttle-Schritt
-## (Optional, wenn `wheel_controls_throttle` aktiv ist).
+## Mausrad: Zoom-Staerke (m pro Kerbe, beide Kameramodi) bzw.
+## Throttle-Schritt (Optional, wenn `wheel_controls_throttle` aktiv ist).
 const WHEEL_ZOOM_STEP: float = 2.0
 const WHEEL_THROTTLE_STEP: float = 0.1
 
 ## Orbit-Kamera (rechter Mausbutton halten): Drehgeschwindigkeit pro
-## Pixel Mauszeiger-Bewegung und erlaubter Distanzbereich (m).
+## Pixel Mauszeiger-Bewegung und erlaubter Distanzbereich (m). Die
+## Distanz teilt sich die Orbit-Kamera mit der Verfolgekamera (siehe
+## `_orbit_distance`): das Mausrad zoomt in BEIDEN Kameramodi.
 const ORBIT_ROTATE_SPEED: float = 0.005
 const ORBIT_MIN_DIST: float = 6.0
-const ORBIT_MAX_DIST: float = 250.0
+const ORBIT_MAX_DIST: float = 45.0
 
 ## Maus-Flug: volle Reticle-Auslenkung (Offset 1.0) * Empfindlichkeit *
 ## diesem Scale ergibt Rotations-Input 1.0.
@@ -205,6 +209,8 @@ var _aim_reticle: Vector2 = Vector2.ZERO
 
 ## v0.5.4: Orbit-Kamera (rechter Mausbutton halten + ziehen) um das
 ## gefolgte Schiff; Yaw/Pitch/Distanz in Kugelkoordinaten.
+## `_orbit_distance` ist die GEMEINSAME Kameradistanz beider Modi
+## (Chase + Orbit) — per Mausrad in [ORBIT_MIN_DIST, ORBIT_MAX_DIST].
 var _orbiting: bool = false
 var _orbit_yaw: float = 0.0
 var _orbit_pitch: float = 0.25
@@ -769,11 +775,14 @@ func _sync_wrecks(list: Array) -> void:
 ## Verfolgekamera: hinter (+Z) und ueber (+Y) dem Schiff, mit dessen
 ## Orientierung ausgerichtet (rollt bei 6-DOF-Manoevern mit - lebendiger
 ## Bildaufbau). Exponentielle, frame-ratenunabhaengige Glaettung.
+## Der Abstand zum Schiff ist `_orbit_distance` — dieselbe Mausrad-Distanz
+## wie in der Orbit-Kamera; CAMERA_OFFSET liefert nur die Richtung.
 func _update_chase_camera(delta: float) -> void:
 	if followed_ship == null:
 		return
 	var ship_basis: Basis = followed_ship.global_basis
-	var desired_position: Vector3 = followed_ship.global_position + ship_basis * CAMERA_OFFSET
+	var chase_direction: Vector3 = CAMERA_OFFSET.normalized()
+	var desired_position: Vector3 = followed_ship.global_position + ship_basis * chase_direction * _orbit_distance
 	var pos_weight: float = 1.0 - exp(-CAMERA_POSITION_RATE * delta)
 	camera.global_position = camera.global_position.lerp(desired_position, pos_weight)
 	var desired_rotation: Quaternion = ship_basis.get_rotation_quaternion()
@@ -918,11 +927,42 @@ func _try_connect(attempt: int) -> void:
 	_schedule_connect_attempt(attempt + 1, CONNECT_RETRY_INTERVAL_S)
 
 
+## Mausrad (Zoom/Throttle): laeuft bewusst in `_input` — VOR der GUI-
+## Verarbeitung — und wirkt UNBEDINGT: ohne gedrückte rechte Maustaste
+## und ohne Orbit-Modus, solange weder das Fitting-Fenster noch das
+## Steuerungs-Menü sichtbar ist. Die geklemmte Distanz `_orbit_distance`
+## teilen sich Orbit- und Verfolgekamera, daher zoomt das Rad in beiden
+## Kameramodi sichtbar.
+func _input(event: InputEvent) -> void:
+	# Modale Fenster haben das Eingabe-Fokus — dort soll das GUI scrollen.
+	if controls_menu.visible or fitting_window.visible:
+		return
+	if not (event is InputEventMouseButton):
+		return
+	var button := event as InputEventMouseButton
+	if not button.pressed:
+		return
+	match button.button_index:
+		MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+			var direction := 1.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+			if bool(CONTROLS.get_option("wheel_controls_throttle")):
+				# Optional-Modus (Option im Steuerungs-Menü, F1): Rad = Throttle.
+				_throttle = clampf(_throttle + direction * WHEEL_THROTTLE_STEP, -1.0, 1.0)
+			else:
+				# Zoom: gemeinsame Kameradistanz beider Modi anpassen (die
+				# Kameras werden pro Frame aus `_orbit_distance` neu aufgebaut —
+				# hier nicht manuell positionieren).
+				_orbit_distance = clampf(_orbit_distance - direction * WHEEL_ZOOM_STEP, ORBIT_MIN_DIST, ORBIT_MAX_DIST)
+			# Event konsumieren, damit es nicht zusaetzlich sonstig läuft.
+			get_viewport().set_input_as_handled()
+
+
 ## v0.5.4 (Prompt 5.5): Maus-Events (Reticle-Motion im Maus-Flug,
-## Orbit-Drag, Mausrad-Zoom/Throttle, Linksklick-Targeting) + die
-## systemnahen Tasten ENTER (Verbindung) und ESC (Fenster zu). Die
-## Spiel-Aktionen (Feuer, Ziel, Bergbau, ...) werden pro Frame in
-## `_handle_gameplay_actions` abgefragt — nicht mehr hier.
+## Orbit-Drag, Linksklick-Targeting) + die systemnahen Tasten ENTER
+## (Verbindung) und ESC (Fenster zu). Das Mausrad (Zoom/Throttle) wird
+## bereits in `_input` verarbeitet. Die Spiel-Aktionen (Feuer, Ziel,
+## Bergbau, ...) werden pro Frame in `_handle_gameplay_actions`
+## abgefragt — nicht mehr hier.
 func _unhandled_input(event: InputEvent) -> void:
 	# Das modale Steuerungs-Menü hat das Eingabe-Fokus (es markiert
 	# Events als handled); main reagiert solange auf nichts.
@@ -960,14 +1000,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not button.pressed:
 			return
 		match button.button_index:
-			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
-				var direction := 1.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
-				if bool(CONTROLS.get_option("wheel_controls_throttle")):
-					_throttle = clampf(_throttle + direction * WHEEL_THROTTLE_STEP, -1.0, 1.0)
-				elif _orbiting:
-					# Zoom: Orbit-Distanz anpassen (die Kamera wird pro Frame
-					# aus Yaw/Pitch/Distanz neu aufgebaut — nicht manuell setzen).
-					_orbit_distance = clampf(_orbit_distance - direction * WHEEL_ZOOM_STEP, ORBIT_MIN_DIST, ORBIT_MAX_DIST)
 			MOUSE_BUTTON_LEFT:
 				# Linksklick: Ziel unter dem Cursor sperren (Raycast). Im
 				# Maus-Flug feuert LMB (fire-Action) statt zu picken.
