@@ -2,3 +2,21 @@
 - The user's default shell is **fish** (/usr/bin/fish).
 - Always write terminal commands in **fish-compatible syntax** (e.g., use 'set -gx PATH $HOME/.cargo/bin $PATH' instead of 'export PATH=...', and '(command)' instead of '$(command)').
 - Avoid bash-specific syntax in scripts or one-liners unless explicitly wrapped in 'bash -c ...'.
+
+# Architektur- & Code-Disziplin (RageSpace)
+- **Dateigrößen-Limit & Refactoring:** Halte einzelne Code-Dateien (`.rs`, `.gd`) bei maximal **450 Zeilen Produktionscode** (exklusive `#[cfg(test)]`-Blöcke und `.ron`-Datendateien).
+  - Neue Features ab dieser Grenze direkt in fokussierte Submodule (z. B. `space/mod.rs` + `space/validation.rs`) oder kleine Godot-Teilkomponenten aufteilen.
+  - Wenn eine bestehende Datei durch eine Änderung über ~500 Zeilen Produktionscode wächst: **nicht ungefragt mitten im Feature refaktorieren** (Prompt-Größenlimit beachten!), sondern am Ende des Abschlussberichts explizit darauf hinweisen, damit ein eigener Refactoring-Prompt eingeplant werden kann.
+- **Zwei-Ebenen-Koordinaten & Einheiten:** Welt-/Navigations-Koordinaten, Himmelskörper, Bookmarks und `WarpPlan` strikt in `f64` Metern (`*_m`, `*_mps`, `*_per_s`); Grid-Simulation, Snapshots und Godot-Nodes strikt in `f32` (Floating Origin). Niemals `f64` und `f32` ohne explizite Floating-Origin-Transformation mischen.
+- **Rust-Sicherheit & Clippy:** Im Produktionscode (außerhalb `#[cfg(test)]`) kein `.unwrap()` oder `.expect()` verwenden; Fehler sauber über `Result`/`Option` behandeln. `cargo clippy --workspace --all-targets` muss immer mit **0 Warnungen** abschließen.
+- **Godot 4.8 & GDExtension:**
+  - Kein `class_name` in `.gd`-Skripten verwenden.
+  - Nodes immer zuerst per `add_child()` in den SceneTree einhängen, bevor `global_position` oder `global_transform` gesetzt wird.
+  - `GPUParticles3D.amount` muss immer `>= 1` sein; Tonemapping auf ACES (`glow_hdr_threshold > 1.2`).
+- **Strikter Task-Scope (Qwen-35B-Schutz):** Bearbeite nur die explizit im Prompt genannten Dateien und Crates (Richtwert: ≤ ~350 neue Zeilen pro Task). Keine ungefragten Änderungen an `Cargo.toml`, Protokoll-Versionen oder fremden `.ron`-Katalogen.
+
+# Verbindlicher 4-Takt-Abschluss (jeder Code-Prompt)
+1. **Rust-Gates:** `cargo fmt --all --check && cargo check --workspace && cargo clippy --workspace --all-targets && cargo test --workspace` (alle grün, 0 Warnungen).
+2. **GDExtension-Build & Doctor:** `cargo build --workspace && ./scripts/check_gdextension.sh` (damit `libragespace_client.so` aktuell ist).
+3. **Godot-Headless-Gate:** `godot --headless --path godot --quit-after 300` (0 `ERROR:` / 0 `SCRIPT ERROR`).
+4. **Doku-Sync:** `VERSION.md` hochzählen und den erledigten Punkt in `ROADMAP.md` abhaken (`- [x]`), bevor der Abschlussbericht ausgegeben wird.

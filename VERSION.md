@@ -1,5 +1,43 @@
 # VERSION.md — RageSpace
 
+## v0.1.5.8 — 26.12.2026 (Roadmap Prompt 6.0a: „Welt-Modell-Typen, Grid-Anker & Validierung")
+
+**Status: ✅ Abgeschlossen** — Phase A der Stufe 6 beginnt mit dem neuen Modul
+`ragespace_shared::space`: reine Datenverträge und `f64`-Exklusionsgeometrie
+in Metern, ohne jede Server-/Katalog-Kopplung (die Verdrahtung in den Katalog
+erfolgt erst in Prompt 6.0c.2). Enthalten: die Einheiten-Konstanten
+`AU_M = 149_597_870_700,0`, `DEFAULT_GRID_RADIUS_M = 25_000,0`,
+`MIN_WARP_DISTANCE_M = 150_000,0` und `DEEP_SPACE_GRID_RADIUS_M = 50_000,0`
+sowie `meters_to_au`/`au_to_meters` (nur UI-Anzeige); `TargetRef`
+(Katalog-Objekt oder dynamische Entität, RON-Roundtrip);
+`GridAnchorMode::Centered | Surface { offset_dir, margin_m }`; `SpaceObject`
+mit `SpaceObjectKind` (Star/Planet/Moon/AsteroidBelt/Station/Stargate/Beacon),
+`min_standoff_m()` (Stern + Korona + 10 km, Planet + Atmosphäre + 5 km,
+sonst + 2,5 km), `grid_center_m()` (Centered = Position; Surface = normierte
+Richtung × (Standoff + Margin), Nullvektor-Fallback Y) und
+`default_grid_radius_for_kind`; `clamp_outside_exclusion` schiebt Punkte auf
+den Exklusionsradius (Zentrum-Degradation `< 1e-9` → Push-out auf Y);
+`validate_space` prüft fail-fast leere/doppelte `id`s, `radius_m > 0`
+(finite), Stern ohne Grid, Centered-Grids außerhalb `radius_m + 1_000`,
+Mond-Parent im selben System und das Stargate-Ziel-Tuple (Querverweise erst
+nach vollständigem Slice). Alle Typen über `lib.rs` re-exportiert
+(Doku-Eintrag + `pub mod space`). Gates: `cargo fmt --all --check` EXIT 0;
+`cargo clippy --workspace --all-targets` EXIT 0, **0 Warnungen**;
+`cargo test --workspace` EXIT 0, **152 passed / 0 failed** (Baseline 144 +
+**8 neue `space`-Tests**: RON-Roundtrip, AU-Reziprok, Standoff pro Arte,
+Grid-Zentrum Centered/Surface inkl. Schräg-/Nullvektor, Clamp-Richtungen +
+Zentrum-Degradation, Validierungs-Fail-fast-Pfade). `cargo build --workspace`
+EXIT 0. Doctor `./scripts/check_gdextension.sh`: ok (EXIT 0). Headless-Lauf
+(`godot --headless --path godot --quit-after 300`): EXIT 0, **0
+`ERROR:`-/`SCRIPT ERROR:`-Zeilen**, Server automatisch gestartet, Verbindung
+in Versuch 1 (`frigate_01`), `Snapshot #30, 1 Schiff(e)`. Hinweis: Der
+Headless-Lauf scheiterte zunächst an einem fehlenden `.godot`-Import-Cache
+(Godot 4.8 lädt GDExtensions ohne vorherigen Import nicht zur Laufzeit →
+5 Parse-/Klassen-Fehler in `main.gd`); behoben per dokumentiertem
+`godot --headless --path godot --import` (`.gitignore`-Konvention; Import
+selbst vollständig, Prozess endete mit SIGABRT beim Editor-Shutdown),
+danach vollständig grün.
+
 ## v0.1.5.7 — 23.12.2026 (Hardening: GDExtension-Fehler-Sichtbarkeit, Partikel-Fix, Doctor-Skript, Release-Library)
 
 **Status: ✅ Abgeschlossen** — Vier Härtungen nach dem stale-`.so`-Vorfall

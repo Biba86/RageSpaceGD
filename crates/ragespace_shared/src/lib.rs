@@ -47,6 +47,13 @@
 //!   (Schadens-Kaskade Schild -> Panzerung -> Rumpf mit Clamping
 //!   `>= 0`); die serverseitige `CombatWorld` nutzt sie als einzige
 //!   Damage-Autorität.
+//! - [`space`] (Stufe 6, Prompt 6.0a, v0.1.5.8): Welt-Modell-Typen in
+//!   `f64`-Metern — [`SpaceObject`] (Himmelskörper/Landmarks mit
+//!   [`SpaceObjectKind`]), [`GridAnchorMode`] (Centered/Surface),
+//!   [`TargetRef`], die Exklusions-Geometrie [`clamp_outside_exclusion`]
+//!   und die Fail-fast-Validierung [`validate_space`]; dazu die
+//!   Einheiten-Konstanten [`AU_M`], [`DEFAULT_GRID_RADIUS_M`],
+//!   [`MIN_WARP_DISTANCE_M`] und [`DEEP_SPACE_GRID_RADIUS_M`].
 //!
 //! Server und Client müssen exakt dieselben Typen (und dieselbe
 //! Crate-Version) verwenden, damit Serialisierung und Deserialisierung
@@ -59,6 +66,7 @@ pub mod locales;
 pub mod messages;
 pub mod physics;
 pub mod protocol;
+pub mod space;
 pub mod templates;
 
 pub use codec::{decode, encode};
@@ -72,6 +80,11 @@ pub use physics::{
     step_ship_physics, CruiseController, CruisePhase, FlightInput, ShipPhysicsState,
 };
 pub use protocol::PROTOCOL_ID;
+pub use space::{
+    au_to_meters, clamp_outside_exclusion, meters_to_au, validate_space, GridAnchorMode,
+    SpaceObject, SpaceObjectKind, TargetRef, AU_M, DEEP_SPACE_GRID_RADIUS_M, DEFAULT_GRID_RADIUS_M,
+    MIN_WARP_DISTANCE_M,
+};
 pub use templates::{
     EconomyConfig, GameCatalog, ModManifest, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate,
     SlotType, StarSystemTemplate, StargateTemplate, TemplateError, ZoneKind, ZoneTemplate,

@@ -149,78 +149,79 @@
 
 ---
 
-## Stufe 6: Sonnensystem, Navigation & Stations-UI (Pre-Alpha-Ausbau)
-*Ziel: Ein beavigbares Sonnensystem mit Orbiten und Skybox, eine Galaxie-Übersicht samt Sprungtor-Navigation, die ersten Stations-UIs (Hangar/Fracht/Markt) und ein echtes Login-Menü mit Cockpit-HUD.*
+## Stufe 6: EVE-Online-Sonnensystem, Overview, HUD, Warp & Sprungportale (`v0.1.5.8` – `v0.1.6.14`)
 
-### Design-, Grafik- & Performance-Leitlinie (verbindlich für alle Prompts 6.x)
+### Verbindliche Architektur- & Design-Leitlinien (Stufe 6)
+- **Zwei-Ebenen-Koordinatensystem:** Navigation, Himmelskörper, Bookmarks und `WarpPlan` strikt in `f64` Metern (`AU_M = 149_597_870_700.0`); Grid-Simulation, `ShipSnapshot` und Godot-Szenen strikt in `f32` (Floating Origin). Nie mischen.
+- **Einheiten-Konvention:** Im Code und in `.ron`-Dateien ausschließlich Meter (`*_m`), Geschwindigkeiten in `*_mps` und Raten mit explizitem `*_per_s`-Suffix. AU wird nur in der UI-Anzeige umgerechnet.
+- **Exakte EVE-Warp-Mathematik & Plan-Eigentum:**
+  - Abgeleitete Raten in `[1/s]`: `k_accel_per_s = warp_speed_au_s` (`[1/s]`), `k_decel_per_s = (warp_speed_au_s / 3.0).min(2.0)` (`[1/s]`), `v_max_mps = warp_speed_au_s * AU_M`.
+  - Austritt & Terminierung: `MAX_WARP_DROPOUT_MPS = 100.0`, `v_dropout_mps = (max_subwarp_speed_mps * 0.5).min(MAX_WARP_DROPOUT_MPS)`, `exit_radius_m = (v_dropout_mps / k_decel_per_s).max(min_exit_radius_m)`.
+  - Beschleunigung: `v(t) = v_max_mps * (1 - exp(-k_a * t))`, Strecke `d_accel(t) = v_max_mps * (t - (1 - exp(-k_a * t)) / k_a)`.
+  - Abbremsung (Invariante `v(r) = k_decel_per_s * r`): `r(t_d) = (v_peak_mps / k_d) * exp(-k_d * t_d)` bis `r <= exit_radius_m`.
+  - Regime-Entscheidung: Für `distance_m >= d_full` (`v_full_mps = 0.999 * v_max_mps`) gilt `Cruising` + `Decelerating`; für `distance_m < d_full` (Kurzstrecke `< 3 AU`) löst eine monotone 64-Schritt-Bisektion über `v_peak_mps ∈ (v_dropout_mps, v_full_mps]` die Gleichung `d_accel(v_peak) + v_peak / k_d == distance_m` (`t_cruise_s = 0.0`).
+  - **Eigentum:** Nur der Server berechnet `WarpPlan` und sendet `ServerMessage::WarpState`; der Client interpoliert nur HUD/Visuals.
+- **Grid-Anker-Modus, Radien & DeepSpace-AOI:**
+  - `Star` ist kein Warp-Anker (`grid_radius_m = 0.0`).
+  - `GridAnchorMode::Centered` (`grid_radius_m > radius_m + 1_000.0`): `Stargate` `5_000.0 m`, `Station` `10_000.0 m` (Hauptstation `25_000.0 m`), `Beacon` `20_000.0 m`, `AsteroidBelt` `25_000.0 m` (dicht `50_000.0 m`).
+  - `GridAnchorMode::Surface` (`grid_radius_m` darf `< radius_m` sein): `Planet` & `Moon` erhalten beide `Surface`-Anker (`grid_radius_m = 30_000.0 m` außerhalb `min_standoff_m`).
+  - `DeepSpace` ist kein Katalog-Objekt, sondern serverseitiger Fallback (`DEEP_SPACE_GRID_RADIUS_M = 50_000.0 m` < `MIN_WARP_DISTANCE_M = 150_000.0 m`). AOI im DeepSpace bleibt distanzbasiert (`50_000.0 m`).
+- **Winkelskala & Spielbare Körper-Radien:** Planeten `≤ 5_000_000.0 m`, Monde `≤ 800_000.0 m`, Sonne `120_000_000.0 m`; komprimierte Orbit-Distanzen (`0,05 – 1,2 AU`) + `min_angular_rad` Floor (`0.0045 rad` Planeten, `0.012 rad` Sonne) im Sky-Renderer.
+- **Godot-4.8-Regeln & Prompt-Größenlimit:** Kein `class_name`; `add_child()` vor `global_position`; `GPUParticles3D.amount >= 1`; ACES + `glow_hdr_threshold > 1.2`. Pro Prompt max. 1 Crate primär, ≤ ~350 neue Zeilen, ≤ 8 Tests, ≤ 3 `.gd`.
+- **4-Takt-Abschluss pro Prompt:** `cargo fmt/check/clippy/test` + `./scripts/check_gdextension.sh` + `godot --headless --path godot --quit-after 300` + Update von `VERSION.md` & `ROADMAP.md`.
 
-Die Concept-Mockups (Freelancer-/EVE-Online-/Star-Citizen-Stil) definieren für
-Stufe 6 eine feste Design- und Grafiksprache — alle Prompts 6.1–6.4 halten sie
-ein:
+### Phase A: Fundament, Katalog, Renderer & Grid-Partition (`v0.1.5.8` – `v0.1.6.6`)
 
-- **Fotorealistischer Weltraum-Look bei stabilen FPS:**
-  - **ACES Filmic Tonemapping:** `tonemap_mode = TONE_MAPPER_ACES` im
-    `WorldEnvironment` — tiefe Weltraum-Kontraste ohne ausgebrannte Lichter.
-  - **Selektiver HDR-Glow:** `glow_enabled = true` mit
-    `glow_hdr_threshold > 1.2` — nur sehr helle Quellen (Sonne, Triebwerke,
-    Sprungtor-Horizont, Laser-/Schildtreffer) glühen natürlich, während
-    Planeten und UI gestochen scharf bleiben.
-  - **PBR-Materialien & scharfes Sonnenlicht:** `DirectionalLight3D` aus
-    Richtung der Sonne mit kontrastreichen Weltraum-Schatten (`PCFSoft`),
-    PBR-Oberflächen (`metallic`, `roughness`, prozedurale Normal-/Detail-Maps)
-    und dezentem SSAO.
-- **Performance-Architektur:**
-  - Trennung von **Hintergrund-Kulisse** (Skybox, Sonne, Planeten, Monde) und
-    **lokalem Sektor-Grid** `(0, 0, 0)` — kein Floating-Point-Jitter, sicherer
-    `spawn_offset` vor Stationen/Sprungtoren.
-  - **`MultiMeshInstance3D`** / LOD für dichte Asteroiden- und
-    Trümmerfelder — minimale Draw-Calls.
-- **Einheitliches Sci-Fi-UI-Theme:** halbtransparentes Dark-Slate/Steel-Blue-
-  Interface (`#0d1824`) mit feinen Cyan-/Ice-Blue-Rahmen (`#3a6b8c`) und
-  segmentierten Status-Balken — durchgehend lokalisiert (DE/EN über das
-  bestehende `locales`-System).
+- [x] **Prompt 6.0a: Welt-Modell-Typen, Grid-Anker & Validierung (`v0.1.5.8`)**
+  - **Ziel:** Reine Datenverträge und `f64`-Exklusionsgeometrie in `ragespace_shared::space` ohne Server-Änderung (`AU_M`, `DEFAULT_GRID_RADIUS_M = 25_000.0`, `MIN_WARP_DISTANCE_M = 150_000.0`, `DEEP_SPACE_GRID_RADIUS_M = 50_000.0`, `TargetRef`, `GridAnchorMode::Centered | Surface`, `SpaceObject`, `min_standoff_m`, `grid_center_m`, `clamp_outside_exclusion`, `validate_space`).
+  - **Auto-Check:** ~8 Unit-Tests; alle 144+ Workspace-Tests unverändert grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.1: Erstes vollwertiges Sonnensystem (Hybrid-Skybox, Himmelskörper & austauschbare 3D-Platzhalter) (`v0.1.6.0`)**
-  - **Aufgabe:** Das erste Sternsystem als komplettes Sonnensystem aufbauen — Himmelskörper (Sonne/Planeten/Monde) mit deterministischen Umlaufbahnen im 30-Hz-Loop. Die bestehenden Zonen (`assets_data/systems/*.ron`) bleiben die Gameplay-Struktur; das Sonnensystem ist die visuelle (und datenseitig erweiterte) Simulation darüber:
-    - **Hybrid-Skybox:** prozeduraler Weltraum-Shader (unendlich scharfe Sterne & Nebelwolken aus den System-Farben) plus optionales `skybox_texture`-Feld in der System-`.ron` (für 4K/8K-HDR/EXR-Panoramen und Mods).
-    - **Konkrete Sonnensystem-Struktur (`sol_alpha.ron`):** 1 Zentralstern (Sonne) mit heller Korona, HDR-Glow und `DirectionalLight3D` passend zu `sun_color`; **4 Planeten** mit je 0–5 Monden — innerer Felsplanet (0 Monde), erdähnlicher Kolonie-Planet (1 Mond + Haupt-Handelsstation im Orbit), großer Gasriese mit Ringsystem (4 Monde + Außenposten), äußerer Eisriese (2 Monde); **3 Asteroidenfelder/-gürtel** mit unterschiedlichen Erz-Schwerpunkten und dichten 3D-Asteroiden-Clustern (`MultiMeshInstance3D` + abbaubare Server-Asteroiden); **2 Sprungtore** — Tor 1 nach *Tau Ceti* (bestehend), Tor 2 in ein zweites Nachbarsystem (z. B. *Sirius Prime*; neues System-`.ron`, fail-fast via `GameCatalog::validate_systems`).
-    - **Austauschbare 3D-Platzhalter (`.tscn` mit PBR-Details):** modulare Raumstationen, monumentale Sprungtore mit leuchtendem Ereignishorizont, Trade-Lane-/Schnellreise-Ringe mit Leitlinien sowie Signalbojen — alle über Szenen-Pfade ladbar, damit sie später 1:1 durch Blender-`.glb`-Modelle oder Mods ersetzt werden können.
-    - **Kopplung beachten:** `sol_alpha_belt` (`asteroid_count`) hängt am Server-Start-Set in `ragespace_server::net` — Erweiterungen müssen die Server-Start-Kopplung konsistent halten.
-  - **Auto-Check & Debug:** KI prüft die Orbit-Simulation per Unit-Test (deterministische Positionen über Ticks), dass die Szene headless ohne `SCRIPT ERROR`/`ERROR` startet, sowie Katalog-Validierung (fail-fast) und Platzhalter-Ladepfade (`.tscn`-Referenzen) im Test.
-  - **Historie & Report:** `VERSION.md` (`v0.1.6.0`) aktualisieren + Report senden.
+- [ ] **Prompt 6.0b: EVE-Warp-Mathematik als reines Modul (`v0.1.5.9`)**
+  - **Ziel:** Deterministischer EVE-Warp-Solver in `ragespace_shared::warp` (`WarpProfile`, `WarpPlan::new` mit `DistanceBelowMin`-Prüfung und 1D-`v_peak_mps`-Solver für Kurzstrecken `< 3 AU`, `WarpPlan::sample(elapsed_s) -> WarpSample`, Decel-Invariante `v = k_decel_per_s * r` bis `exit_radius_m`).
+  - **Auto-Check:** 8 Unit-Tests inkl. selbst-abgeleiteter Golden Values, Stetigkeit & Decel-Invariante; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.2: System-Navigation, 3D-Zielklammern & Overview-UI im Client (`v0.1.6.1`)**
-  - **Aufgabe:** Navigations-UI im Stil der Concept-Mockups:
-    - **Rechtes `OVERVIEW`-Panel:** scrollbare, filterbare Sci-Fi-Tabelle mit Typ-Icons, **Name**, **Distance**, **Velocity** und **Alliance/Faction** für alle Schiffe, Stationen, Sprungtore, Trade-Lane-Ringe, Gürtel, Asteroiden und Wracks.
-    - **3D-Welt-Zielklammern & Kontext-Banner:** eckige Ziel-Klammern (`[ ]`) direkt über aufgeschalteten Zielen im 3D-Raum (Name, Entfernung, Status wie `[ ALIGNED ]` oder `[ TRADE LANE CURVE LOCK ]`); kontextbezogene Aktions-Banner über der unteren Leiste (z. B. *„APPROACHING EVENT HORIZON – PRESS [J] TO JUMP“* oder *„TRADE LANE TRANSIT – WEAPONS SAFE“*).
-    - **Interaktion:** per Klick Ziel aufschalten (`lock_target`), innerhalb des Systems warpen (`warp_to_zone`) und Sprungtore aktivieren (`activate_stargate`) — Übergabe an die bestehende Warp-/Stargate-Logik.
-  - **Auto-Check & Debug:** KI testet die UI headless (öffnen/schließen, Filtern, Ziel-Aufschaltung, System-/Tor-Auswahl, Warp-Anfrage) ohne `SCRIPT ERROR`; alle neuen Texte über die Lokalisierungstabellen (DE/EN).
-  - **Historie & Report:** `VERSION.md` (`v0.1.6.1`) aktualisieren + Report senden.
+- [ ] **Prompt 6.0c.1: `WarpMode`-Konfiguration (`v0.1.6.0`)**
+  - **Ziel:** `WarpMode { Instant, Timed }` (Default `Instant`) in `ServerRunConfig` + Env `RAGESPACE_WARP_MODE`.
+  - **Auto-Check:** Config- & Env-Tests; alle bestehenden Tests grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.3: Stations-Hangar-, 3D-Fitting- & Markt-UI im Client (`v0.1.6.2`)**
-  - **Aufgabe:** Stations-Menü in Stations-Zonen (`ZoneKind::Station`) nach den Concept-Mockups:
-    - **Stations-Top-Bar:** Pilotenname (`COMMANDER`), aktuelles Guthaben (`CREDITS` live aus SQLite), Stationsname sowie Reiter-Navigation zwischen **`HANGAR`**, **`FITTING`**, **`MARKET`**, **`MISSIONS`** und **`STAR MAP`**.
-    - **3-Spalten-Hangar- & Fitting-Ansicht:**
-      - Links (`INVENTORY & MODULES`): Filter-Tabs (`[ WEAPONS ] [ DEFENSE ] [ PROPULSION ] [ CARGO ]`) mit Kacheln für alle Module & Erze aus Stations-Hangar und Schiffs-Frachtraum (`Equipped` / `Stored`) sowie Drag-and-Drop / Transfer (`transfer_cargo`).
-      - Mitte (3D-Hangar-Dock): das aktive 3D-Schiff steht im Hangar mit Verbindungslinien und Slot-Karten (`[ HARDPOINT 01 ]`, `[ CORE ]`, `[ PROPULSION ]`) direkt an den Modul-Punkten.
-      - Rechts (`SHIP TELEMETRY & FITTING`): segmentierte Live-Balken für **Shield Capacity**, **Armor Integrity**, **Reactor Power**, **Firepower**, **Agility / Warp** sowie **Max Velocity / Targeting Range** und die Buttons **`LAUNCH / UNDOCK`**, `AUTO-REPAIR` und `RESTOCK AMMO`.
-    - **Markt-Tab (`MARKET`):** Kauf- und Verkaufsaufträge einsehen, annehmen und erstellen (nutzend die bestehenden Order-Endpunkte `/api/world/orders` + Execute).
-  - **Auto-Check & Debug:** KI testet Order-Anlage/-Ausführung und Hangar-Transfers Ende-zu-Ende gegen den Server (Integrationstest) und alle UI-Texte über die Lokalisierungstabellen (DE/EN).
-  - **Historie & Report:** `VERSION.md` (`v0.1.6.2`) aktualisieren + Report senden.
+- [ ] **Prompt 6.0c.2: Katalog-Umstellung & `validate_space` (`v0.1.6.1`)**
+  - **Ziel:** `sol_alpha.ron` und `tau_ceti.ron` um `SpaceObject`-Liste erweitern, `validate_space` in `GameCatalog::load` verdrahten, `GET /api/space` bereitstellen.
+  - **Auto-Check:** Katalog- & Validierungs-Tests, `sector_aoi`/`cruise_uebersteht_warp` grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.4: Poliertes Cockpit-HUD, Tactical-Sensors-Radar & Login-Menü (`v0.1.6.3`)**
-  - **Aufgabe:** Cockpit-UI nach den Concept-Mockups:
-    - **Linkes `TACTICAL SENSORS`-Panel:** 2D-Sektor-Radar mit eigener Position & umliegenden Objekten sowie Status-Bereich (*Current Mission*, *Navigation / Warp Status* und *Targeted Sensors* mit Schild-/Panzerungs-/Hüllen-Balken des Ziels).
-    - **Untere Cockpit-Leiste:** zentrale Geschwindigkeitsanzeige (`m/s`), Status-Zeile (`CRUISE ACTIVE` / `ENGINE: READY`), Frachtraum-Füllstand (`CARGO: XX% FULL`), segmentierte Balken für **SHD / ARM / HUL** links und **PWR / SYS** rechts sowie die **6 Modul-Slots** (`01`–`06`) mit Cooldown-/Munitionsstatus.
-    - **Start-/Login-Maske:** sauberes Einstiegsmenü zur Eingabe des Pilotennamens (lädt oder erstellt den Account in SQLite, nutzend `/api/world/players`) vor dem Betreten des Weltraums — Einstieg statt Direktverbindung.
-  - **Auto-Check & Debug:** KI prüft alle neuen Skripte headless (`--check-only` + `--quit-after` ohne `SCRIPT ERROR`) und fährt `cargo test --workspace` unverändert nach, bis beides grün ist.
-  - **Historie & Report:** `VERSION.md` (`v0.1.6.3`) aktualisieren + Report senden.
+- [ ] **Prompt 6.1a.1: Vollständiges Sonnensystem `sol_alpha.ron` (`v0.1.6.2`)**
+  - **Ziel:** `sol_alpha.ron` mit Sonne, 4 Planeten (`Surface`-Anker), 7 Monden (`Surface`-Anker), 3 Gürteln und 2 Toren im komprimierten EVE-Maßstab (`0,05–1,2 AU`) befüllen.
+  - **Auto-Check:** Katalog-Validierung & Positionstests; 4-Takt-Abschluss.
+
+- [ ] **Prompt 6.1a.2: Nachbarsystem `sirius_prime.ron` & Client-Bridge (`v0.1.6.3`)**
+  - **Ziel:** `sirius_prime.ron` anlegen und `network.get_space_objects() -> VarArray` in `ragespace_client` bereitstellen.
+  - **Auto-Check:** Bridge-Test, `cargo build -p ragespace_client`, `./scripts/check_gdextension.sh`, Headless; 4-Takt-Abschluss.
+
+- [ ] **Prompt 6.1b: Sky-projizierter Himmelskörper-Renderer & Starfield (`v0.1.6.4`)**
+  - **Ziel:** `celestial_renderer.gd` (Tangenten-Projektion `R_render = D_render * R / sqrt(d^2 - R^2)` + `min_angular_rad` Floor), `starfield.gd` (sky-projiziert) und `space_environment.gd` (ACES + HDR-Glow + `PCFSoft`).
+  - **Auto-Check:** Headless (`0 ERROR:` / `0 SCRIPT ERROR`), Winkelgrößen-Monotonie; 4-Takt-Abschluss.
+
+- [ ] **Prompt 6.1c: PBR-Platzhalter-Szenen & Gürtel-Rendering (`v0.1.6.5`)**
+  - **Ziel:** 4 austauschbare PBR-Platzhalter (`station`, `stargate`, `tradelane_ring`, `beacon`) und `MultiMeshInstance3D`-Gürtel an `SpaceObject.position_m` koppeln.
+  - **Auto-Check:** Headless (`0 ERROR:`), Spawn-Stichprobe; 4-Takt-Abschluss.
+
+- [ ] **Prompt 6.4a: Objekt-abgeleitete Grids & distanzbasierte DeepSpace-AOI (`v0.1.6.6`)**
+  - **Ziel:** `grid_id` aus Nähe zu `SpaceObject`-Ankern (mit Hysterese) ableiten und distanzbasierte AOI (`50 km` im DeepSpace) aktivieren.
+  - **Auto-Check:** AOI-Filter- & Hysterese-Tests (kein Flapping); 4-Takt-Abschluss.
+
+### Phase B: Gameplay-Systeme & Abnahme (`v0.1.6.7` – `v0.1.6.14`)
+> **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Für alle Punkte ab **6.6** wird die genaue Informationslage (bestehende UI-Nodes, Netzwerk-Payloads, Ship-Snapshots und Grid-Übergänge aus Phase A) nach Abschluss von **Prompt 6.4a** nachgereicht und jeder Punkt vor seiner Umsetzung präzise in Einzelschritte und Akzeptanzkriterien aufgeschlüsselt. **Noch nicht vorab implementieren.**
+
+- [ ] **6.6 Overview** *(Grobziel: `TargetRef`-Umstellung, Spalten, Filter-Tabs, Rechtsklick-Kontextmenü & Session-Bookmarks — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.7 Cockpit-HUD & Tactical-Radar** *(Grobziel: 3D-Tactical-Entfernungsringe/Vektoren + zentrales EVE-Schiff-HUD für Schild/Armor/Hull, Capacitor & Modul-Rack — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.8 Warp-Mechanik** *(Grobziel: Server-Timed-Warp mit Align-Vorbedingung, `PROTOCOL_ID`-Bump, Drop-out/Surface-Bounce, Warp-Tunnel-Visuals & Bookmark-Warp — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.9 Sprungportal-Mechanik** *(Grobziel: Stargate-Sprung zwischen Sonnensystemen, Ziel-Spawn mit Scatter & Gate-Cloak sowie Client-Systemwechsel — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.10 Großer finaler Test und Anpassungen** *(Grobziel: End-to-End-Parcours über alle Stufe-6-Mechaniken, EVE-Maßstab-Balancing, Performance-/Draw-Call-Check & `0 ERROR:`-Abnahme — Spezifikation wird nach 6.9 nachgereicht)*
 
 ---
 
-## Standard-Abschlussblock (an jeden Prompt für die KI anhängen)
+## Stufe 7: Stationen, 3D-Fitting & Markt (`v0.1.7.0`+)
+> **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Detail-Spezifikation, Datenmodelle und Prompt-Schnitt werden nach Abschluss von **6.10** auf Basis der fertigen Stufe-6-Architektur nachgereicht.
 
-```markdown
-- **Auto-Check & Debug:** Die KI führt `cargo check --workspace`, `cargo clippy --workspace --all-targets` und `cargo test --workspace` selbstständig aus und debuggt in einer Schleife, bis 0 Fehler gemeldet werden und alle Tests grün sind.
-- **Historie & Report:** Die KI aktualisiert `VERSION.md` im Hauptverzeichnis um den neuen Versionseintrag und sendet zum Abschluss einen Bericht mit den geänderten Dateien und der exakten Terminal-Ausgabe.
-```
+- [ ] **7.0 Stationen** *(Grobziel: `Dock` / `Undock`, Stations-Hangar-Szene, Undock-Unverwundbarkeit, stabile `character_id` & persistente DB-Bookmarks)*
+- [ ] **7.1 3D-Fitting- & Markt-UI** *(Grobziel: Interaktive 3D-Schiffsvorschau mit High-/Mid-/Low-Slots, Live-Statistik-Berechnung & regionales Stations-Markt-Orderbuch)*
+- [ ] **7.2 Volles EVE-Trägheits- & Orbit-Modell (`tau = I * M * 10^-6`)** *(Grobziel: Exponentielles Vektor-Steering, Nose-to-Velocity-Driften, Propulsion-Modifikatoren & aktiver `Orbit`-Autopilot)*
