@@ -1,5 +1,50 @@
 # VERSION.md — RageSpace
 
+## v0.1.5.9 — 26.12.2026 (Roadmap Prompt 6.0b: „EVE-Warp-Mathematik als reines Modul")
+
+**Status: ✅ Abgeschlossen** — Phase A der Stufe 6 fährt fort mit dem neuen
+Modul `ragespace_shared::warp`: deterministischer EVE-Warp-Solver in reinem
+`f64`, ohne Server-/Katalog-/Godot-Kopplung (die Verdrahtung erfolgt erst in
+Prompt 6.0c.2; Eigentumsregel: nur der Server berechnet `WarpPlan`).
+Enthalten: die Konstanten `MAX_WARP_DROPOUT_MPS = 100,0`,
+`DEFAULT_MIN_EXIT_RADIUS_M = 100,0` und `FULL_SPEED_FRACTION = 0,999`;
+`WarpPhase` (Accelerating/Cruising/Decelerating/Done); `WarpProfile`
+(`warp_speed_au_s`, `max_subwarp_speed_mps`, `min_exit_radius_m`);
+`WarpSample` (`rest_m`, `v_mps`, `phase`); `WarpPlanError`
+(`InvalidProfile`/`DistanceBelowMin`). `WarpPlan::new` validiert das Profil
+(alle Felder finite und `> 0`) sowie `distance_m >= MIN_WARP_DISTANCE_M`,
+leitet `v_max_mps = warp_speed_au_s·AU_M`, `k_accel_per_s =
+warp_speed_au_s`, `k_decel_per_s = (warp_speed_au_s/3).min(2,0)`,
+`v_dropout_mps = (max_subwarp_speed_mps·0,5).min(100)` und
+`exit_radius_m` ab und entscheidet dann das Regime: ab
+`d_full_m = d_accel_of_v(0,999·v_max) + v_full/k_decel` (Fregatte:
+`≈ 8,905755279 AU`) gibt es eine `Cruising`-Phase; darunter löst eine
+64-Schritt-Bisektion über das streng monotone
+`f(v) = d_accel_of_v(v) + v/k_decel − distance_m` das Peak-Tempo
+`v_peak_mps ∈ (v_dropout, v_full]`. `WarpPlan::sample(elapsed_s)` liefert
+die Momentaufnahme je Phase (Accelerating: `v(t) = v_max·(1 − e^(−k_a·t))`,
+`d_accel(t) = v_max·(t − (1 − e^(−k_a·t))/k_a)`; Cruising: konstant
+`v_peak`; Decelerating: Invariante `v = k_decel·r` bis `exit_radius_m`,
+danach `Done`); Kantendegradation für pathologisch langsame Profile
+(Bisektion konvergiert gegen `v_dropout_mps`) ist im Modulkopf dokumentiert.
+Selbst-abgeleitete Golden Values (unabhängige Sonnensonde, identische
+Rechenfolge; Fregatte 3,0 AU/s, 250 m/s, 100 m): 150 km → `v_peak ≈
+1,49999991644e5 m/s`, `total ≈ 7,313220443 s`; 1 AU → `v_peak ≈
+1,4028782789e11 m/s`, `total ≈ 21,186732719 s`; 10 AU (Cruise) →
+`d_cruise ≈ 1,63696680289e11 m`, `total ≈ 24,891356718 s`, Endtempo
+100 m/s. Alle Typen über `lib.rs` re-exportiert (Doku-Eintrag +
+`pub mod warp`). Gates: `cargo fmt --all --check` EXIT 0; `cargo clippy
+--workspace --all-targets` EXIT 0, **0 Warnungen**; `cargo test --workspace`
+EXIT 0, **160 passed / 0 failed** (Baseline 152 + **8 neue `warp`-Tests**:
+Kurzstrecke ohne Cruise + Fixpunkt-Residuum, Langstrecke mit allen Phasen,
+Phasendauer-Summe, Restdistanz-Monotonie bis `exit_radius_m`, Decel-
+Invariante, Stetigkeit an den Phasengrenzen, Golden Values, Done nach Ende +
+Minimum-Ablehnung). `cargo build --workspace` EXIT 0. Doctor
+`./scripts/check_gdextension.sh`: ok (EXIT 0). Headless-Lauf
+(`godot --headless --path godot --quit-after 300`): EXIT 0, **0
+`ERROR:`-/`SCRIPT ERROR:`-Zeilen**, Server automatisch gestartet, Verbindung
+erfolgreich (`frigate_01`), `Snapshot #30, 1 Schiff(e)`.
+
 ## v0.1.5.8 — 26.12.2026 (Roadmap Prompt 6.0a: „Welt-Modell-Typen, Grid-Anker & Validierung")
 
 **Status: ✅ Abgeschlossen** — Phase A der Stufe 6 beginnt mit dem neuen Modul

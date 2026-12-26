@@ -54,6 +54,12 @@
 //!   und die Fail-fast-Validierung [`validate_space`]; dazu die
 //!   Einheiten-Konstanten [`AU_M`], [`DEFAULT_GRID_RADIUS_M`],
 //!   [`MIN_WARP_DISTANCE_M`] und [`DEEP_SPACE_GRID_RADIUS_M`].
+//! - [`warp`] (Stufe 6, Prompt 6.0b, v0.1.5.9): EVE-Warp-Mathematik als
+//!   reines `f64`-Modul — [`WarpProfile`], [`WarpPlan::new`] (Regime-
+//!   Entscheidung plus 1D-`v_peak_mps`-Solver für Kurzstrecken) und
+//!   [`WarpPlan::sample`] mit [`WarpSample`]/[`WarpPhase`]; Decel-Invariante
+//!   `v = k_decel_per_s·r` bis zum Austrittsradius, Ablehnung unterhalb
+//!   [`MIN_WARP_DISTANCE_M`] über [`WarpPlanError::DistanceBelowMin`].
 //!
 //! Server und Client müssen exakt dieselben Typen (und dieselbe
 //! Crate-Version) verwenden, damit Serialisierung und Deserialisierung
@@ -68,6 +74,7 @@ pub mod physics;
 pub mod protocol;
 pub mod space;
 pub mod templates;
+pub mod warp;
 
 pub use codec::{decode, encode};
 pub use combat::{apply_damage, DamageOutcome, ShipCombatState};
@@ -88,4 +95,8 @@ pub use space::{
 pub use templates::{
     EconomyConfig, GameCatalog, ModManifest, ModuleKind, ModuleTemplate, ShipSlots, ShipTemplate,
     SlotType, StarSystemTemplate, StargateTemplate, TemplateError, ZoneKind, ZoneTemplate,
+};
+pub use warp::{
+    WarpPhase, WarpPlan, WarpPlanError, WarpProfile, WarpSample, DEFAULT_MIN_EXIT_RADIUS_M,
+    FULL_SPEED_FRACTION, MAX_WARP_DROPOUT_MPS,
 };

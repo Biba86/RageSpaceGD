@@ -176,7 +176,7 @@
   - **Ziel:** Reine Datenverträge und `f64`-Exklusionsgeometrie in `ragespace_shared::space` ohne Server-Änderung (`AU_M`, `DEFAULT_GRID_RADIUS_M = 25_000.0`, `MIN_WARP_DISTANCE_M = 150_000.0`, `DEEP_SPACE_GRID_RADIUS_M = 50_000.0`, `TargetRef`, `GridAnchorMode::Centered | Surface`, `SpaceObject`, `min_standoff_m`, `grid_center_m`, `clamp_outside_exclusion`, `validate_space`).
   - **Auto-Check:** ~8 Unit-Tests; alle 144+ Workspace-Tests unverändert grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.0b: EVE-Warp-Mathematik als reines Modul (`v0.1.5.9`)**
+- [x] **Prompt 6.0b: EVE-Warp-Mathematik als reines Modul (`v0.1.5.9`)**
   - **Ziel:** Deterministischer EVE-Warp-Solver in `ragespace_shared::warp` (`WarpProfile`, `WarpPlan::new` mit `DistanceBelowMin`-Prüfung und 1D-`v_peak_mps`-Solver für Kurzstrecken `< 3 AU`, `WarpPlan::sample(elapsed_s) -> WarpSample`, Decel-Invariante `v = k_decel_per_s * r` bis `exit_radius_m`).
   - **Auto-Check:** 8 Unit-Tests inkl. selbst-abgeleiteter Golden Values, Stetigkeit & Decel-Invariante; 4-Takt-Abschluss.
 
