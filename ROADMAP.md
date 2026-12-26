@@ -180,7 +180,7 @@
   - **Ziel:** Deterministischer EVE-Warp-Solver in `ragespace_shared::warp` (`WarpProfile`, `WarpPlan::new` mit `DistanceBelowMin`-Prüfung und 1D-`v_peak_mps`-Solver für Kurzstrecken `< 3 AU`, `WarpPlan::sample(elapsed_s) -> WarpSample`, Decel-Invariante `v = k_decel_per_s * r` bis `exit_radius_m`).
   - **Auto-Check:** 8 Unit-Tests inkl. selbst-abgeleiteter Golden Values, Stetigkeit & Decel-Invariante; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.0c.1: `WarpMode`-Konfiguration (`v0.1.6.0`)**
+- [x] **Prompt 6.0c.1: `WarpMode`-Konfiguration (`v0.1.6.0`)**
   - **Ziel:** `WarpMode { Instant, Timed }` (Default `Instant`) in `ServerRunConfig` + Env `RAGESPACE_WARP_MODE`.
   - **Auto-Check:** Config- & Env-Tests; alle bestehenden Tests grün; 4-Takt-Abschluss.
 

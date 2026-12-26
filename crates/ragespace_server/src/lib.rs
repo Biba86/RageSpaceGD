@@ -33,8 +33,15 @@
 //! `GET /api/players`, `POST /api/players/{id}/kick`, `GET /api/sectors`,
 //! `POST /api/broadcast`, `GET/PUT /api/world/economy`,
 //! `GET /api/world/hangar`).
+//!
+//! v0.1.6.0 (Prompt 6.0c.1): Das Modul [`warp_mode`] trägt die
+//! Server-Konfiguration [`warp_mode::WarpMode`] (Default `Instant`,
+//! Env-Override `RAGESPACE_WARP_MODE`); die zeitbasierte Warp-
+//! Verdrahtung (EVE-Warp-Mathematik aus `ragespace_shared::warp`)
+//! folgt mit Prompt 6.8.
 
 pub mod admin;
 pub mod combat;
 pub mod net;
 pub mod persistence;
+pub mod warp_mode;

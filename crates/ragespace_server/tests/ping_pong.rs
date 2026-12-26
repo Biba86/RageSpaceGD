@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ShipTemplate};
 
 /// Maximale Wartezeit fuer Bind-Adresse, Handshake und Pong. Der
@@ -80,6 +81,8 @@ fn udp_handshake_ping_pong_mit_rtt() {
                 ragespace_server::persistence::Store::open(":memory:")
                     .expect("In-Memory-Welt-DB muss öffnen"),
             ),
+            // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
+            warp_mode: WarpMode::Instant,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
         // Grenze in einen String umwandeln (Test-lokal, Server-API bleibt).

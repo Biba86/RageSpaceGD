@@ -106,6 +106,7 @@ use ragespace_shared::locales::LocaleCatalog;
 use crate::admin;
 use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
 use crate::persistence::SharedStore;
+use crate::warp_mode::WarpMode;
 
 /// Server-Tickrate in Hertz.
 pub const TICK_HZ: u32 = 30;
@@ -184,6 +185,13 @@ pub struct ServerRunConfig {
     /// den Admin-Handlern (Welt-Endpunkte in [`crate::admin`]).
     /// Produktion: Dateisystem-DB; Integrationstests: `":memory:"`.
     pub world_store: SharedStore,
+    /// v0.1.6.0 (Prompt 6.0c.1): Wie der Server Warps abwickelt —
+    /// [`WarpMode::Instant`] (Default, Bestandsverhalten: sofortiger
+    /// Positionswechsel) oder [`WarpMode::Timed`] (zeitbasierte
+    /// EVE-Warp-Abwicklung; Verdrahtung folgt mit Prompt 6.8). Quelle
+    /// der Wahrheit ist die Env-Var `RAGESPACE_WARP_MODE` (siehe
+    /// `main::load_config`); Integrationstests setzen den Modus explizit.
+    pub warp_mode: WarpMode,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -308,6 +316,9 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         protocol_id = PROTOCOL_ID,
         tick_hz = TICK_HZ,
         max_clients = cfg.max_clients,
+        // v0.1.6.0 (Prompt 6.0c.1): Aktiver Warp-Modus (Env
+        // `RAGESPACE_WARP_MODE`, Default `Instant`).
+        warp_mode = ?cfg.warp_mode,
         "RageSpace-Server lauscht auf UDP"
     );
 
@@ -1442,6 +1453,8 @@ mod tests {
             locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
+            // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
+            warp_mode: WarpMode::Instant,
         };
         let result = run(cfg);
         assert!(
@@ -1470,6 +1483,8 @@ mod tests {
             locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
+            // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
+            warp_mode: WarpMode::Instant,
         };
         assert!(
             run(cfg).is_err(),
@@ -1501,11 +1516,47 @@ mod tests {
             locales: test_locales(),
             // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
             world_store: test_world_store(),
+            // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
+            warp_mode: WarpMode::Instant,
         };
         let result = run(cfg);
         assert!(
             result.is_ok(),
             "Belegter Admin-Port darf den Server nicht stoppen, bekam: {result:?}"
+        );
+    }
+
+    /// v0.1.6.0 (Prompt 6.0c.1): Env-Override-Pfad — `main.rs` liest
+    /// `RAGESPACE_WARP_MODE` und gibt das Ergebnis über
+    /// `resolve_warp_mode` in [`ServerRunConfig::warp_mode`] weiter.
+    /// Hier wird dieselbe reine Funktion gefüttert (kein `set_var`,
+    /// damit die Tests parallel-sicher bleiben) und der Weg in die
+    /// Config geprüft.
+    #[test]
+    fn server_run_config_umgibt_warp_mode_aus_env() {
+        let mode = crate::warp_mode::resolve_warp_mode(Some("timed".to_string()))
+            .expect("'timed' muss parsebar sein");
+        let cfg = ServerRunConfig {
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("Test-Bind-Adresse muss gültig sein"),
+            max_clients: 4,
+            max_ticks: Some(1),
+            shutdown_flag: None,
+            bound_addr_tx: None,
+            admin_bind_addr: None,
+            bound_admin_addr_tx: None,
+            initial_ship: test_ship_template(),
+            catalog: test_catalog(),
+            locales: test_locales(),
+            world_store: test_world_store(),
+            warp_mode: mode,
+        };
+        assert_eq!(cfg.warp_mode, WarpMode::Timed);
+        // Ohne Env-Var bleibt der Default (Bestandsverhalten).
+        assert_eq!(
+            crate::warp_mode::resolve_warp_mode(None).expect("Default muss auflösbar sein"),
+            WarpMode::Instant
         );
     }
 

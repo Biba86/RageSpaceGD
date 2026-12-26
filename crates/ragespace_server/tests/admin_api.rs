@@ -23,6 +23,7 @@ use serde_json::Value;
 use ragespace_server::admin::SERVER_VERSION;
 use ragespace_server::net::{run, ServerRunConfig};
 use ragespace_server::persistence::STARTING_CREDITS;
+use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ShipTemplate};
 
 /// Maximale Wartezeit auf Adresse/Antworten (CI-tolerant).
@@ -119,6 +120,8 @@ fn admin_api_health_stats_und_shutdown() {
                 ragespace_server::persistence::Store::open(":memory:")
                     .expect("In-Memory-Welt-DB muss öffnen"),
             ),
+            // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
+            warp_mode: WarpMode::Instant,
         };
         run(cfg).map_err(|err| err.to_string())
     });

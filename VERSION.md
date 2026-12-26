@@ -1,5 +1,42 @@
 # VERSION.md — RageSpace
 
+## v0.1.6.0 — 26.12.2026 (Roadmap Prompt 6.0c.1: „`WarpMode`-Konfiguration")
+
+**Status: ✅ Abgeschlossen** — Stufe 6 trennt die *Frage*, wie Warps
+abgewickelt werden, von der Mathematik: das neue Modul
+`crates/ragespace_server/src/warp_mode.rs` (107 Zeilen) trägt `WarpMode
+{ Instant, Timed }` — Default `Instant` ist das Bestandsverhalten (sofortiger
+Positionswechsel), `Timed` reserviert die zeitbasierte EVE-Warp-Abwicklung
+(Verdrahtung der `ragespace_shared::warp`-Mathematik aus Prompt 6.0b folgt
+mit Prompt 6.8). Derive: `Debug`/`Clone`/`Copy`/`PartialEq`/`Eq`/`Default`/
+`Serialize`/`Deserialize`; `FromStr` parst case-insensitiv (Trim +
+Lowercase; `"instant"`/`"TIMED"`/`"Timed"` …) und nennt in der Fehlermeldung
+beide gültigen Werte; die pure Funktion `resolve_warp_mode(Option<String>)`
+bildet `None`/leer/Whitespace auf den Default ab (Muster wie
+`pick_admin_addr`, bewusst ohne `set_var`, damit die Tests parallel-sicher
+bleiben). Verdrahtung: neues Feld `ServerRunConfig::warp_mode` + Startup-Log
+`warp_mode = ?cfg.warp_mode`; `main::load_config` liest die Env-Var
+`RAGESPACE_WARP_MODE` und endet bei ungültigen Werten fail-fast mit Exit 1
+(wie Katalog/DB/Bind-Adresse). Alle 12 Konstruktionsstellen erhalten das Feld
+(1× `main.rs`, 3× `net.rs`-Tests, 7 Integrationstest-Dateien mit 8 Sites).
+Neu: 4 Unit-Tests (`default_ist_instant`, `from_str_ist_case_insensitiv`,
+`resolve_lehnt_ingueltige_werte_ab`,
+`server_run_config_umgibt_warp_mode_aus_env` — prüft den Env-Override-Pfad
+ohne `set_var`). Gates: `cargo fmt --all --check` EXIT 0 (nach `cargo fmt
+--all` wegen fehlender EOF-Newline in `warp_mode.rs`); `cargo check` und
+`cargo clippy --workspace --all-targets` EXIT 0, **0 Warnungen**; `cargo test
+--workspace` EXIT 0, **164 passed / 0 failed** (Baseline 160 + 4 neue);
+`cargo build --workspace` EXIT 0; Doctor `./scripts/check_gdextension.sh`
+EXIT 0 — die Client-`.so` wurde per Touch+Rebuild aktualisiert, weil
+Server-only-Änderungen die mtime-Heuristik des Doctors sonst fälschlich
+meckern lässt (keine Inhaltsänderung an `ragespace_client`). Headless-Lauf
+(`godot --headless --path godot --quit-after 300`): EXIT 0, **0
+`ERROR:`-/`SCRIPT ERROR:`-Zeilen**, Server automatisch gestartet, Startlog
+zeigt `warp_mode=Instant`, Verbindung erfolgreich (`frigate_01`), `Snapshot
+#30, 1 Schiff(e)`. Hinweis: `net.rs` liegt bei 1 925 Zeilen deutlich über
+dem 500-Zeilen-Limit und wurde bewusst nicht umgebaut (separater
+Refactoring-Prompt einzuplanen).
+
 ## v0.1.5.9 — 26.12.2026 (Roadmap Prompt 6.0b: „EVE-Warp-Mathematik als reines Modul")
 
 **Status: ✅ Abgeschlossen** — Phase A der Stufe 6 fährt fort mit dem neuen

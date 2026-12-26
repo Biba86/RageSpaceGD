@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig, DEFAULT_SHIP_ID};
+use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ServerMessage, ShipTemplate};
 
 /// Maximale Wartezeit für Bind-Adresse, Handshake und Snapshots. Der
@@ -99,6 +100,8 @@ fn world_snapshot_broadcast_zeigt_bewegung() {
                 ragespace_server::persistence::Store::open(":memory:")
                     .expect("In-Memory-Welt-DB muss öffnen"),
             ),
+            // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
+            warp_mode: WarpMode::Instant,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die
         // Thread-Grenze in einen String umwandeln (Test-lokal).

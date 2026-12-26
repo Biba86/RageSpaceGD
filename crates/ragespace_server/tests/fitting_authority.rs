@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ServerMessage, ShipFitting, ShipSlots, ShipTemplate};
 
 /// Maximale Wartezeit für Bind-Adresse, Handshake und FittingResult. Der
@@ -143,6 +144,8 @@ fn spawn_server(
                 ragespace_server::persistence::Store::open(":memory:")
                     .expect("In-Memory-Welt-DB muss öffnen"),
             ),
+            // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
+            warp_mode: WarpMode::Instant,
         };
         run(cfg).map_err(|err| err.to_string())
     });

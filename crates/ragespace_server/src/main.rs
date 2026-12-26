@@ -71,6 +71,10 @@
 //! ([`LocaleCatalog::load_from_dir_with_mods`]) und in die
 //! `ServerRunConfig` übergeben — der Admin-Endpunkt
 //! `GET /api/locales/{lang}` liefert sie als JSON aus.
+//!
+//! v0.1.6.0 (Prompt 6.0c.1): Der Warp-Modus kommt aus der Env-Var
+//! `RAGESPACE_WARP_MODE` (Default `Instant` = Bestandsverhalten;
+//! ungültige Werte enden fail-fast mit Exit 1, siehe `load_config`).
 //
 //! ## CLI
 //
@@ -90,6 +94,7 @@ use ragespace_server::net::{
     run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS, DEFAULT_SHIP_ID,
 };
 use ragespace_server::persistence::{Store, DEFAULT_WORLD_DB_FILE};
+use ragespace_server::warp_mode::resolve_warp_mode;
 use ragespace_shared::locales::LocaleCatalog;
 use ragespace_shared::templates::GameCatalog;
 
@@ -303,6 +308,9 @@ fn resolve_mods_dir() -> PathBuf {
 /// v0.1.5.5 (Prompt 5.6): Die Lokalisierungstabellen gehen als `locales`
 /// (`Arc`, unveränderlich) in die Config über — Admin-Endpunkt
 /// `GET /api/locales/{lang}`.
+/// v0.1.6.0 (Prompt 6.0c.1): Der Warp-Modus kommt aus der Env-Var
+/// `RAGESPACE_WARP_MODE` (siehe `resolve_warp_mode`; ungültige Werte
+/// enden fail-fast mit Exit 1).
 fn load_config(
     catalog: &GameCatalog,
     locales: Arc<LocaleCatalog>,
@@ -342,6 +350,11 @@ fn load_config(
         starting_credits = economy.starting_credits,
         "Ökonomie-Konfiguration aktiv (assets_data/economy.ron)"
     );
+    // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus aus Env-Var
+    // `RAGESPACE_WARP_MODE` (nicht gesetzt/leer = Default `Instant`);
+    // ungültige Werte beenden den Start fail-fast mit Exit 1 (wie bei
+    // Katalog, DB und Bind-Adresse).
+    let warp_mode = resolve_warp_mode(std::env::var("RAGESPACE_WARP_MODE").ok())?;
     Ok(ServerRunConfig {
         bind_addr,
         max_clients: DEFAULT_MAX_CLIENTS,
@@ -372,6 +385,9 @@ fn load_config(
         // (Spielerkonten + Markt-Orders), geteilt mit Tick-Loop und
         // Admin-Handlern.
         world_store,
+        // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus (Env
+        // `RAGESPACE_WARP_MODE`, Default `Instant` = Bestandsverhalten).
+        warp_mode,
     })
 }
 
