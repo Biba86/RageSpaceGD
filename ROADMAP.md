@@ -196,7 +196,7 @@
   - **Ziel:** `sirius_prime.ron` anlegen und `network.get_space_objects() -> VarArray` in `ragespace_client` bereitstellen.
   - **Auto-Check:** Bridge-Test, `cargo build -p ragespace_client`, `./scripts/check_gdextension.sh`, Headless; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.1b: Sky-projizierter Himmelskörper-Renderer & Starfield (`v0.1.6.4`)**
+- [x] **Prompt 6.1b: Sky-projizierter Himmelskörper-Renderer & Starfield (`v0.1.6.4`)**
   - **Ziel:** `celestial_renderer.gd` (Tangenten-Projektion `R_render = D_render * R / sqrt(d^2 - R^2)` + `min_angular_rad` Floor), `starfield.gd` (sky-projiziert) und `space_environment.gd` (ACES + HDR-Glow + `PCFSoft`).
   - **Auto-Check:** Headless (`0 ERROR:` / `0 SCRIPT ERROR`), Winkelgrößen-Monotonie; 4-Takt-Abschluss.
 

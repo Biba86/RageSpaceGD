@@ -60,6 +60,9 @@ extends Node3D
 
 ## Platzhalter-Schiff, das pro `entity_id` im Snapshot instanziiert wird.
 const SHIP_SCENE: PackedScene = preload("res://scenes/ship.tscn")
+## v0.1.6.4 (Prompt 6.1b): Sky-Renderer — projiziert die Katalog-SpaceObjects
+## (Stern/Planeten/Monde) als Himmels-Proxye vor die Kamera.
+const CELESTIAL_RENDERER_SCRIPT: GDScript = preload("res://scripts/celestial_renderer.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -149,6 +152,8 @@ const ASTEROID_MAX_RADIUS: float = 11.0
 @onready var mining_beam = $MiningBeam
 @onready var aim_overlay = $Hud/AimOverlay
 @onready var controls_menu = $Hud/ControlsMenu
+## v0.1.6.4 (Prompt 6.1b): Sky-Renderer-Instanz (wird in _ready erzeugt).
+var celestial_renderer = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -242,6 +247,12 @@ func _ready() -> void:
 	# Fitting-Fenster an das Netzwerk knueten (Katalog/Slot-Anzahlen/
 	# send_fitting); "Anwenden" sendet direkt ueber die Bridge.
 	fitting_window.setup(network)
+	# v0.1.6.4 (Prompt 6.1b): Sky-Renderer erzeuge und mit Netzwerk +
+	# Weltumgebung + Kamera verdrahten.
+	celestial_renderer = CELESTIAL_RENDERER_SCRIPT.new()
+	add_child(celestial_renderer)
+	celestial_renderer.setup(network, $SpaceEnvironment)
+	celestial_renderer.set_camera(camera)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -318,6 +329,7 @@ func _process(delta: float) -> void:
 	_update_mining_beam()
 	_update_aim_overlay()
 	_update_hud()
+	_update_celestial_bodies()
 
 
 ## v0.5.4 (Prompt 5.5): verarbeitete Einmal-Aktionen aus der
@@ -1091,6 +1103,12 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	_sync_asteroids(snapshot.get("asteroids", []))
 	_sync_wrecks(snapshot.get("wrecks", []))
 
+	# v0.1.6.4 (Prompt 6.1b): System-Kontext fuer den Sky-Renderer aus dem
+	# Snapshot uebernehmen (der Snapshot traegt system_id/zone_id der
+	# AOI-Zone; der Renderer filtert seine Himmels-Proxye daraufhin).
+	if celestial_renderer != null:
+		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
+
 	# Kamera-Ziel: eigenes Schiff bevorzugen (entity_id == Client-ID),
 	# sonst das erste im Snapshot (Einzelspieler-Szenario).
 	if ships.has(own_entity_id):
@@ -1111,6 +1129,16 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 			"RageSpace: Snapshot #%d, %d Schiff(e), gefolgt @ (%.1f, %.1f, %.1f)"
 			% [_snapshot_counter, count, followed_pos.x, followed_pos.y, followed_pos.z]
 		)
+
+
+## v0.1.6.4 (Prompt 6.1b): Aktualisiert den Sky-Renderer (Himmels-Proxye
+## folgen der Kamera; die System-Kontext-Umstellung erfolgt im
+## Snapshot-Handler). Solange kein Renderer existiert (headless-Test ohne
+## Kamera/Netzwerk), ist die Methode ein No-op.
+func _update_celestial_bodies() -> void:
+	if celestial_renderer == null:
+		return
+	celestial_renderer.update(get_process_delta_time())
 
 
 ## Entfernt alle Schiffsknoten (bei Verbindungsabbruch ist der Weltzustand
