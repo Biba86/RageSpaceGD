@@ -63,6 +63,10 @@ const SHIP_SCENE: PackedScene = preload("res://scenes/ship.tscn")
 ## v0.1.6.4 (Prompt 6.1b): Sky-Renderer — projiziert die Katalog-SpaceObjects
 ## (Stern/Planeten/Monde) als Himmels-Proxye vor die Kamera.
 const CELESTIAL_RENDERER_SCRIPT: GDScript = preload("res://scripts/celestial_renderer.gd")
+## v0.1.6.5 (Prompt 6.1c): Struktur-Renderer - prozedurale PBR-
+## Platzhalter fuer Stationen/Sprungtore/Bojen + MultiMeshInstance3D-
+## Asteroidenguertel an den Katalog-Positionen.
+const SPACE_STRUCTURE_RENDERER_SCRIPT: GDScript = preload("res://scripts/space_structure_renderer.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -154,6 +158,8 @@ const ASTEROID_MAX_RADIUS: float = 11.0
 @onready var controls_menu = $Hud/ControlsMenu
 ## v0.1.6.4 (Prompt 6.1b): Sky-Renderer-Instanz (wird in _ready erzeugt).
 var celestial_renderer = null
+## v0.1.6.5 (Prompt 6.1c): Struktur-Renderer-Instanz (wird in _ready erzeugt).
+var space_structure_renderer = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -253,6 +259,12 @@ func _ready() -> void:
 	add_child(celestial_renderer)
 	celestial_renderer.setup(network, $SpaceEnvironment)
 	celestial_renderer.set_camera(camera)
+	# v0.1.6.5 (Prompt 6.1c): Struktur-Renderer (prozedurale PBR-
+	# Platzhalter + MultiMesh-Guertel) erzeugen, einhaengen und
+	# verdrahten (add_child VOR jeder Positionssetzung).
+	space_structure_renderer = SPACE_STRUCTURE_RENDERER_SCRIPT.new()
+	add_child(space_structure_renderer)
+	space_structure_renderer.setup(network, $SpaceEnvironment)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -330,6 +342,7 @@ func _process(delta: float) -> void:
 	_update_aim_overlay()
 	_update_hud()
 	_update_celestial_bodies()
+	_update_space_structures()
 
 
 ## v0.5.4 (Prompt 5.5): verarbeitete Einmal-Aktionen aus der
@@ -1108,6 +1121,8 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	# AOI-Zone; der Renderer filtert seine Himmels-Proxye daraufhin).
 	if celestial_renderer != null:
 		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
+	if space_structure_renderer != null:
+		space_structure_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
 
 	# Kamera-Ziel: eigenes Schiff bevorzugen (entity_id == Client-ID),
 	# sonst das erste im Snapshot (Einzelspieler-Szenario).
@@ -1139,6 +1154,16 @@ func _update_celestial_bodies() -> void:
 	if celestial_renderer == null:
 		return
 	celestial_renderer.update(get_process_delta_time())
+
+
+## v0.1.6.5 (Prompt 6.1c): Aktualisiert den Struktur-Renderer (Puls-
+## Animation der emittierenden Nodes). Die System-Kontext-Umstellung
+## erfolgt im Snapshot-Handler. Solange kein Renderer existiert, ist
+## die Methode ein No-op.
+func _update_space_structures() -> void:
+	if space_structure_renderer == null:
+		return
+	space_structure_renderer.update(get_process_delta_time())
 
 
 ## Entfernt alle Schiffsknoten (bei Verbindungsabbruch ist der Weltzustand
