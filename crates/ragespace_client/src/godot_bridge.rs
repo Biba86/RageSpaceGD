@@ -41,6 +41,9 @@
 //!   v0.1.5.6 (Prompt 5.7): `toggle_cruise(active)` (Cruise-Engine-
 //!   Tastenzustand; serverautoritative Zustandsmaschine, Phase via
 //!   Snapshot-Schluessel `cruise_state` zurueck).
+//!   v0.1.6.3 (Prompt 6.1a.2): `get_space_objects()` (alle SpaceObjects
+//!   des Katalogs als VarArray aus Dictionaries — Key-Schema und
+//!   Projektion siehe [`crate::space_bridge`]).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -594,6 +597,19 @@ impl NetworkNode {
             entries.push(&entry);
         }
         entries
+    }
+
+    /// v0.1.6.3 (Prompt 6.1a.2): Alle SpaceObjects des Katalogs als
+    /// VarArray aus Dictionaries — Datenquelle für den geplanten
+    /// Sky-Renderer (Prompt 6.1b) und Systemübersichten. Das Key-Schema
+    /// (inkl. der f64-Triplets `position_m_f64`/`grid_center_m_f64` für
+    /// die vollen Weltkoordinaten) und die reine Projektionslogik liegen
+    /// in [`crate::space_bridge`]; diese Methode ist die dünne FFI-Shell.
+    /// Datenquelle ist derselbe `OnceLock`-Cache wie
+    /// [`Self::get_module_catalog`].
+    #[func]
+    pub fn get_space_objects(&self) -> VarArray {
+        crate::space_bridge::space_objects_to_var_array(&module_catalog().all_space_objects())
     }
 }
 

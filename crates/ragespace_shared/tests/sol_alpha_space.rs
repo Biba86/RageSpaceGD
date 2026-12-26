@@ -41,27 +41,43 @@ fn sol_alpha_katalog_laedt_und_besteht_validate_space() {
         .validate_space_objects()
         .expect("validate_space_objects muss über den Gesamtkatalog bestehen");
     let objekte = katalog.all_space_objects();
-    assert_eq!(objekte.len(), 21, "18 sol_alpha + 3 tau_ceti SpaceObjects");
+    assert_eq!(
+        objekte.len(),
+        29,
+        "18 sol_alpha + 8 sirius_prime + 3 tau_ceti SpaceObjects"
+    );
     assert_eq!(
         objekte.iter().filter(|o| o.system_id == "tau_ceti").count(),
         3,
         "tau_ceti bleibt unverändert bei 3 Objekten"
     );
-    // Beide Sol-Alpha-Tore zeigen auf das Tau-Ceti-Gegenstück.
-    for tor_id in ["sol_alpha_gate_tau_ceti", "sol_alpha_gate_outer"] {
-        let tor = objekte
-            .iter()
-            .find(|o| o.id == tor_id)
-            .unwrap_or_else(|| panic!("{tor_id} muss im Katalog stehen"));
-        assert_eq!(
-            tor.kind,
-            SpaceObjectKind::Stargate {
-                target_system_id: "tau_ceti".to_string(),
-                target_object_id: "tau_ceti_gate_sol_alpha".to_string(),
-            },
-            "{tor_id} zeigt auf das falsche Ziel"
-        );
-    }
+    // Das innere Sol-Alpha-Tor zeigt weiter auf das Tau-Ceti-Gegenstück
+    // (unverändert); das äußere Tor wurde in Prompt 6.1a.2 auf Sirius
+    // Prime re-gepointet.
+    let tor_innen = objekte
+        .iter()
+        .find(|o| o.id == "sol_alpha_gate_tau_ceti")
+        .expect("sol_alpha_gate_tau_ceti muss im Katalog stehen");
+    assert_eq!(
+        tor_innen.kind,
+        SpaceObjectKind::Stargate {
+            target_system_id: "tau_ceti".to_string(),
+            target_object_id: "tau_ceti_gate_sol_alpha".to_string(),
+        },
+        "sol_alpha_gate_tau_ceti zeigt auf das falsche Ziel"
+    );
+    let tor_aussen = objekte
+        .iter()
+        .find(|o| o.id == "sol_alpha_gate_outer")
+        .expect("sol_alpha_gate_outer muss im Katalog stehen");
+    assert_eq!(
+        tor_aussen.kind,
+        SpaceObjectKind::Stargate {
+            target_system_id: "sirius_prime".to_string(),
+            target_object_id: "sirius_prime_gate_sol_alpha".to_string(),
+        },
+        "sol_alpha_gate_outer zeigt auf das falsche Ziel"
+    );
 }
 
 #[test]

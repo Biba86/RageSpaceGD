@@ -1273,10 +1273,12 @@ mod tests {
         // v0.5.0 (Prompt 5.1): assets_data/systems/ muss die Startzone
         // sol_alpha_belt (Asteroidengürtel mit 6 Asteroiden — Anker des
         // Server-Starts) und die Sprungtor-Kette Sol Alpha <-> Tau Ceti
-        // enthalten; load_from_dir validiert alle Querverweise.
+        // enthalten; v0.1.6.3 (Prompt 6.1a.2) ergänzt das Nachbarsystem
+        // sirius_prime (3 Systeme). load_from_dir validiert alle
+        // Querverweise.
         let catalog = GameCatalog::load_from_dir(ASSETS_DIR)
             .expect("assets_data/ mit ships/, modules/ und systems/ muss ladbar sein");
-        assert_eq!(catalog.system_count(), 2);
+        assert_eq!(catalog.system_count(), 3);
 
         let sol = catalog
             .system("sol_alpha")
@@ -1633,11 +1635,12 @@ mod tests {
 
     #[test]
     fn space_objects_werden_aus_assets_data_geladen_und_validiert() {
-        // v0.1.6.2 (Prompt 6.1a.1): Beide Systeme tragen space_objects;
-        // der Lade-Pfad hat validate_space fail-fast passiert (sonst
-        // wäre load_from_dir fehlgeschlagen). all_space_objects liefert
-        // seit v0.1.6.2 alle 21 Objekte (18 sol_alpha + 3 tau_ceti),
-        // sortiert nach (system_id, id).
+        // v0.1.6.2 (Prompt 6.1a.1) / v0.1.6.3 (Prompt 6.1a.2): Drei
+        // Systeme tragen space_objects; der Lade-Pfad hat validate_space
+        // fail-fast passiert (sonst wäre load_from_dir fehlgeschlagen).
+        // all_space_objects liefert seit v0.1.6.3 alle 29 Objekte
+        // (18 sol_alpha + 8 sirius_prime + 3 tau_ceti), sortiert nach
+        // (system_id, id).
         let catalog =
             GameCatalog::load_from_dir(ASSETS_DIR).expect("assets_data/ muss ladbar sein");
         let objekte = catalog.all_space_objects();
@@ -1648,6 +1651,14 @@ mod tests {
         assert_eq!(
             ids,
             [
+                ("sirius_prime", "sirius_prime_belt"),
+                ("sirius_prime", "sirius_prime_gate_sol_alpha"),
+                ("sirius_prime", "sirius_prime_p1"),
+                ("sirius_prime", "sirius_prime_p1_m1"),
+                ("sirius_prime", "sirius_prime_p2"),
+                ("sirius_prime", "sirius_prime_p2_m1"),
+                ("sirius_prime", "sirius_prime_star"),
+                ("sirius_prime", "sirius_prime_station"),
                 ("sol_alpha", "sol_alpha_belt_1"),
                 ("sol_alpha", "sol_alpha_belt_2"),
                 ("sol_alpha", "sol_alpha_belt_3"),

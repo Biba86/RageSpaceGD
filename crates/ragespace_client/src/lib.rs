@@ -15,6 +15,7 @@
 
 pub mod godot_bridge;
 pub mod net;
+pub mod space_bridge;
 
 pub use godot_bridge::NetworkNode;
 pub use net::NetClient;

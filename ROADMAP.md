@@ -192,7 +192,7 @@
   - **Ziel:** `sol_alpha.ron` mit Sonne, 4 Planeten (`Surface`-Anker), 7 Monden (`Surface`-Anker), 3 Gürteln und 2 Toren im komprimierten EVE-Maßstab (`0,05–1,2 AU`) befüllen.
   - **Auto-Check:** Katalog-Validierung & Positionstests; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.1a.2: Nachbarsystem `sirius_prime.ron` & Client-Bridge (`v0.1.6.3`)**
+- [x] **Prompt 6.1a.2: Nachbarsystem `sirius_prime.ron` & Client-Bridge (`v0.1.6.3`)**
   - **Ziel:** `sirius_prime.ron` anlegen und `network.get_space_objects() -> VarArray` in `ragespace_client` bereitstellen.
   - **Auto-Check:** Bridge-Test, `cargo build -p ragespace_client`, `./scripts/check_gdextension.sh`, Headless; 4-Takt-Abschluss.
 

@@ -251,10 +251,9 @@
             anchor_mode: Centered,
             kind: AsteroidBelt(asteroid_count: 22, ore_focus: []),
         ),
-        // Sprungtore (Centered, Grid 5_000): beide zeigen auf das
-        // Gegenstück in tau_ceti (katalogweit über validate_space
-        // geprüft); das zweite Tor folgt demselben Ziel, bis 6.1a.2
-        // sirius_prime dazukommt.
+        // Sprungtore (Centered, Grid 5_000): katalogweit über
+        // validate_space geprüft — gate_tau_ceti zeigt auf tau_ceti,
+        // gate_outer seit Prompt 6.1a.2 (v0.1.6.3) auf sirius_prime.
         (
             id: "sol_alpha_gate_tau_ceti",
             name: "Sprungtor Sol Alpha -> Tau Ceti",
@@ -270,15 +269,15 @@
         ),
         (
             id: "sol_alpha_gate_outer",
-            name: "Sprungtor äußerer Sektor -> Tau Ceti",
+            name: "Sprungtor äußerer Sektor -> Sirius Prime",
             system_id: "sol_alpha",
             position_m: (-150000000000.0, -3500000000.0, -95000000000.0),
             radius_m: 200.0,
             grid_radius_m: 5000.0,
             anchor_mode: Centered,
             kind: Stargate(
-                target_system_id: "tau_ceti",
-                target_object_id: "tau_ceti_gate_sol_alpha",
+                target_system_id: "sirius_prime",
+                target_object_id: "sirius_prime_gate_sol_alpha",
             ),
         ),
     ],

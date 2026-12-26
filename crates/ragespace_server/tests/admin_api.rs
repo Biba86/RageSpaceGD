@@ -448,7 +448,8 @@ fn admin_api_space_liefert_katalog_space_objekte() {
         .recv_timeout(TIMEOUT)
         .expect("Admin-Server muss seine Adresse melden");
 
-    // GET /api/space — alle 21 SpaceObjects beider Systeme.
+    // GET /api/space — alle 29 SpaceObjects aller drei Systeme
+    // (v0.1.6.3 / Prompt 6.1a.2 ergänzt sirius_prime).
     let (status, body) = http_request(admin_addr, "GET /api/space HTTP/1.1", "");
     assert_eq!(status, 200, "GET /api/space muss 200 liefern, Body: {body}");
     let space: Value = serde_json::from_str(&body).expect("Space-Antwort muss JSON sein");
@@ -457,8 +458,8 @@ fn admin_api_space_liefert_katalog_space_objekte() {
         .expect("Space-Antwort muss eine Liste sein");
     assert_eq!(
         objekte.len(),
-        21,
-        "beide Systeme tragen 21 SpaceObjects: {body}"
+        29,
+        "alle drei Systeme tragen 29 SpaceObjects: {body}"
     );
     let ids: Vec<&str> = objekte
         .iter()
@@ -467,6 +468,14 @@ fn admin_api_space_liefert_katalog_space_objekte() {
     assert_eq!(
         ids,
         [
+            "sirius_prime_belt",
+            "sirius_prime_gate_sol_alpha",
+            "sirius_prime_p1",
+            "sirius_prime_p1_m1",
+            "sirius_prime_p2",
+            "sirius_prime_p2_m1",
+            "sirius_prime_star",
+            "sirius_prime_station",
             "sol_alpha_belt_1",
             "sol_alpha_belt_2",
             "sol_alpha_belt_3",
@@ -506,6 +515,20 @@ fn admin_api_space_liefert_katalog_space_objekte() {
     assert_eq!(
         gate["kind"]["Stargate"]["target_object_id"],
         "tau_ceti_gate_sol_alpha"
+    );
+    // Sprungtor outer: seit Prompt 6.1a.2 (v0.1.6.3) zeigt es auf
+    // sirius_prime (bidirektionale Tor-Kette).
+    let gate_outer = objekte
+        .iter()
+        .find(|o| o["id"] == "sol_alpha_gate_outer")
+        .expect("sol_alpha_gate_outer muss in der Antwort stehen");
+    assert_eq!(
+        gate_outer["kind"]["Stargate"]["target_system_id"],
+        "sirius_prime"
+    );
+    assert_eq!(
+        gate_outer["kind"]["Stargate"]["target_object_id"],
+        "sirius_prime_gate_sol_alpha"
     );
 
     // Shutdown + sauberer Endes des Server-Threads.
