@@ -188,7 +188,7 @@
   - **Ziel:** `sol_alpha.ron` und `tau_ceti.ron` um `SpaceObject`-Liste erweitern, `validate_space` in `GameCatalog::load` verdrahten, `GET /api/space` bereitstellen.
   - **Auto-Check:** Katalog- & Validierungs-Tests, `sector_aoi`/`cruise_uebersteht_warp` grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.1a.1: Vollständiges Sonnensystem `sol_alpha.ron` (`v0.1.6.2`)**
+- [x] **Prompt 6.1a.1: Vollständiges Sonnensystem `sol_alpha.ron` (`v0.1.6.2`)**
   - **Ziel:** `sol_alpha.ron` mit Sonne, 4 Planeten (`Surface`-Anker), 7 Monden (`Surface`-Anker), 3 Gürteln und 2 Toren im komprimierten EVE-Maßstab (`0,05–1,2 AU`) befüllen.
   - **Auto-Check:** Katalog-Validierung & Positionstests; 4-Takt-Abschluss.
 

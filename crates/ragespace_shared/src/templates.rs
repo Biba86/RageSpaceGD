@@ -1633,10 +1633,11 @@ mod tests {
 
     #[test]
     fn space_objects_werden_aus_assets_data_geladen_und_validiert() {
-        // v0.1.6.1 (Prompt 6.0c.2): Beide Systeme tragen space_objects;
+        // v0.1.6.2 (Prompt 6.1a.1): Beide Systeme tragen space_objects;
         // der Lade-Pfad hat validate_space fail-fast passiert (sonst
         // wäre load_from_dir fehlgeschlagen). all_space_objects liefert
-        // alle 7 Objekte, sortiert nach (system_id, id).
+        // seit v0.1.6.2 alle 21 Objekte (18 sol_alpha + 3 tau_ceti),
+        // sortiert nach (system_id, id).
         let catalog =
             GameCatalog::load_from_dir(ASSETS_DIR).expect("assets_data/ muss ladbar sein");
         let objekte = catalog.all_space_objects();
@@ -1647,8 +1648,22 @@ mod tests {
         assert_eq!(
             ids,
             [
-                ("sol_alpha", "sol_alpha_belt"),
+                ("sol_alpha", "sol_alpha_belt_1"),
+                ("sol_alpha", "sol_alpha_belt_2"),
+                ("sol_alpha", "sol_alpha_belt_3"),
+                ("sol_alpha", "sol_alpha_gate_outer"),
                 ("sol_alpha", "sol_alpha_gate_tau_ceti"),
+                ("sol_alpha", "sol_alpha_p1"),
+                ("sol_alpha", "sol_alpha_p1_m1"),
+                ("sol_alpha", "sol_alpha_p2"),
+                ("sol_alpha", "sol_alpha_p2_m1"),
+                ("sol_alpha", "sol_alpha_p2_m2"),
+                ("sol_alpha", "sol_alpha_p3"),
+                ("sol_alpha", "sol_alpha_p3_m1"),
+                ("sol_alpha", "sol_alpha_p3_m2"),
+                ("sol_alpha", "sol_alpha_p4"),
+                ("sol_alpha", "sol_alpha_p4_m1"),
+                ("sol_alpha", "sol_alpha_p4_m2"),
                 ("sol_alpha", "sol_alpha_star"),
                 ("sol_alpha", "sol_alpha_station"),
                 ("tau_ceti", "tau_ceti_belt"),
@@ -1671,16 +1686,17 @@ mod tests {
                 margin_m: 0.0,
             }
         );
-        // Gürtel spiegelt die Zone (6 Asteroiden); Grid 25_000 (Leitlinie).
+        // Gürtel 1 (v0.1.6.2): spiegelt nicht mehr die Zone; Grid 25_000
+        // (Leitlinie), 18 Asteroiden.
         let guertel = objekte
             .iter()
-            .find(|o| o.id == "sol_alpha_belt")
-            .expect("sol_alpha_belt muss im Katalog sein");
+            .find(|o| o.id == "sol_alpha_belt_1")
+            .expect("sol_alpha_belt_1 muss im Katalog sein");
         assert_eq!(guertel.grid_radius_m, 25000.0);
         assert_eq!(
             guertel.kind,
             SpaceObjectKind::AsteroidBelt {
-                asteroid_count: 6,
+                asteroid_count: 18,
                 ore_focus: Vec::new(),
             }
         );

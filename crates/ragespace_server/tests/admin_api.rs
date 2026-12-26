@@ -9,8 +9,9 @@
 //! Beispiel-Mod aus `mods/example_mod/` des Repos liefern.
 //! v0.1.5.5 (Prompt 5.6): `GET /api/locales/{lang}` wird geprüft —
 //! DE/EN-Tabelle mit Mod-Overlay-Key, unbekannte Sprache -> 404.
-//! v0.1.6.1 (Prompt 6.0c.2): `GET /api/space` wird geprüft — alle
-//! 7 Katalog-SpaceObjects, sortiert nach (system_id, id).
+//! v0.1.6.2 (Prompt 6.1a.1): `GET /api/space` wird geprüft — alle
+//! 21 Katalog-SpaceObjects (18 Sol Alpha + 3 Tau Ceti), sortiert nach
+//! (system_id, id).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -447,7 +448,7 @@ fn admin_api_space_liefert_katalog_space_objekte() {
         .recv_timeout(TIMEOUT)
         .expect("Admin-Server muss seine Adresse melden");
 
-    // GET /api/space — alle 7 SpaceObjects beider Systeme.
+    // GET /api/space — alle 21 SpaceObjects beider Systeme.
     let (status, body) = http_request(admin_addr, "GET /api/space HTTP/1.1", "");
     assert_eq!(status, 200, "GET /api/space muss 200 liefern, Body: {body}");
     let space: Value = serde_json::from_str(&body).expect("Space-Antwort muss JSON sein");
@@ -456,8 +457,8 @@ fn admin_api_space_liefert_katalog_space_objekte() {
         .expect("Space-Antwort muss eine Liste sein");
     assert_eq!(
         objekte.len(),
-        7,
-        "beide Systeme tragen 7 SpaceObjects: {body}"
+        21,
+        "beide Systeme tragen 21 SpaceObjects: {body}"
     );
     let ids: Vec<&str> = objekte
         .iter()
@@ -466,8 +467,22 @@ fn admin_api_space_liefert_katalog_space_objekte() {
     assert_eq!(
         ids,
         [
-            "sol_alpha_belt",
+            "sol_alpha_belt_1",
+            "sol_alpha_belt_2",
+            "sol_alpha_belt_3",
+            "sol_alpha_gate_outer",
             "sol_alpha_gate_tau_ceti",
+            "sol_alpha_p1",
+            "sol_alpha_p1_m1",
+            "sol_alpha_p2",
+            "sol_alpha_p2_m1",
+            "sol_alpha_p2_m2",
+            "sol_alpha_p3",
+            "sol_alpha_p3_m1",
+            "sol_alpha_p3_m2",
+            "sol_alpha_p4",
+            "sol_alpha_p4_m1",
+            "sol_alpha_p4_m2",
             "sol_alpha_star",
             "sol_alpha_station",
             "tau_ceti_belt",
