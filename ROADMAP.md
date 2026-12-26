@@ -200,7 +200,7 @@
   - **Ziel:** `celestial_renderer.gd` (Tangenten-Projektion `R_render = D_render * R / sqrt(d^2 - R^2)` + `min_angular_rad` Floor), `starfield.gd` (sky-projiziert) und `space_environment.gd` (ACES + HDR-Glow + `PCFSoft`).
   - **Auto-Check:** Headless (`0 ERROR:` / `0 SCRIPT ERROR`), Winkelgrößen-Monotonie; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.1c: PBR-Platzhalter-Szenen & Gürtel-Rendering (`v0.1.6.5`)**
+- [x] **Prompt 6.1c: PBR-Platzhalter-Szenen & Gürtel-Rendering (`v0.1.6.5`)**
   - **Ziel:** 4 austauschbare PBR-Platzhalter (`station`, `stargate`, `tradelane_ring`, `beacon`) und `MultiMeshInstance3D`-Gürtel an `SpaceObject.position_m` koppeln.
   - **Auto-Check:** Headless (`0 ERROR:`), Spawn-Stichprobe; 4-Takt-Abschluss.
 
@@ -209,11 +209,36 @@
   - **Auto-Check:** AOI-Filter- & Hysterese-Tests (kein Flapping); 4-Takt-Abschluss.
 
 ### Phase B: Gameplay-Systeme & Abnahme (`v0.1.6.7` – `v0.1.6.14`)
-> **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Für alle Punkte ab **6.6** wird die genaue Informationslage (bestehende UI-Nodes, Netzwerk-Payloads, Ship-Snapshots und Grid-Übergänge aus Phase A) nach Abschluss von **Prompt 6.4a** nachgereicht und jeder Punkt vor seiner Umsetzung präzise in Einzelschritte und Akzeptanzkriterien aufgeschlüsselt. **Noch nicht vorab implementieren.**
+> **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Für alle Punkte ab **6.6** wird die genaue Informationslage (bestehende UI-Nodes, Netzwerk-Payloads, Ship-Snapshots und Grid-Übergänge aus Phase A) nach Abschluss von **Prompt 6.4a** nachgereicht und jeder Punkt vor seiner Umsetzung präzise in Einzelschritte und Akzeptanzkriterien aufgeschlüsselt. **Noch nicht vorab implementieren.** Für **6.6** und **6.8** liegt die Detail-Spezifikation bereits vor (siehe Unterpunkte); die Umsetzung bleibt bis Abschluss von **6.4a** gesperrt.
 
-- [ ] **6.6 Overview** *(Grobziel: `TargetRef`-Umstellung, Spalten, Filter-Tabs, Rechtsklick-Kontextmenü & Session-Bookmarks — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.6 Overview** *(Grobziel: `TargetRef`-Umstellung, Spalten, Filter-Tabs, Rechtsklick-Kontextmenü & Session-Bookmarks — Detail-Spezifikation liegt vor; Umsetzung erst nach 6.4a)*
+  - **Detail-Spezifikation — Daten-Zusammenführung (`godot/scripts/overview_model.gd`, < 450 Zeilen):**
+    - Kombiniert systemweite `SpaceObject`s (`network.get_space_objects()` gefiltert auf aktives `system_id`) und lokale Grid-Entitäten aus dem Server-Snapshot.
+    - Exakte `f64`-Distanzberechnung (`my_world_pos_f64` vs. Ziel) mit dynamischer Einheitenformatierung in **fester Auswertungsreihenfolge** (erst `AU`, dann `km`, dann `m` — keine Schwellen-Lücken): `>= 0,1 AU` -> `AU`, `>= 10.000 m` -> `km`, darunter -> `m`.
+    - Anti-Jitter-Sortierung: Telemetrie-Werte (`Distanz`, `Geschwindigkeit`) laufen mit `5–10 Hz`, Zeilen-Neusortierung nur alle `0,5–1,0 s` und pausiert bei Maus-Hover oder offenem Kontextmenü.
+  - **Detail-Spezifikation — Filter-Tabs & Spalten:**
+    - 4 Preset-Tabs: `Alle / All`, `Kampf / Combat`, `Mining`, `Navigation / Warp`.
+    - Sortierbare Spalten: `Icon / Bracket-Symbol`, `Distanz` (Standard: aufsteigend), `Name`, `Typ`, `Geschwindigkeit (m/s)`.
+  - **Detail-Spezifikation — Interaktion, Selected-Item-Box & Rechtsklick-Kontextmenü (`godot/scripts/overview_panel.gd`, < 450 Zeilen):**
+    - **Selected-Item-Box** direkt über dem Overview mit aktivem Ziel-Namen, Distanz und Schnell-Buttons (`Align`, `Warp / Approach`, `Orbit`, `Keep at Range`, `Lock`, `Jump`).
+    - **Linksklick:** Zielauswahl + Highlight des 3D-Raum-Brackets; **Doppelklick:** Standard-Aktion (`Approach` im Grid `< 150 km`, sonst `Warp to 0 km`).
+    - **Rechtsklick-Kontextmenü:**
+      - Im Grid (`< 150 km`): `Annähern (Approach)`, `Umkreisen (Orbit: 500 m, 1 km, 2,5 km, 5 km, 10 km, 20 km)`, `Auf Abstand halten (Keep at Range: 1 km, 2,5 km, 5 km, 10 km, 20 km)`, `Ziel aufschalten (Lock Target)`, bei `Stargate` (`<= 2.500 m`) `Springen (Jump)`, bei `Station` (`<= 2.500 m`) `Andocken (Dock)`.
+      - Außerhalb des Grids (`>= 150 km`): `Warp auf 0 km`, `Warp auf Abstand (10 / 20 / 30 / 50 / 70 / 100 km)`, `Ausrichten auf (Align To)`.
+    - Die Distanz-Gates (`<= 2.500 m` für `Jump`/`Dock`) sind reine Client-UI-Vorbedingungen; die serverautoritative Prüfung (z. B. `warp_to_zone`) bleibt unverändert maßgeblich.
+  - **Detail-Spezifikation — 3D-Raum-Brackets (`godot/scripts/space_brackets.gd`, < 450 Zeilen) & DE/EN-Locales (`assets_data/locales/`):**
+    - Bidirektionale 3D->2D-Projektion (`camera.unproject_position`) für gefilterte Overview-Ziele inkl. Auswahl-Highlight und Klick-Selektion im 3D-Viewport; vollständige `OVERVIEW_*`-Übersetzungen in Deutsch (`de`) und Englisch (`en`) als neue Schlüssel in den bestehenden Lokalisierungstabellen `assets_data/locales/de.json` + `en.json` (Ladepfad wie Prompt 5.6 über `ragespace_shared::locales`, **nicht** `TranslationServer`, Mod-Overlay-fähig).
 - [ ] **6.7 Cockpit-HUD & Tactical-Radar** *(Grobziel: 3D-Tactical-Entfernungsringe/Vektoren + zentrales EVE-Schiff-HUD für Schild/Armor/Hull, Capacitor & Modul-Rack — Spezifikation wird nach 6.4a nachgereicht)*
-- [ ] **6.8 Warp-Mechanik** *(Grobziel: Server-Timed-Warp mit Align-Vorbedingung, `PROTOCOL_ID`-Bump, Drop-out/Surface-Bounce, Warp-Tunnel-Visuals & Bookmark-Warp — Spezifikation wird nach 6.4a nachgereicht)*
+- [ ] **6.8 Warp-Mechanik** *(Grobziel: Server-Timed-Warp mit Align-Vorbedingung, `PROTOCOL_ID`-Bump, Drop-out/Surface-Bounce, Warp-Tunnel-Visuals & Bookmark-Warp — Detail-Spezifikation liegt vor; Umsetzung erst nach 6.4a)*
+  - **Detail-Spezifikation — 4-Phasen-Warp & Einstiegsregeln:**
+    - `Aligning` (harte Startbedingungen: Winkel `< 5°` zur Zielpeilung & Geschwindigkeit `>= 75 % max_speed_mps`; abbrechbar per `Ctrl+Space` / Stopp-Button; eigenständiges `Align To`-Manöver ohne Warp-Auslösung) -> `Accelerating` -> `Cruising` (in `AU/s`) -> `Decelerating` (`v(r) = k_d * r` bis `<= 100 m/s`) & `Drop-out`.
+    - Align-Schwellen (`align_angle_deg = 5.0`, `align_speed_frac = 0.75`) als Profil-Werte in `.ron`/`WarpProfile` ablegen (Einheiten-Konvention), nicht hartkodieren.
+    - Minimum-Warp-Distanz `150 km`, Exklusions-Schutz über `Surface`-Anker (`min_standoff_m + margin_m`), Ziel-Abstand (`0 / 10 / 20 / 30 / 50 / 70 / 100 km`) + deterministische **`2.500 m`-Scatter-Kugel** am Zielpunkt, Capacitor-Kostenprüfung beim Eintritt.
+  - **Detail-Spezifikation — Shared-Protokoll & Server-Warp-Runtime (`crates/ragespace_shared`, `crates/ragespace_server/src/warp_runtime.rs`, < 450 Zeilen):**
+    - Erweiterung des Protokolls um `WarpToCommand`, `AlignToCommand`, `CancelWarpCommand` sowie `WarpTelemetry` (`phase`, `speed_mps`, `remaining_m`, `progress`) + `PROTOCOL_ID`-Bump (`1` -> `2`, inkl. Anpassung des Change-Detector-Tests in `protocol.rs`).
+    - Server-State-Machine nutzt `ragespace_shared::warp::WarpPlan` (`f64`-Meter), schaltet `WarpMode::Timed` als Standard scharf (mit `WarpMode::Instant` per Env-Var `RAGESPACE_WARP_MODE` als Legacy-Fallback; bestehende Instant-Warp-Tests explizit auf `Instant` pinnen) und verbindet Start-/Ziel-Grid-Übergang aus `6.4a`.
+  - **Detail-Spezifikation — Client-Bridge, Warp-FX & Warp-HUD (`godot/scripts/warp_fx.gd`, `godot/scripts/warp_hud.gd`, je < 450 Zeilen):**
+    - Exponiert `WarpTelemetry` an GDScript; `warp_fx.gd` steuert dynamischen Kamera-FOV-Kick (`65° -> 82°`), Speedlines (`GPUParticles3D`, `amount >= 1`) und Warp-Tunnel-Overlay; `warp_hud.gd` zeigt Warp-Phase, Geschwindigkeit (`AU/s` / `km/s` / `m/s`) und Restdistanz mit DE/EN-Locales (`WARP_*` in `assets_data/locales/`).
 - [ ] **6.9 Sprungportal-Mechanik** *(Grobziel: Stargate-Sprung zwischen Sonnensystemen, Ziel-Spawn mit Scatter & Gate-Cloak sowie Client-Systemwechsel — Spezifikation wird nach 6.4a nachgereicht)*
 - [ ] **6.10 Großer finaler Test und Anpassungen** *(Grobziel: End-to-End-Parcours über alle Stufe-6-Mechaniken, EVE-Maßstab-Balancing, Performance-/Draw-Call-Check & `0 ERROR:`-Abnahme — Spezifikation wird nach 6.9 nachgereicht)*
 
