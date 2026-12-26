@@ -206,7 +206,19 @@
 
 - [ ] **Prompt 6.4a: Objekt-abgeleitete Grids & distanzbasierte DeepSpace-AOI (`v0.1.6.6`)**
   - **Ziel:** `grid_id` aus Nähe zu `SpaceObject`-Ankern (mit Hysterese) ableiten und distanzbasierte AOI (`50 km` im DeepSpace) aktivieren.
-  - **Auto-Check:** AOI-Filter- & Hysterese-Tests (kein Flapping); 4-Takt-Abschluss.
+  - **Detail-Spezifikation — Grid-Ableitung (`crates/ragespace_shared/src/grid.rs`, neu, < 450 Zeilen, rein `f64`):**
+    - `resolve_grid(pos_m: DVec3, anchors: &[&SpaceObject], current_grid: Option<&str>) -> GridAssignment { grid_id, anchor_id }` — Kandidaten: alle `SpaceObject`s des Systems mit `grid_radius_m > 0` (Sterne ausgeschlossen), Distanz zu `grid_center_m()`.
+    - **Hysterese:** Eintritt in ein Grid bei `d <= grid_radius_m`; Austritt erst bei `d > grid_radius_m + GRID_HYSTERESIS_M` (`GRID_HYSTERESIS_M: f64 = 2_500.0`, fixe Konstante) — kein Flapping bei Oszillation an der Grid-Grenze.
+    - Determinismus: nächster Anker gewinnt, bei Gleichstand ID-lexikographisch. Kein Kandidat ⇒ DeepSpace (`DEEP_SPACE_GRID_ID = "deepspace"`).
+  - **Detail-Spezifikation — Server-Runtime (`crates/ragespace_server/src/grid_state.rs`, neu, < 450 Zeilen):**
+    - Pro Tick Grid-Zuordnung je Schiff in `net.rs` aktualisieren; Positionsübergabe f32-Physik -> `f64` als explizite, dokumentierte Floating-Origin-Transformation (Zwei-Ebenen-Regel).
+    - Asteroiden & Wracks erhalten beim Spawn ihre `grid_id` (nächster Anker an der Spawn-Position, ohne Hysterese).
+    - **Snapshot-Filter umstellen:** Sichtbarkeit = gleiches `grid_id` ODER (beide DeepSpace UND Distanz `<= DEEP_SPACE_GRID_RADIUS_M` = 50 km); Zuschauer-Grid = Grid des Empfängers.
+    - `WorldSnapshot` erhält Feld `grid_id: String` (Grid des Empfängers) ⇒ **Wire-Format-Änderung: `PROTOCOL_ID`-Bump `1` -> `2`** inkl. Anpassung des Change-Detector-Tests.
+    - `warp_to_zone`/`activate_stargate` bleiben bis 6.8 zone-basiert (Dual-Track-Auflösung wie in `sol_alpha.ron` dokumentiert); nach explizitem Warp wird das Grid aus der neuen Position neu abgeleitet. Die Grid-Übergangsanbindung für Timed-Warp liefert 6.8 auf Basis dieser Auflösung.
+  - **Detail-Spezifikation — Client-Bridge (`crates/ragespace_client`, `godot/scenes/main.gd`):**
+    - `grid_id` aus dem Snapshot-Dictionary durchreichen (analog `system_id`/`zone_id`) und im Client halten (Debug-Output/State), ohne UI-Änderung.
+  - **Auto-Check:** AOI-Filter- & Hysterese-Tests (kein Flapping: Oszillation an der Grenzlinie hält das Grid), Grid-Zuordnungs-Tests (Eintritt/Austritt/DeepSpace/Tie-Break), `sector_aoi.rs` auf den Grid-Filter adaptieren, `PROTOCOL_ID`-Test auf `2`; alle Workspace-Tests grün; 4-Takt-Abschluss.
 
 ### Phase B: Gameplay-Systeme & Abnahme (`v0.1.6.7` – `v0.1.6.14`)
 > **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Für alle Punkte ab **6.6** wird die genaue Informationslage (bestehende UI-Nodes, Netzwerk-Payloads, Ship-Snapshots und Grid-Übergänge aus Phase A) nach Abschluss von **Prompt 6.4a** nachgereicht und jeder Punkt vor seiner Umsetzung präzise in Einzelschritte und Akzeptanzkriterien aufgeschlüsselt. **Noch nicht vorab implementieren.** Für **6.6** und **6.8** liegt die Detail-Spezifikation bereits vor (siehe Unterpunkte); die Umsetzung bleibt bis Abschluss von **6.4a** gesperrt.
@@ -235,7 +247,7 @@
     - Align-Schwellen (`align_angle_deg = 5.0`, `align_speed_frac = 0.75`) als Profil-Werte in `.ron`/`WarpProfile` ablegen (Einheiten-Konvention), nicht hartkodieren.
     - Minimum-Warp-Distanz `150 km`, Exklusions-Schutz über `Surface`-Anker (`min_standoff_m + margin_m`), Ziel-Abstand (`0 / 10 / 20 / 30 / 50 / 70 / 100 km`) + deterministische **`2.500 m`-Scatter-Kugel** am Zielpunkt, Capacitor-Kostenprüfung beim Eintritt.
   - **Detail-Spezifikation — Shared-Protokoll & Server-Warp-Runtime (`crates/ragespace_shared`, `crates/ragespace_server/src/warp_runtime.rs`, < 450 Zeilen):**
-    - Erweiterung des Protokolls um `WarpToCommand`, `AlignToCommand`, `CancelWarpCommand` sowie `WarpTelemetry` (`phase`, `speed_mps`, `remaining_m`, `progress`) + `PROTOCOL_ID`-Bump (`1` -> `2`, inkl. Anpassung des Change-Detector-Tests in `protocol.rs`).
+    - Erweiterung des Protokolls um `WarpToCommand`, `AlignToCommand`, `CancelWarpCommand` sowie `WarpTelemetry` (`phase`, `speed_mps`, `remaining_m`, `progress`) + `PROTOCOL_ID`-Bump (`2` -> `3`, da 6.4a bereits auf `2` gebumpt hat; inkl. Anpassung des Change-Detector-Tests in `protocol.rs`).
     - Server-State-Machine nutzt `ragespace_shared::warp::WarpPlan` (`f64`-Meter), schaltet `WarpMode::Timed` als Standard scharf (mit `WarpMode::Instant` per Env-Var `RAGESPACE_WARP_MODE` als Legacy-Fallback; bestehende Instant-Warp-Tests explizit auf `Instant` pinnen) und verbindet Start-/Ziel-Grid-Übergang aus `6.4a`.
   - **Detail-Spezifikation — Client-Bridge, Warp-FX & Warp-HUD (`godot/scripts/warp_fx.gd`, `godot/scripts/warp_hud.gd`, je < 450 Zeilen):**
     - Exponiert `WarpTelemetry` an GDScript; `warp_fx.gd` steuert dynamischen Kamera-FOV-Kick (`65° -> 82°`), Speedlines (`GPUParticles3D`, `amount >= 1`) und Warp-Tunnel-Overlay; `warp_hud.gd` zeigt Warp-Phase, Geschwindigkeit (`AU/s` / `km/s` / `m/s`) und Restdistanz mit DE/EN-Locales (`WARP_*` in `assets_data/locales/`).
