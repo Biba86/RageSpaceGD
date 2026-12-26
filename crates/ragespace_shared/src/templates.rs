@@ -34,12 +34,23 @@
 //! (`ships/`, `modules/`, `systems/` + optionales `economy.ron`;
 //! gleiche ID = Überschreiben, neue ID = Erweitern) und führt sie in
 //! [`GameCatalog::loaded_mods`] zusammen.
+//!
+//! v0.1.6.1 (Prompt 6.0c.2): [`StarSystemTemplate::space_objects`] sammelt
+//! die Weltobjekte eines Systems ([`crate::space::SpaceObject`], f64-Meter);
+//! `#[serde(default)]` hält bestehende System-Dateien (und Mod-Overlays)
+//! abwärtskompatibel. [`GameCatalog::load_from_dir`] und
+//! [`GameCatalog::load_from_dir_with_mods`] verdrahten
+//! [`GameCatalog::validate_space_objects`] (Fail-fast);
+//! [`GameCatalog::all_space_objects`] speist die Server-API
+//! (`GET /api/space`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::space::{validate_space, SpaceObject};
 
 /// Slot-Kategorie für Module (Fitting-Layout eines Schiffstyps).
 //
@@ -501,6 +512,15 @@ pub struct StarSystemTemplate {
     /// Schlüssel müssen der jeweiligen [`StargateTemplate::id`]
     /// entsprechen).
     pub stargates: BTreeMap<String, StargateTemplate>,
+    /// Weltobjekte des Systems (v0.1.6.1, Prompt 6.0c.2): Sterne,
+    /// Asteroidengürtel, Stationen, Sprungtore usw. als Welt-Modell-Objekte
+    /// in f64-Metern (siehe [`crate::space::SpaceObject`]). Dank
+    /// `#[serde(default)]` bleiben bestehende System-Dateien und
+    /// Mod-Overlays abwärtskompatibel — ohne das Feld ergibt sich einfach
+    /// eine leere Liste. Bis Prompt 6.4a bleiben Zonen die Wahrheit für
+    /// AOI/Grid.
+    #[serde(default)]
+    pub space_objects: Vec<SpaceObject>,
 }
 
 impl StarSystemTemplate {
@@ -756,6 +776,31 @@ impl GameCatalog {
         Ok(())
     }
 
+    /// Sammelt alle SpaceObjects aller Systeme katalogweit
+    /// (v0.1.6.1, Prompt 6.0c.2) — deterministisch sortiert nach
+    /// `(system_id, id)` (analog zur `BTreeMap`-Iteration; das
+    /// system-interne `Vec` ist unsortiert). Speist
+    /// [`GameCatalog::validate_space_objects`] und die Server-API
+    /// (`GET /api/space`).
+    pub fn all_space_objects(&self) -> Vec<SpaceObject> {
+        let mut objects: Vec<SpaceObject> = self
+            .systems
+            .values()
+            .flat_map(|system| system.space_objects.iter().cloned())
+            .collect();
+        objects.sort_by(|a, b| (&a.system_id, &a.id).cmp(&(&b.system_id, &b.id)));
+        objects
+    }
+
+    /// Fail-fast-Validierung der Weltobjekte des Katalogs (v0.1.6.1,
+    /// Prompt 6.0c.2): verdrahtet [`validate_space`] in den Katalog-Lade-
+    /// pfad — Sprungtor-Ziel-Referenzen (`target_system_id` /
+    /// `target_object_id`) sind erst nach vollständigem Laden aller
+    /// Systeme auflösbar (analog [`GameCatalog::validate_systems`]).
+    pub fn validate_space_objects(&self) -> Result<(), TemplateError> {
+        validate_space(&self.all_space_objects()).map_err(TemplateError::Validation)
+    }
+
     /// Lädt `<dir>/ships/*.ron`, `<dir>/modules/*.ron` und
     ///
     /// Alle drei Unterverzeichnisse müssen existieren; fehlende
@@ -767,6 +812,9 @@ impl GameCatalog {
     /// Systemen, Zonen und Sprungtoren (Fail-fast).
     /// v0.5.2 (Prompt 5.3): Zusätzlich wird `<dir>/economy.ron`
     /// ([`EconomyConfig`]) geladen und validiert (Fail-fast).
+    /// v0.1.6.1 (Prompt 6.0c.2): Abschließend prüft
+    /// [`GameCatalog::validate_space_objects`] die Weltobjekte
+    /// ([`crate::space::validate_space`]) (Fail-fast).
     pub fn load_from_dir(dir: impl AsRef<Path>) -> Result<Self, TemplateError> {
         let dir = dir.as_ref();
         let mut catalog = Self::new();
@@ -785,6 +833,10 @@ impl GameCatalog {
         catalog.economy = EconomyConfig::load_from_file(dir.join("economy.ron"))?;
         catalog.economy.validate()?;
         catalog.validate_systems()?;
+        // v0.1.6.1 (Prompt 6.0c.2): Weltobjekte fail-fast validieren —
+        // Sprungtor-Ziel-Referenzen sind erst nach vollständigem
+        // Katalog-Laden auflösbar (analog validate_systems).
+        catalog.validate_space_objects()?;
         Ok(catalog)
     }
 
@@ -807,6 +859,9 @@ impl GameCatalog {
     /// optional. Abschließend werden die Querverweise erneut validiert
     /// ([`GameCatalog::validate_systems`]), damit Mods keine verwaisten
     /// Zonen-/Tor-Referenzen hinterlassen können.
+    /// v0.1.6.1 (Prompt 6.0c.2): Zusätzlich werden die Weltobjekte erneut
+    /// geprüft ([`GameCatalog::validate_space_objects`]), damit Mods keine
+    /// defekten SpaceObjects injizieren können.
     pub fn load_from_dir_with_mods(
         assets_dir: impl AsRef<Path>,
         mods_dir: impl AsRef<Path>,
@@ -876,6 +931,9 @@ impl GameCatalog {
         // Systeme hinzufügen/überschreiben (fail-fast bei verwaisten
         // Referenzen).
         catalog.validate_systems()?;
+        // v0.1.6.1 (Prompt 6.0c.2): Weltobjekte erneut validieren — Mods
+        // können SpaceObjects hinzufügen/überschreiben (fail-fast).
+        catalog.validate_space_objects()?;
         Ok(catalog)
     }
 }
@@ -921,6 +979,7 @@ fn list_ron_files_optional(dir: &Path) -> Result<Vec<PathBuf>, TemplateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::{GridAnchorMode, SpaceObjectKind};
 
     /// Workspace-Root-Assets (`crates/ragespace_shared/../../assets_data`);
     /// deterministisch, unabhängig vom CWD des Test-Läufers.
@@ -1285,6 +1344,7 @@ mod tests {
                 name: id.to_string(),
                 zones: zones.into_iter().map(|z| (z.id.clone(), z)).collect(),
                 stargates: gates.into_iter().map(|g| (g.id.clone(), g)).collect(),
+                space_objects: Vec::new(),
             }
         }
 
@@ -1526,6 +1586,246 @@ mod tests {
             .zone("sol_alpha_belt")
             .expect("Startzone sol_alpha_belt muss im Katalog sein");
         assert_eq!(belt.kind, ZoneKind::AsteroidBelt { asteroid_count: 6 });
+    }
+
+    // ---------------------------------------------------------------
+    // v0.1.6.1 (Prompt 6.0c.2): Katalog-Umstellung & validate_space.
+    // ---------------------------------------------------------------
+
+    /// Baut einen System-Datei-String (id `defekt_system`, genau eine
+    /// Zone, keine Sprungtore) mit den übergebenen SpaceObjects — Basis
+    /// für die Fail-fast-Tests der Katalog-Ladepfade.
+    fn system_mit_space_objekten(objekte: &str) -> String {
+        format!(
+            r#"(
+            id: "defekt_system",
+            name: "Defekt-System",
+            zones: {{
+                "defekt_zone": (
+                    id: "defekt_zone",
+                    name: "Zone",
+                    system_id: "defekt_system",
+                    kind: OpenSpace,
+                ),
+            }},
+            stargates: {{}},
+            space_objects: [{objekte}],
+        )"#
+        )
+    }
+
+    /// Minimaler Katalog-Root für die Fail-fast-Tests: leere `ships/` +
+    /// `modules/`, `systems/` (wird befüllt) und eine gültige
+    /// `economy.ron` (der Lade-Pfad verlangt alle drei Teile).
+    fn minimaler_katalog_root(tag: &str) -> PathBuf {
+        let root = temp_mod_dir(tag);
+        for unterordner in ["ships", "modules", "systems"] {
+            std::fs::create_dir_all(root.join(unterordner))
+                .expect("Unterordner muss anlegbar sein");
+        }
+        write_test_file(
+            &root,
+            "economy.ron",
+            "(broker_fee_percent: 1.5, sales_tax_percent: 2.0, starting_credits: 10000)",
+        );
+        root
+    }
+
+    #[test]
+    fn space_objects_werden_aus_assets_data_geladen_und_validiert() {
+        // v0.1.6.1 (Prompt 6.0c.2): Beide Systeme tragen space_objects;
+        // der Lade-Pfad hat validate_space fail-fast passiert (sonst
+        // wäre load_from_dir fehlgeschlagen). all_space_objects liefert
+        // alle 7 Objekte, sortiert nach (system_id, id).
+        let catalog =
+            GameCatalog::load_from_dir(ASSETS_DIR).expect("assets_data/ muss ladbar sein");
+        let objekte = catalog.all_space_objects();
+        let ids: Vec<(&str, &str)> = objekte
+            .iter()
+            .map(|o| (o.system_id.as_str(), o.id.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("sol_alpha", "sol_alpha_belt"),
+                ("sol_alpha", "sol_alpha_gate_tau_ceti"),
+                ("sol_alpha", "sol_alpha_star"),
+                ("sol_alpha", "sol_alpha_station"),
+                ("tau_ceti", "tau_ceti_belt"),
+                ("tau_ceti", "tau_ceti_gate_sol_alpha"),
+                ("tau_ceti", "tau_ceti_star"),
+            ]
+        );
+        // Stern: kein Warp-Anker (grid_radius_m: 0.0) + Surface-Anker
+        // (Centered würde grid > radius + 1000 verlangen).
+        let stern = objekte
+            .iter()
+            .find(|o| o.id == "sol_alpha_star")
+            .expect("sol_alpha_star muss im Katalog sein");
+        assert_eq!(stern.grid_radius_m, 0.0);
+        assert_eq!(stern.radius_m, 120000000.0);
+        assert_eq!(
+            stern.anchor_mode,
+            GridAnchorMode::Surface {
+                offset_dir: [0.0, 1.0, 0.0],
+                margin_m: 0.0,
+            }
+        );
+        // Gürtel spiegelt die Zone (6 Asteroiden); Grid 25_000 (Leitlinie).
+        let guertel = objekte
+            .iter()
+            .find(|o| o.id == "sol_alpha_belt")
+            .expect("sol_alpha_belt muss im Katalog sein");
+        assert_eq!(guertel.grid_radius_m, 25000.0);
+        assert_eq!(
+            guertel.kind,
+            SpaceObjectKind::AsteroidBelt {
+                asteroid_count: 6,
+                ore_focus: Vec::new(),
+            }
+        );
+        // Beide Sprungtore zeigen aufeinander (Cross-System-Referenz).
+        let gate = objekte
+            .iter()
+            .find(|o| o.id == "sol_alpha_gate_tau_ceti")
+            .expect("sol_alpha_gate_tau_ceti muss im Katalog sein");
+        assert_eq!(
+            gate.kind,
+            SpaceObjectKind::Stargate {
+                target_system_id: "tau_ceti".to_string(),
+                target_object_id: "tau_ceti_gate_sol_alpha".to_string(),
+            }
+        );
+        let gegenstueck = objekte
+            .iter()
+            .find(|o| o.id == "tau_ceti_gate_sol_alpha")
+            .expect("tau_ceti_gate_sol_alpha muss im Katalog sein");
+        assert_eq!(
+            gegenstueck.kind,
+            SpaceObjectKind::Stargate {
+                target_system_id: "sol_alpha".to_string(),
+                target_object_id: "sol_alpha_gate_tau_ceti".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn space_objects_feld_ist_ron_seit_default() {
+        // v0.1.6.1: #[serde(default)] — System-Dateien ohne space_objects
+        // (Bestand + alte Mods) parsen weiter (leere Liste).
+        let system = StarSystemTemplate::from_ron_str(
+            r#"(
+                id: "ohne_objekte",
+                name: "Ohne Objekte",
+                zones: {
+                    "ohne_zone": (
+                        id: "ohne_zone",
+                        name: "Zone",
+                        system_id: "ohne_objekte",
+                        kind: OpenSpace,
+                    ),
+                },
+                stargates: {},
+            )"#,
+        )
+        .expect("RON ohne space_objects muss parsen");
+        assert!(system.space_objects.is_empty());
+    }
+
+    #[test]
+    fn load_from_dir_scheitert_fail_fast_bei_defekten_space_objekten() {
+        // v0.1.6.1 (Prompt 6.0c.2): validate_space hängt am
+        // GameCatalog::load — Stern mit Grid, Sprungtor auf unbekanntes
+        // Ziel und doppelte Object-ids müssen den Load fail-fast
+        // abbrechen lassen.
+        let root = minimaler_katalog_root("space_failfast");
+        // 1) Stern mit grid_radius_m > 0.0 (Sterne sind keine Warp-Anker).
+        let stern_mit_gitter = r#"(
+            id: "stern_mit_gitter", name: "Stern", system_id: "defekt_system",
+            position_m: (0.0, 0.0, 0.0), radius_m: 120000000.0,
+            grid_radius_m: 5000.0, anchor_mode: Centered,
+            kind: Star(corona_m: 0.0),
+        )"#;
+        write_test_file(
+            &root,
+            "systems/defekt.ron",
+            &system_mit_space_objekten(stern_mit_gitter),
+        );
+        assert!(matches!(
+            GameCatalog::load_from_dir(&root),
+            Err(TemplateError::Validation(_))
+        ));
+        // 2) Sprungtor mit unbekanntem Ziel (Cross-System-Referenz).
+        let tor_ohne_ziel = r#"(
+            id: "tor_ohne_ziel", name: "Tor", system_id: "defekt_system",
+            position_m: (0.0, 0.0, 0.0), radius_m: 200.0,
+            grid_radius_m: 5000.0, anchor_mode: Centered,
+            kind: Stargate(target_system_id: "gibt_nicht", target_object_id: "gibt_es_nicht"),
+        )"#;
+        write_test_file(
+            &root,
+            "systems/defekt.ron",
+            &system_mit_space_objekten(tor_ohne_ziel),
+        );
+        assert!(matches!(
+            GameCatalog::load_from_dir(&root),
+            Err(TemplateError::Validation(_))
+        ));
+        // 3) Doppelte SpaceObject-ids (gleicher Eintrag zweimal).
+        let station = r#"(
+            id: "doppelt", name: "Station", system_id: "defekt_system",
+            position_m: (0.0, 0.0, 0.0), radius_m: 400.0,
+            grid_radius_m: 10000.0, anchor_mode: Centered, kind: Station,
+        )"#;
+        write_test_file(
+            &root,
+            "systems/defekt.ron",
+            &system_mit_space_objekten(&format!("{station},{station}")),
+        );
+        assert!(matches!(
+            GameCatalog::load_from_dir(&root),
+            Err(TemplateError::Validation(_))
+        ));
+        // Gegenspiel: gültiges Objekt — der Load succeeds.
+        write_test_file(
+            &root,
+            "systems/defekt.ron",
+            &system_mit_space_objekten(station),
+        );
+        assert!(
+            GameCatalog::load_from_dir(&root).is_ok(),
+            "gültiges SpaceObject darf den Load nicht blockieren"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn load_from_dir_with_mods_prueft_space_objects_aus_overlays() {
+        // v0.1.6.1 (Prompt 6.0c.2): Ein Mod, der über ein System-Overlay
+        // ein defektes SpaceObject injiziert, muss erst nach dem Overlay
+        // (Schluss-Revalidierung) fail-fast scheitern.
+        let mods = temp_mod_dir("space_overlays");
+        write_test_file(
+            &mods,
+            "boesart/mod.ron",
+            r#"(id: "boesart", name: "Bösart")"#,
+        );
+        let stern_mit_gitter = r#"(
+            id: "stern_mit_gitter", name: "Stern", system_id: "defekt_system",
+            position_m: (0.0, 0.0, 0.0), radius_m: 120000000.0,
+            grid_radius_m: 5000.0, anchor_mode: Centered,
+            kind: Star(corona_m: 0.0),
+        )"#;
+        write_test_file(
+            &mods,
+            "boesart/systems/defekt.ron",
+            &system_mit_space_objekten(stern_mit_gitter),
+        );
+        assert!(matches!(
+            GameCatalog::load_from_dir_with_mods(ASSETS_DIR, &mods),
+            Err(TemplateError::Validation(_))
+        ));
+        std::fs::remove_dir_all(&mods).ok();
     }
 
     // ---------------------------------------------------------------

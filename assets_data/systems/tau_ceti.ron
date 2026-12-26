@@ -38,4 +38,55 @@
             target_zone_id: "sol_alpha_belt",
         ),
     },
+    // SpaceObjects (v0.1.6.1, Prompt 6.0c.2): Welt-Modell-Objekte in
+    // f64-Metern (validiert beim Laden fail-fast über
+    // ragespace_shared::space::validate_space). Bis Prompt 6.4a bleiben
+    // die Zonen die Wahrheit für AOI/Grid — die Objekte speisen
+    // Sky-Renderer, Grid-Verankerung und GET /api/space.
+    // Positionen/Radien sind Platzhalter auf komprimierter Skala (volle
+    // Orbital-Elemente folgen in Prompt 6.1a.1); Grid-Radien folgen der
+    // Leitlinie aus Stufe 6 (Gürtel 25_000, Sprungtor 5_000; Stern ohne
+    // Grid). Fixarrays ([f64; 3]/[f32; 3]) sind in RON Tuple -> Klammern
+    // (x, y, z), keine eckigen Klammern.
+    space_objects: [
+        // Stern: kein Warp-Anker (grid_radius_m: 0.0); Surface-Anker weicht
+        // vom Kern aus (Centered würde grid > radius + 1000 verlangen).
+        (
+            id: "tau_ceti_star",
+            name: "Tau Ceti - Stern",
+            system_id: "tau_ceti",
+            position_m: (0.0, 0.0, 0.0),
+            radius_m: 120000000.0,
+            grid_radius_m: 0.0,
+            anchor_mode: Surface(offset_dir: (0.0, 1.0, 0.0), margin_m: 0.0),
+            kind: Star(corona_m: 1000000.0),
+        ),
+        // Asteroidengürtel: spiegelt die Zone tau_ceti_belt (8 Asteroiden);
+        // ore_focus bleibt leer, bis Gürtel-Verteilung/Mining existiert.
+        (
+            id: "tau_ceti_belt",
+            name: "Tau Ceti - Asteroidengürtel",
+            system_id: "tau_ceti",
+            position_m: (7500000000.0, 0.0, 0.0),
+            radius_m: 20000.0,
+            grid_radius_m: 25000.0,
+            anchor_mode: Centered,
+            kind: AsteroidBelt(asteroid_count: 8, ore_focus: []),
+        ),
+        // Sprungtor: Ziel-Tuple auf das Gegenstück in sol_alpha (beide
+        // Dateien werden zusammen über validate_space validiert).
+        (
+            id: "tau_ceti_gate_sol_alpha",
+            name: "Sprungtor Tau Ceti -> Sol Alpha",
+            system_id: "tau_ceti",
+            position_m: (8000000000.0, 0.0, 0.0),
+            radius_m: 200.0,
+            grid_radius_m: 5000.0,
+            anchor_mode: Centered,
+            kind: Stargate(
+                target_system_id: "sol_alpha",
+                target_object_id: "sol_alpha_gate_tau_ceti",
+            ),
+        ),
+    ],
 )

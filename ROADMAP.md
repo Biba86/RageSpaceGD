@@ -184,7 +184,7 @@
   - **Ziel:** `WarpMode { Instant, Timed }` (Default `Instant`) in `ServerRunConfig` + Env `RAGESPACE_WARP_MODE`.
   - **Auto-Check:** Config- & Env-Tests; alle bestehenden Tests grün; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.0c.2: Katalog-Umstellung & `validate_space` (`v0.1.6.1`)**
+- [x] **Prompt 6.0c.2: Katalog-Umstellung & `validate_space` (`v0.1.6.1`)**
   - **Ziel:** `sol_alpha.ron` und `tau_ceti.ron` um `SpaceObject`-Liste erweitern, `validate_space` in `GameCatalog::load` verdrahten, `GET /api/space` bereitstellen.
   - **Auto-Check:** Katalog- & Validierungs-Tests, `sector_aoi`/`cruise_uebersteht_warp` grün; 4-Takt-Abschluss.
 

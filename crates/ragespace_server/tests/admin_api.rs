@@ -9,6 +9,8 @@
 //! Beispiel-Mod aus `mods/example_mod/` des Repos liefern.
 //! v0.1.5.5 (Prompt 5.6): `GET /api/locales/{lang}` wird geprüft —
 //! DE/EN-Tabelle mit Mod-Overlay-Key, unbekannte Sprache -> 404.
+//! v0.1.6.1 (Prompt 6.0c.2): `GET /api/space` wird geprüft — alle
+//! 7 Katalog-SpaceObjects, sortiert nach (system_id, id).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -379,6 +381,121 @@ fn admin_api_health_stats_und_shutdown() {
         shutdown_flag.load(Ordering::Relaxed),
         "Shutdown-Flag muss durch den POST gesetzt sein"
     );
+    let server_result = server.join().expect("Server-Thread darf nicht paniken");
+    server_result.expect("Server muss nach Shutdown-Signal fehlerfrei enden");
+}
+
+#[test]
+fn admin_api_space_liefert_katalog_space_objekte() {
+    // v0.1.6.1 (Prompt 6.0c.2): GET /api/space liefert die
+    // SpaceObjects des Katalogs als JSON-Array — deterministisch
+    // sortiert nach (system_id, id), direkte Serialisierung wie
+    // GET /api/mods (statischer Endpunkt).
+    let (udp_tx, udp_rx) = mpsc::channel();
+    let (admin_tx, admin_rx) = mpsc::channel();
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let server_shutdown = Arc::clone(&shutdown_flag);
+
+    let server = thread::spawn(move || {
+        let cfg = ServerRunConfig {
+            bind_addr: "127.0.0.1:0"
+                .parse()
+                .expect("Test-Bind-Adresse muss gültig sein"),
+            max_clients: 4,
+            max_ticks: None,
+            shutdown_flag: Some(server_shutdown),
+            bound_addr_tx: Some(udp_tx),
+            admin_bind_addr: Some(
+                "127.0.0.1:0"
+                    .parse()
+                    .expect("Admin-Bind-Adresse muss gültig sein"),
+            ),
+            bound_admin_addr_tx: Some(admin_tx),
+            initial_ship: ShipTemplate::load_from_file(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data/ships/frigate_01.ron"
+            ))
+            .expect("assets_data/ships/frigate_01.ron muss parsebar sein"),
+            // v0.1.6.1: Basiskatalog ohne Mods — die SpaceObjects kommen
+            // aus assets_data/systems/*.ron.
+            catalog: GameCatalog::load_from_dir(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets_data"
+            ))
+            .expect("assets_data/ muss parsebar sein"),
+            locales: Arc::new(
+                ragespace_shared::LocaleCatalog::load_from_dir_with_mods(
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"),
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../mods"),
+                )
+                .expect("assets_data/locales muss parsebar sein"),
+            ),
+            world_store: Arc::new(
+                ragespace_server::persistence::Store::open(":memory:")
+                    .expect("In-Memory-Welt-DB muss öffnen"),
+            ),
+            warp_mode: WarpMode::Instant,
+        };
+        run(cfg).map_err(|err| err.to_string())
+    });
+
+    // UDP-Bind-Adresse abwarten; danach die Admin-Adresse empfangen.
+    udp_rx
+        .recv_timeout(TIMEOUT)
+        .expect("UDP-Bind-Adresse muss gemeldet werden");
+    let admin_addr = admin_rx
+        .recv_timeout(TIMEOUT)
+        .expect("Admin-Server muss seine Adresse melden");
+
+    // GET /api/space — alle 7 SpaceObjects beider Systeme.
+    let (status, body) = http_request(admin_addr, "GET /api/space HTTP/1.1", "");
+    assert_eq!(status, 200, "GET /api/space muss 200 liefern, Body: {body}");
+    let space: Value = serde_json::from_str(&body).expect("Space-Antwort muss JSON sein");
+    let objekte = space
+        .as_array()
+        .expect("Space-Antwort muss eine Liste sein");
+    assert_eq!(
+        objekte.len(),
+        7,
+        "beide Systeme tragen 7 SpaceObjects: {body}"
+    );
+    let ids: Vec<&str> = objekte
+        .iter()
+        .map(|o| o["id"].as_str().expect("jedes Objekt braucht eine id"))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "sol_alpha_belt",
+            "sol_alpha_gate_tau_ceti",
+            "sol_alpha_star",
+            "sol_alpha_station",
+            "tau_ceti_belt",
+            "tau_ceti_gate_sol_alpha",
+            "tau_ceti_star",
+        ],
+        "sortiert nach (system_id, id)"
+    );
+    // Stern: kein Warp-Anker (grid_radius_m: 0.0).
+    let stern = objekte
+        .iter()
+        .find(|o| o["id"] == "sol_alpha_star")
+        .expect("sol_alpha_star muss in der Antwort stehen");
+    assert_eq!(stern["grid_radius_m"].as_f64(), Some(0.0));
+    // Sprungtor: Ziel-Tuple auf das Gegenstück in tau_ceti.
+    let gate = objekte
+        .iter()
+        .find(|o| o["id"] == "sol_alpha_gate_tau_ceti")
+        .expect("sol_alpha_gate_tau_ceti muss in der Antwort stehen");
+    assert_eq!(gate["kind"]["Stargate"]["target_system_id"], "tau_ceti");
+    assert_eq!(
+        gate["kind"]["Stargate"]["target_object_id"],
+        "tau_ceti_gate_sol_alpha"
+    );
+
+    // Shutdown + sauberer Endes des Server-Threads.
+    let (status, _) = http_request(admin_addr, "POST /api/control/shutdown HTTP/1.1", "");
+    assert_eq!(status, 200, "Shutdown-POST muss 200 liefern");
     let server_result = server.join().expect("Server-Thread darf nicht paniken");
     server_result.expect("Server muss nach Shutdown-Signal fehlerfrei enden");
 }

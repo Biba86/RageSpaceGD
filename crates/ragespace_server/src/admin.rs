@@ -25,6 +25,7 @@
 //! | `GET` | `/api/players` | Live-Client-Liste + Anzahl (v0.5.2) |
 //! | `POST` | `/api/players/{client_id}/kick` | Kick-Kommando in den Tick-Loop reihen (v0.5.2) |
 //! | `GET` | `/api/sectors` | Sternsysteme mit Zonen + Sprungtoren (statisch, v0.5.2) |
+//! | `GET` | `/api/space` | Alle SpaceObjects des Katalogs, sortiert nach (system_id, id) (statisch, v0.1.6.1) |
 //! | `GET` | `/api/mods` | Geladene Mod-Manifeste, inkl. deaktivierter (statisch, v0.5.3) |
 //! | `GET` | `/api/locales/{lang}` | Lokalisierungstabelle der Sprache (DE-Basis + Mod-Overlays; `404` bei unbekannter Sprache; v0.1.5.5) |
 //! | `POST` | `/api/broadcast` | Server-Meldung an alle Clients (JSON-Body `{"message":<str>}`; v0.5.2) |
@@ -78,7 +79,7 @@ use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
 use ragespace_shared::locales::LocaleCatalog;
-use ragespace_shared::{EconomyConfig, GameCatalog, ModManifest, ZoneKind};
+use ragespace_shared::{EconomyConfig, GameCatalog, ModManifest, SpaceObject, ZoneKind};
 
 use crate::net::TICK_HZ;
 use crate::persistence::{HangarRecord, OrderRecord, PlayerRecord, SharedStore, StoreError};
@@ -357,6 +358,8 @@ pub fn spawn(
                     .route("/api/players", get(players_live))
                     .route("/api/players/{client_id}/kick", post(players_kick))
                     .route("/api/sectors", get(sectors))
+                    // v0.1.6.1 (Prompt 6.0c.2): Weltobjekte (statisch).
+                    .route("/api/space", get(space))
                     // v0.5.3 (Prompt 5.4): Mod-Manifeste (statisch).
                     .route("/api/mods", get(mods))
                     // v0.1.5.5 (Prompt 5.6): Lokalisierungstabellen
@@ -946,6 +949,14 @@ async fn sectors(State(ctx): State<AdminContext>) -> Json<Vec<SectorRow>> {
 /// deren Inhalt **nicht** angewendet wurde).
 async fn mods(State(ctx): State<AdminContext>) -> Json<Vec<ModManifest>> {
     Json(ctx.catalog.loaded_mods.clone())
+}
+
+/// `GET /api/space` — alle SpaceObjects des Katalogs (v0.1.6.1,
+/// Prompt 6.0c.2): [`GameCatalog::all_space_objects`], deterministisch
+/// sortiert nach `(system_id, id)`; direkte Serialisierung wie
+/// `GET /api/mods` (statischer Endpunkt, kein Tick-Loop-Zugriff).
+async fn space(State(ctx): State<AdminContext>) -> Json<Vec<SpaceObject>> {
+    Json(ctx.catalog.all_space_objects())
 }
 
 /// `GET /api/locales/{lang}` — Lokalisierungstabelle der Sprache

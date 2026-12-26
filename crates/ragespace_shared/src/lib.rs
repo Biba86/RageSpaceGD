@@ -26,6 +26,9 @@
 //!   v0.5.3 (Prompt 5.4): [`ModManifest`] (`mods/<ordner>/mod.ron`) und
 //!   [`GameCatalog::load_from_dir_with_mods`] overlayt aktivierte Mods auf
 //!   den Basiskatalog (Registry: [`GameCatalog::loaded_mods`]).
+//!   v0.1.6.1 (Prompt 6.0c.2): [`StarSystemTemplate::space_objects`]
+//!   (Weltobjekte je System) wird beim Laden fail-fast validiert
+//!   ([`GameCatalog::validate_space_objects`]).
 //! - [`locales`] (Prompt 5.6, v0.1.5.5): Lokalisierungstabellen der UI
 //!   (`assets_data/locales/de.json` + `en.json`, flache JSON-Objekte) als
 //!   [`LocaleCatalog`]; `mods/<mod_id>/locales/<lang>.json` werden mit
