@@ -44,6 +44,8 @@ const LOCALES_SUBDIR := "locales"
 ## Basis-JSONs fehlen/defekt sind) — separates Skript, damit locales.gd
 ## unter dem 450-Zeilen-Limit bleibt.
 const OVERVIEW_FALLBACK_SCRIPT := preload("res://scripts/overview_locale_fallback.gd")
+## v0.1.6.12 (Prompt 6.7): Built-in Cockpit-HUD-Texte (gleicher Fallback).
+const COCKPIT_FALLBACK_SCRIPT := preload("res://scripts/cockpit_locale_fallback.gd")
 
 ## Basistabellen: eine Ebene ueber dem Godot-Projekt (res:// == godot/,
 ## gleiche Pfad-Aufloesung wie MODS_DIR in main.gd).
@@ -95,10 +97,12 @@ static func _ensure_base() -> void:
 		_tables[lang] = table
 	# v0.1.6.7 (Prompt 6.6): Built-in Uebersichts-Texte nachreichen — deckt
 	# fehlende/defekte Basis-Keys ab; Mod-Overlays mergen spaeter drauf.
+	# v0.1.6.12 (Prompt 6.7): zusaetzlich die Cockpit-HUD-Texte.
 	for lang in SUPPORTED_LANGUAGES:
 		if not _tables.has(lang):
 			_tables[lang] = {}
 		OVERVIEW_FALLBACK_SCRIPT.apply_for(lang, _tables[lang])
+		COCKPIT_FALLBACK_SCRIPT.apply_for(lang, _tables[lang])
 	print("RageSpace: Lokalisierung geladen — Sprachen: %s" % (", ".join(languages())))
 
 

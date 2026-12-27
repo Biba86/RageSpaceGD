@@ -72,6 +72,9 @@ const SPACE_STRUCTURE_RENDERER_SCRIPT: GDScript = preload("res://scripts/space_s
 ## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel + 3D-Ziel-Brackets.
 const OVERVIEW_PANEL_SCRIPT: GDScript = preload("res://scripts/overview_panel.gd")
 const SPACE_BRACKETS_SCRIPT: GDScript = preload("res://scripts/space_brackets.gd")
+## v0.1.6.12 (Prompt 6.7): Cockpit-HUD - prozedurales Geruest ueber
+## assets_data/ui/hud/ui2.png.
+const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -168,6 +171,8 @@ var space_structure_renderer = null
 ## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel (non-modal) + 3D-Ziel-Brackets.
 var overview_panel = null
 var space_brackets = null
+# v0.1.6.12 (Prompt 6.7): Cockpit-HUD-Instanz (CanvasLayer unter $Hud).
+var cockpit_hud = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -288,6 +293,11 @@ func _ready() -> void:
 	space_brackets = SPACE_BRACKETS_SCRIPT.new()
 	$Hud.add_child(space_brackets)
 	space_brackets.setup(overview_panel, camera)
+	# v0.1.6.12 (Prompt 6.7): Cockpit-HUD (CanvasLayer) UNTERS Hud-
+	# CanvasLayer haengen; wird pro Snapshot gespeist (feed_snapshot).
+	cockpit_hud = COCKPIT_HUD_SCRIPT.new()
+	cockpit_hud.name = "HudCanvas"
+	$Hud.add_child(cockpit_hud)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -1168,6 +1178,9 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
 	if space_structure_renderer != null:
 		space_structure_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
+	# v0.1.6.12 (Prompt 6.7): Cockpit-HUD mit Snapshot + lokalem
+	# Throttle-Spiegel (W/S) speisen.
+	cockpit_hud.feed_snapshot(snapshot, own_entity_id, _throttle)
 
 	# Kamera-Ziel: eigenes Schiff bevorzugen (entity_id == Client-ID),
 	# sonst das erste im Snapshot (Einzelspieler-Szenario).
@@ -1237,6 +1250,8 @@ func _clear_ships() -> void:
 	_current_grid_id = ""
 	# v0.1.6.7 (Prompt 6.6): Uebersichts-Zeilen leeren (Bookmarks bleiben).
 	overview_panel.reset()
+	# v0.1.6.12 (Prompt 6.7): Cockpit-Balken zuruecksetzen.
+	cockpit_hud.reset()
 	_own_hp = {}
 	_mining_active = false
 	# v0.1.5.6: Cruise-Spiegelung zuruecksetzen — haelt die Taste nach der

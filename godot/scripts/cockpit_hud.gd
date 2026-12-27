@@ -1,0 +1,450 @@
+extends CanvasLayer
+## Cockpit-HUD (Roadmap Prompt 6.7, v0.1.6.12) — prozedurales Cockpit-
+## Geruest ueber `assets_data/ui/hud/ui2.png`: Konsolen-Hintergrund
+## (TextureRect, STRETCH_KEEP_ASPECT_COVERED, bottom-wide-Anker; Asset
+## liegt außerhalb von res://, Lade-Muster wie overview_panel.gd:
+## FileAccess.file_exists + Image.load_from_file + ImageTexture.
+## create_from_image) plus prozedurale Control-Panels (keine weiteren
+## PNG-Layer): fuenf Zustands-Balken (TextureProgressBar im Steps-Look,
+## Segmente per Code-Quantisierung), 6 Modul-Rack-Platten 1:1 auf den
+## Konsolen-Slots des PNG, Velocity-/Thrust-Zentrum und Target-Sensors-
+## Panel oben links.
+##
+## Daten: World-Snapshot (30 Hz) ueber main.gd::feed_snapshot — Felder
+## gemaeß godot_bridge.rs::snapshot_dictionary (shield_hp/max_shield_hp,
+## armor_hp/max_armor_hp, hull_hp/max_hull_hp, cruise_state,
+## locked_target). Distanz in f64 (Zwei-Ebenen-Regel) mit der 6.6-
+## Quantisierung; Einheiten via format_utils.gd. Alle Texte ueber
+## LOCALES: genau die 19 `hud.*`-Schluessel (de/en-JSON +
+## cockpit_locale_fallback.gd).
+##
+## Modul-Rack: der Snapshot traegt KEINEN server-seitigen Fitting-Spiegel
+## (siehe Kopf von fitting_window.gd) und die 19 hud-Schluessel enthalten
+## kein READY/ACTIVE/COOLDOWN — v1 zeichnet die 6 Slots als
+## Alignments-Platten; Status-Text folgt mit dem Server-Fitting-Spiegel.
+##
+## Kein `class_name` (headless-freundlich, Muster wie overview_panel.gd).
+
+const LOCALES := preload("res://scripts/locales.gd")
+const FORMAT_UTILS := preload("res://scripts/format_utils.gd")
+
+## Konsolen-Asset + Textur-Geometrie (1344x756; Inhaltsband y 640-745).
+const CONSOLE_TEX_PATH := "../assets_data/ui/hud/ui2.png"
+const TEX_W := 1344.0
+const TEX_H := 756.0
+## Die 6 Konsolen-Slots von ui2.png, per Alpha-Laeufe gemessen (headless,
+## Yu 705-745 / Zeilenband 717-745; spec-Bereich x 301-1048, y 640-745).
+const SLOT_RECTS := [
+	Rect2(302, 717, 118, 29), Rect2(426, 717, 119, 29),
+	Rect2(551, 717, 118, 29), Rect2(675, 717, 118, 29),
+	Rect2(799, 717, 118, 29), Rect2(924, 717, 118, 29),
+]
+
+## Themen-Palette (ROADMAP 6.7, aus ui2.png gesampelt).
+const PANEL_FILL := Color(0.0, 0.188, 0.373, 0.35) ## ~#00305F @ 35 %
+const ACCENT := Color(0.094, 0.659, 0.847) ## ~#18A8D8
+const ACCENT2 := Color(0.094, 0.753, 0.910) ## ~#18C0E8
+const GLOW2 := Color(0.0, 0.471, 0.659) ## ~#0078A8
+const TEXT_C := Color(0.847, 0.925, 0.973) ## ~#D8ECF8
+const WARN := Color(1.0, 0.604, 0.235) ## ~#FF9A3C
+const GOOD := Color(0.486, 0.910, 0.486) ## ~#7CE87C
+
+## Zustands-Balken: Segmente aus max HP (50 HP/Segment, geklemmt); Puls.
+const HP_PER_SEGMENT := 50.0
+const MIN_SEGMENTS := 4
+const MAX_SEGMENTS := 12
+const HULL_PULSE_FRACTION := 0.25
+const PULSE_HZ := 1.5
+const PULSE_PEAK := 1.3
+
+## Distanz-Quantisierung (Anti-Flicker, wie overview_model 6.10).
+const QUANTUM_NEAR_M := 50.0
+const QUANTUM_FAR_M := 5000.0
+
+## Cruise-Phase (godot_bridge: 0 aus, 1 laedt auf, 2 aktiv, 3 entlaedt)
+## -> Thrust-Status-Schluessel.
+const THRUST_STATUS_KEYS := ["thrust_ready", "thrust_spool", "thrust_active", "thrust_cooldown"]
+
+# --- Laufzeit-Zustand ---
+var _root: Control
+var _console_bg: TextureRect
+var _console_h := 0.0
+var _bars: Dictionary = {}
+var _tex_cache: Dictionary = {}
+var _center_box: Control
+var _vel_label: Label
+var _thrust_label: Label
+var _sensors: Dictionary = {}
+var _sensor_hidden: Array = []
+var _sensor_bars: Dictionary = {}
+var _slot_plates: Array = []
+var _throttle := 0.0
+var _pulse_t := 0.0
+var _hull_frac := -1.0
+
+
+func _ready() -> void:
+	_root = Control.new()
+	_root.name = "CockpitRoot"
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.resized.connect(_on_root_resized)
+	_build_console()
+	_build_bars()
+	_build_rack()
+	_build_center()
+	_build_sensors()
+	_refresh_static()
+	_on_root_resized()
+
+
+## Konsolen-Hintergrund: bottom-wide-Anker, Hoehe aus dem Textur-Aspekt;
+## stretch keep-aspect-covered (ROADMAP 6.7). Fehlt das Asset, bleibt die
+## TextureRect leer — alle prozeduralen Panels funktionieren weiter.
+func _build_console() -> void:
+	_console_bg = TextureRect.new()
+	_console_bg.name = "ConsoleBg"
+	_console_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_console_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_console_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	var abs_path := ProjectSettings.globalize_path("res://" + CONSOLE_TEX_PATH)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.new()
+		var loaded: Image = img.load_from_file(abs_path)
+		if loaded != null and not loaded.is_empty():
+			_console_bg.texture = ImageTexture.create_from_image(loaded)
+		else:
+			push_warning("RageSpace: Cockpit-Konsole: ui2.png leer/beschaedigt.")
+	else:
+		push_warning("RageSpace: Cockpit-Konsole: %s fehlt." % CONSOLE_TEX_PATH)
+	_root.add_child(_console_bg)
+	_console_bg.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+
+
+## Viewport-Resize: Konsolenhoehe aus dem Textur-Aspekt, Rack-Platten und
+## Velocity-Zentrum 1:1 auf das Textur-Bild transformiert.
+func _on_root_resized() -> void:
+	if _root == null or _console_bg == null:
+		return
+	_console_h = _root.size.x * TEX_H / TEX_W
+	_console_bg.offset_top = -_console_h
+	_console_bg.offset_bottom = 0.0
+	var tex_scale := _root.size.x / TEX_W
+	var band_from_bottom := _console_h * (1.0 - 640.0 / TEX_H)
+	_center_box.offset_top = -band_from_bottom - 84.0
+	_center_box.offset_bottom = -band_from_bottom - 8.0
+	for i in _slot_plates.size():
+		var rect: Rect2 = SLOT_RECTS[i]
+		_slot_plates[i].position = Vector2(
+			rect.position.x * tex_scale,
+			(_root.size.y - _console_h) + rect.position.y * tex_scale
+		)
+		_slot_plates[i].size = Vector2(rect.size.x * tex_scale, rect.size.y * tex_scale)
+
+
+## Fuenf Zustands-Balken: SHO/ARM/HUL links, PWR/SYS rechts (ROADMAP 6.7).
+func _build_bars() -> void:
+	_bar_column(["shield", "armor", "hull"], 0, 24.0, -150.0, 236.0, -40.0)
+	_bar_column(["power", "systems"], 1, -236.0, -116.0, -24.0, -40.0)
+
+
+func _bar_column(keys: Array, side: int, off_left: float, off_top: float, off_right: float, off_bottom: float) -> void:
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 6)
+	_root.add_child(box)
+	box.anchor_top = 1.0
+	box.anchor_bottom = 1.0
+	if side == 0:
+		box.anchor_left = 0.0
+		box.anchor_right = 0.0
+	else:
+		box.anchor_left = 1.0
+		box.anchor_right = 1.0
+	box.offset_left = off_left
+	box.offset_top = off_top
+	box.offset_right = off_right
+	box.offset_bottom = off_bottom
+	for key in keys:
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_theme_constant_override("separation", 8)
+		box.add_child(row)
+		var label := _make_label(LOCALES.t("hud.bar_" + key), ACCENT2, 13)
+		label.custom_minimum_size = Vector2(44, 0)
+		row.add_child(label)
+		var bar := TextureProgressBar.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.custom_minimum_size = Vector2(150, 12)
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(bar)
+		_bars[key] = {"bar": bar, "label": label, "segments": 0}
+
+
+## Sechs Alignments-Platten 1:1 auf die Konsolen-Slots von ui2.png
+## (gemessene SLOT_RECTS, Position/Size in _on_root_resized).
+func _build_rack() -> void:
+	for _rect in SLOT_RECTS:
+		var plate := Panel.new()
+		plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(PANEL_FILL.r, PANEL_FILL.g, PANEL_FILL.b, 0.22)
+		sb.border_color = GLOW2
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(3)
+		plate.add_theme_stylebox_override("panel", sb)
+		_root.add_child(plate)
+		_slot_plates.append(plate)
+
+
+func _build_center() -> void:
+	_center_box = VBoxContainer.new()
+	_center_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_root.add_child(_center_box)
+	_center_box.anchor_left = 0.5
+	_center_box.anchor_right = 0.5
+	_center_box.anchor_top = 1.0
+	_center_box.anchor_bottom = 1.0
+	_center_box.offset_left = -220.0
+	_center_box.offset_right = 220.0
+	_vel_label = _make_label("", TEXT_C, 22)
+	_vel_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_center_box.add_child(_vel_label)
+	_thrust_label = _make_label("", ACCENT2, 15)
+	_thrust_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_center_box.add_child(_thrust_label)
+
+
+## Target-Sensors-Panel oben links (prozedural, StyleBoxFlat).
+func _build_sensors() -> void:
+	var panel := PanelContainer.new()
+	panel.name = "SensorsPanel"
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = PANEL_FILL
+	sb.border_color = ACCENT
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(4)
+	sb.set_content_margin_all(10.0)
+	panel.add_theme_stylebox_override("panel", sb)
+	_root.add_child(panel)
+	panel.anchor_top = 0.0
+	panel.anchor_bottom = 0.0
+	panel.anchor_left = 0.0
+	panel.anchor_right = 0.0
+	panel.offset_left = 24.0
+	panel.offset_top = 24.0
+	panel.offset_right = 320.0
+	panel.offset_bottom = 268.0
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 4)
+	panel.add_child(box)
+	_sensors["header"] = _make_label(LOCALES.t("hud.sensors_header"), ACCENT2, 15)
+	box.add_child(_sensors["header"])
+	for spec in [["name", 14], ["type", 13], ["dist", 13], ["speed", 13]]:
+		var label := _make_label("", TEXT_C, int(spec[1]))
+		box.add_child(label)
+		_sensors[spec[0]] = label
+		_sensor_hidden.append(label)
+	_sensors["none"] = _make_label(LOCALES.t("hud.sensors_none"), WARN, 13)
+	box.add_child(_sensors["none"])
+	for key in ["shield", "hull"]:
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_theme_constant_override("separation", 6)
+		box.add_child(row)
+		var label := _make_label(LOCALES.t("hud.bar_" + key), ACCENT2, 11)
+		row.add_child(label)
+		_sensor_bars[key + "_label"] = label
+		var bar := TextureProgressBar.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.custom_minimum_size = Vector2(180, 8)
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(bar)
+		_sensor_hidden.append(row)
+		_sensor_bars[key] = {"bar": bar, "label": label, "segments": 0}
+
+
+func _make_label(text: String, color: Color, font_px: int) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_color_override("font_color", color)
+	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	label.add_theme_constant_override("outline_size", 3)
+	label.add_theme_font_size_override("font_size", font_px)
+	return label
+
+
+## Segment-Texturen je Balken: Hintergrund (gedimmter Tint) + Fuellung
+## (weiss, tint_progress faerbt); 8-px-Zellen mit 2 px durchsichtigem Spalt
+## => Steps-Look. Cache pro Schluessel+Segmentzahl (Snapshot kommt 30 Hz).
+func _bar_textures(key: String, segments: int, tint: Color) -> Array:
+	var cache_key := "%s:%d" % [key, segments]
+	if _tex_cache.has(cache_key):
+		return _tex_cache[cache_key]
+	var cell := 8
+	var width := segments * cell
+	var bg := Image.create_empty(width, 10, false, Image.FORMAT_RGBA8)
+	var fg := Image.create_empty(width, 10, false, Image.FORMAT_RGBA8)
+	var dim: Color = tint.darkened(0.65)
+	dim.a = 0.45
+	bg.fill(dim)
+	fg.fill(Color(1, 1, 1, 1))
+	for i in range(1, segments):
+		for x in range(i * cell - 2, i * cell):
+			for y in range(10):
+				bg.set_pixel(x, y, Color(dim.r, dim.g, dim.b, 0))
+				fg.set_pixel(x, y, Color(1, 1, 1, 0))
+	var result := [ImageTexture.create_from_image(bg), ImageTexture.create_from_image(fg)]
+	_tex_cache[cache_key] = result
+	return result
+
+
+func _configure_bar(key: String, state: Dictionary, segments: int, tint: Color) -> void:
+	if int(state.get("segments", 0)) == segments:
+		return
+	var texes: Array = _bar_textures(key, segments, tint)
+	state["bar"].texture_under = texes[0]
+	state["bar"].texture_progress = texes[1]
+	state["bar"].tint_progress = tint
+	state["segments"] = segments
+
+
+## Steps-Quantisierung im Code (Value rastet auf Segmentgrenzen ein).
+func _apply_bar(state: Dictionary, fraction: float) -> void:
+	var bar: TextureProgressBar = state["bar"]
+	var segments := maxi(int(state.get("segments", 0)), MIN_SEGMENTS)
+	var stepped := clampf(floorf(clampf(fraction, 0.0, 1.0) * float(segments)) / float(segments), 0.0, 1.0)
+	bar.value = stepped * 100.0
+
+
+func _segments_for(max_hp: float) -> int:
+	if max_hp <= 0.0:
+		return MIN_SEGMENTS
+	return clampi(int(round(max_hp / HP_PER_SEGMENT)), MIN_SEGMENTS, MAX_SEGMENTS)
+
+
+func _hp_fraction(entry: Dictionary, hp_key: String, max_key: String) -> float:
+	var max_hp := float(entry.get(max_key, 0.0))
+	if max_hp <= 0.0:
+		return 0.0
+	return clampf(float(entry.get(hp_key, 0.0)) / max_hp, 0.0, 1.0)
+
+
+## Statische Locale-Texte neu setzen (Sprachwechsel live, wie fitting).
+func _refresh_static() -> void:
+	_sensors["header"].text = LOCALES.t("hud.sensors_header")
+	_sensors["none"].text = LOCALES.t("hud.sensors_none")
+	for key in _bars:
+		_bars[key]["label"].text = LOCALES.t("hud.bar_" + key)
+	for key in ["shield", "hull"]:
+		_sensor_bars[key + "_label"].text = LOCALES.t("hud.bar_" + key)
+
+
+## main.gd speist pro WorldSnapshot (30 Hz): eigene Balken, Zentrum und
+## Sensors-Panel; `throttle` ist der lokale Schub-Spiegel (W/S).
+func feed_snapshot(snapshot: Dictionary, own_entity_id: int, throttle: float) -> void:
+	_throttle = throttle
+	_refresh_static()
+	var ships: Array = snapshot.get("ships", [])
+	var own: Dictionary = _find_ship(ships, own_entity_id)
+	if own.is_empty():
+		_clear_sensors()
+		return
+	_update_own_bars(own)
+	_update_center(own)
+	var target: Dictionary = _find_ship(ships, int(snapshot.get("locked_target", -1)))
+	if target.is_empty():
+		_clear_sensors()
+	else:
+		_update_sensors(target, own)
+
+func _find_ship(ships: Array, entity_id: int) -> Dictionary:
+	for entry in ships:
+		if int(entry.get("entity_id", -1)) == entity_id:
+			return entry
+	return {}
+
+func _update_own_bars(own: Dictionary) -> void:
+	_configure_bar("shield", _bars["shield"], _segments_for(float(own.get("max_shield_hp", 0.0))), ACCENT)
+	_configure_bar("armor", _bars["armor"], _segments_for(float(own.get("max_armor_hp", 0.0))), GLOW2)
+	_configure_bar("hull", _bars["hull"], _segments_for(float(own.get("max_hull_hp", 0.0))), GOOD)
+	_configure_bar("power", _bars["power"], 8, ACCENT2)
+	_configure_bar("systems", _bars["systems"], 4, TEXT_C)
+	_apply_bar(_bars["shield"], _hp_fraction(own, "shield_hp", "max_shield_hp"))
+	_apply_bar(_bars["armor"], _hp_fraction(own, "armor_hp", "max_armor_hp"))
+	_hull_frac = _hp_fraction(own, "hull_hp", "max_hull_hp")
+	_apply_bar(_bars["hull"], _hull_frac)
+	_apply_bar(_bars["power"], absf(_throttle))
+	_apply_bar(_bars["systems"], clampf(float(own.get("cruise_state", 0)) / 4.0, 0.0, 1.0))
+
+func _update_center(own: Dictionary) -> void:
+	var velocity: Vector3 = own.get("velocity", Vector3.ZERO)
+	_vel_label.text = "%s  %s" % [LOCALES.t("hud.velocity"), FORMAT_UTILS.format_speed(velocity.length())]
+	var phase := clampi(int(own.get("cruise_state", 0)), 0, 3)
+	_thrust_label.text = "%s %d %%  -  %s" % [LOCALES.t("hud.thrust"), int(round(absf(_throttle) * 100.0)), LOCALES.t("hud." + THRUST_STATUS_KEYS[phase])]
+
+func _update_sensors(target: Dictionary, own: Dictionary) -> void:
+	_sensors["none"].visible = false
+	for node in _sensor_hidden:
+		node.visible = true
+	_sensors["name"].text = str(target.get("ship_template_id", ""))
+	_sensors["type"].text = LOCALES.t("hud.sensors_type", [LOCALES.t("overview.type_ship")])
+	var own_pos: PackedFloat64Array = _to_f64(own.get("position", Vector3.ZERO))
+	var tgt_pos: PackedFloat64Array = _to_f64(target.get("position", Vector3.ZERO))
+	_sensors["dist"].text = LOCALES.t("hud.sensors_distance", [FORMAT_UTILS.format_distance(_quantize_distance(_distance_m(own_pos, tgt_pos)))])
+	var tv: Vector3 = target.get("velocity", Vector3.ZERO)
+	_sensors["speed"].text = LOCALES.t("hud.sensors_speed", [FORMAT_UTILS.format_speed(tv.length())])
+	_configure_bar("t_shield", _sensor_bars["shield"], _segments_for(float(target.get("max_shield_hp", 0.0))), ACCENT)
+	_configure_bar("t_hull", _sensor_bars["hull"], _segments_for(float(target.get("max_hull_hp", 0.0))), GOOD)
+	_apply_bar(_sensor_bars["shield"], _hp_fraction(target, "shield_hp", "max_shield_hp"))
+	_apply_bar(_sensor_bars["hull"], _hp_fraction(target, "hull_hp", "max_hull_hp"))
+
+func _clear_sensors() -> void:
+	_sensors["none"].visible = true
+	for node in _sensor_hidden:
+		node.visible = false
+
+## Verbindung getrennt (main._clear_ships): Balken auf null, Sensors leer.
+func reset() -> void:
+	for key in _bars:
+		_apply_bar(_bars[key], 0.0)
+	_hull_frac = -1.0
+	_bars["hull"]["bar"].modulate = Color.WHITE
+	_clear_sensors()
+	_vel_label.text = ""
+	_thrust_label.text = ""
+
+## Hull-Pulse unter 25 %: WARN x sin, Peak 1,3 (HDR ueber der Glow-
+## Schwelle 1,2 bei ACES) — Pattern wie procedural_structures.gd.
+func _process(delta: float) -> void:
+	if _hull_frac < 0.0 or _hull_frac >= HULL_PULSE_FRACTION:
+		_pulse_t = 0.0
+		_bars["hull"]["bar"].modulate = Color.WHITE
+		return
+	_pulse_t += delta
+	var k := 1.0 + (PULSE_PEAK - 1.0) * (0.5 + 0.5 * sin(TAU * PULSE_HZ * _pulse_t))
+	_bars["hull"]["bar"].modulate = WARN * k
+
+## Snapshot-Position (Vector3) als f64 — Zwei-Ebenen-Regel wie overview_model.gd.
+func _to_f64(v: Variant) -> PackedFloat64Array:
+	if v is Vector3:
+		var vec: Vector3 = v
+		return PackedFloat64Array([vec.x, vec.y, vec.z])
+	return PackedFloat64Array([0.0, 0.0, 0.0])
+
+func _distance_m(a: PackedFloat64Array, b: PackedFloat64Array) -> float:
+	var dx := float(a[0]) - float(b[0])
+	var dy := float(a[1]) - float(b[1])
+	var dz := float(a[2]) - float(b[2])
+	return sqrt(dx * dx + dy * dy + dz * dz)
+
+## Quantisiert auf die Anzeige-Stufen (50 m unter 10 km, 5 km darueber).
+func _quantize_distance(meters: float) -> float:
+	if meters < FORMAT_UTILS.KM_THRESHOLD_M:
+		return floorf(meters / QUANTUM_NEAR_M) * QUANTUM_NEAR_M
+	return floorf(meters / QUANTUM_FAR_M) * QUANTUM_FAR_M

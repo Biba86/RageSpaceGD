@@ -1,0 +1,67 @@
+extends RefCounted
+## Built-in Cockpit-HUD-Texte (Prompt 6.7, v0.1.6.12) — Fallback-Tabelle,
+## falls die Basis-JSONs (`assets_data/locales/*.json`) fehlen/defekt sind.
+## locales.gd merged diese Tabelle NACH den JSON-Tabellen (Muster wie
+## overview_locale_fallback.gd, Prompt 6.6). WICHTIG: Das Merge ueberschreibt
+## (merge(..., true)) — die Werte hier MUSS die JSON-Paritaet behalten
+## (Selbst-Test prueft das), sonst laeuft die Fallback-Kopie ins Leere.
+##
+## Kein `class_name` (headless-freundlich, gleiches Muster wie locales.gd).
+
+## Einmalige Kopie pro Sprache (wird von locales.gd per merge gefuettert).
+static var _applied: Dictionary = {}
+
+const TABLES := {
+	"de": {
+		"hud.bar_armor": "ARM",
+		"hud.bar_hull": "HUL",
+		"hud.bar_power": "PWR",
+		"hud.bar_shield": "SHO",
+		"hud.bar_systems": "SYS",
+		"hud.sensors_distance": "Distanz: %s",
+		"hud.sensors_header": "ZIELSENSOREN",
+		"hud.sensors_none": "Kein Ziel gesperrt",
+		"hud.sensors_speed": "Tempo: %s",
+		"hud.sensors_type": "Typ: %s",
+		"hud.speed_au": "%.2f AU/s",
+		"hud.speed_km": "%.1f km/s",
+		"hud.speed_m": "%.0f m/s",
+		"hud.thrust": "Schub",
+		"hud.thrust_active": "aktiv",
+		"hud.thrust_cooldown": "lädt ab",
+		"hud.thrust_ready": "bereit",
+		"hud.thrust_spool": "lädt auf",
+		"hud.velocity": "Tempo",
+	},
+	"en": {
+		"hud.bar_armor": "ARM",
+		"hud.bar_hull": "HUL",
+		"hud.bar_power": "PWR",
+		"hud.bar_shield": "SHD",
+		"hud.bar_systems": "SYS",
+		"hud.sensors_distance": "Distance: %s",
+		"hud.sensors_header": "TARGET SENSORS",
+		"hud.sensors_none": "No target locked",
+		"hud.sensors_speed": "Speed: %s",
+		"hud.sensors_type": "Type: %s",
+		"hud.speed_au": "%.2f AU/s",
+		"hud.speed_km": "%.1f km/s",
+		"hud.speed_m": "%.0f m/s",
+		"hud.thrust": "Thrust",
+		"hud.thrust_active": "active",
+		"hud.thrust_cooldown": "spooling down",
+		"hud.thrust_ready": "ready",
+		"hud.thrust_spool": "spooling up",
+		"hud.velocity": "Velocity",
+	},
+}
+
+
+## Merged die Fallback-Texte der aktiven Sprache in `table` (Ueberschreiben
+## erlaubt — die JSON-Keys existieren normalerweise nicht).
+static func apply_for(lang: String, table: Dictionary) -> void:
+	if not _applied.has(lang):
+		var fallback: Dictionary = TABLES.get(lang, {})
+		if not fallback.is_empty():
+			table.merge(fallback, true)
+			_applied[lang] = true

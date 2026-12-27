@@ -27,12 +27,15 @@ extends RefCounted
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie locales.gd).
 
 const LOCALES := preload("res://scripts/locales.gd")
-
-const AU_M := 149_597_870_700.0
+## v0.1.6.12 (Prompt 6.7): Einheiten-Formatierung lebt jetzt in
+## format_utils.gd (Dateilimit 450; geteilt mit cockpit_hud.gd). Re-Export
+## haelt den Selbst-Test (unten) und overview_panel.gd unveraendert.
+const FORMAT_UTILS := preload("res://scripts/format_utils.gd")
+const AU_M := FORMAT_UTILS.AU_M
 ## Untergrenze fuer das AU-Format: 0,1 AU (ROADMAP 6.6).
-const AU_THRESHOLD_M := 0.1 * AU_M
+const AU_THRESHOLD_M := FORMAT_UTILS.AU_THRESHOLD_M
 ## Untergrenze fuer das km-Format (darunter Meter).
-const KM_THRESHOLD_M := 10_000.0
+const KM_THRESHOLD_M := FORMAT_UTILS.KM_THRESHOLD_M
 
 ## Unter dieser Distanz bietet das Kontextmenue die "im Grid"-Aktionen
 ## (Approach/Orbit/Keep/Jump/Dock), darueber die Warp-Aktionen.
@@ -192,13 +195,10 @@ func _quantize_distance(meters: float) -> float:
 	return floor(meters / QUANTUM_FAR_M) * QUANTUM_FAR_M
 
 
-## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m.
+## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m. Delegiert an
+## format_utils.gd (6.7-Extraktion wegen des 450-Zeilen-Limits).
 func format_distance(meters: float) -> String:
-	if meters >= AU_THRESHOLD_M:
-		return LOCALES.t("overview.dist_au", [meters / AU_M])
-	if meters >= KM_THRESHOLD_M:
-		return LOCALES.t("overview.dist_km", [meters / 1000.0])
-	return LOCALES.t("overview.dist_m", [meters])
+	return FORMAT_UTILS.format_distance(meters)
 
 
 ## True, wenn die Zeile unterhalb der Grid-Menu-Schwelle liegt (Kontext-
