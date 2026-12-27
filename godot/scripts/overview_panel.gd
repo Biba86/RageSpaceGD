@@ -5,7 +5,8 @@ extends Control
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
 ## fitting_window.gd -> fitting_module_list.gd). Die Fenster-Chrome
 ## (Drag-Leiste, Pin/Close-Overlay ueber den eingebrannten Icons, Resize-
-## Grip) lebt in scripts/overview_window_chrome.gd (Nacharbeit 6.6).
+## Grip, Default-Platzierung + Pin-Fix-State) lebt in
+## scripts/overview_window_chrome.gd (Nacharbeit 6.6 / 6.6b).
 ##
 ## Daten: overview_model.gd (Zeilen/Distanzen/Filter/Bookmarks), gespiest
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
@@ -34,8 +35,9 @@ const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_ch
 
 ## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass matcht das Crop-
 ## Aspekt (561:607 = gemessene Alpha-BBox) — kein Letterboxing, keine
-## Verzerrung bei STRETCH_SCALE. PANEL_W/PANEL_H sind nur die Startgroesse;
-## die live Groesse (+ Clamp/Resize) owns die Fenster-Chrome (v0.1.6.10).
+## Verzerrung bei STRETCH_SCALE. PANEL_W/PANEL_H sind die Start- und
+## Default-Groesse (v0.1.6.11: Default-Platzierung); die live Groesse
+## (+ Clamp/Resize/Fix-State) owns die Fenster-Chrome (v0.1.6.10/6.11).
 const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
 const FRAME_REGION := Rect2(392.0, 75.0, 561.0, 607.0)
 const PANEL_W := 500.0
@@ -92,8 +94,12 @@ func _ready() -> void:
 	if OS.get_environment("RAGESPACE_OVERVIEW_SELFTEST") != "":
 		if _model.self_test() != 0:
 			push_warning("RageSpace: Overview-Selftest fehlgeschlagen.")
-		if _window_chrome != null and _window_chrome.self_test() != 0:
-			push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
+		if _window_chrome != null:
+			# Chrome-Selftest ist eine Coroutine (wartet Frames, damit
+			# global_position nach dem Layout valide ist; 6.11).
+			var chrome_errors: int = await _window_chrome.self_test()
+			if chrome_errors != 0:
+				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
 		open_window()
 		close_window()
 
@@ -124,6 +130,12 @@ func _feed_model() -> void:
 
 func open_window() -> void:
 	visible = true
+	# Platzierung beim Oeffnen (Prompt 6.11 Pkt. 5): Pin => Fix-State
+	# (Viewport-% -> px), sonst Default-Formel (rechts 1 % / oben 10 %,
+	# 500x541). Manuelle Geometrie der letzten Oeffnung endet hier; die
+	# Geometrie owns die Fenster-Chrome.
+	if _window_chrome != null:
+		_window_chrome.apply_open_geometry()
 	_feed_model()
 	_refresh()
 
