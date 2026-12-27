@@ -14,7 +14,7 @@ extends RefCounted
 ##     UI-Sprache, ...).
 ##
 ## Freelancer-Defaults: Leertaste = Maus-Flug, G+LMB = Feuer, B+M = Bergbau,
-## Shift+W = Cruise, T/Y = Ziel, I/Tab = Fitting, W/S = Schub, X = Engine-Kill,
+## Shift+W = Cruise, T/Y = Ziel, I/Tab = Fitting, O = Uebersicht, W/S = Schub, X = Engine-Kill,
 ## A/D = Seite, R/F = hoch/runter, Q/E = Roll, Pfeile = Nick/Gier.
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie ship.gd).
@@ -33,6 +33,7 @@ const ACTIONS := [
 	"target_nearest",
 	"target_next",
 	"toggle_fitting",
+	"overview",
 	"throttle_up",
 	"throttle_down",
 	"engine_kill",
@@ -251,6 +252,7 @@ static func _default_bindings() -> Dictionary:
 	b["target_nearest"] = [_key(KEY_T)]
 	b["target_next"] = [_key(KEY_Y)]
 	b["toggle_fitting"] = [_key(KEY_I), _key(KEY_TAB)]
+	b["overview"] = [_key(KEY_O)]
 	b["throttle_up"] = [_key(KEY_W)]
 	b["throttle_down"] = [_key(KEY_S)]
 	b["engine_kill"] = [_key(KEY_X)]

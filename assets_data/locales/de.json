@@ -71,6 +71,7 @@
   "controls.action.target_nearest": "Nächstes Ziel sperren",
   "controls.action.target_next": "Ziel wechseln",
   "controls.action.toggle_fitting": "Fitting-Fenster",
+  "controls.action.overview": "Übersichts-Panel",
   "controls.action.throttle_up": "Schub erhöhen",
   "controls.action.throttle_down": "Schub verringern",
   "controls.action.engine_kill": "Engine-Kill (Schub 0)",

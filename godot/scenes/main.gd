@@ -1,7 +1,8 @@
 extends Node3D
 ## Client-Einstiegspunkt (Prompt 3.3, v0.3.2; v0.4.2 = Prompt 4.3;
 ## v0.5.4 = Prompt 5.5 Freelancer-Steuerung; v0.1.5.5 = Prompt 5.6
-## Lokalisierung DE/EN; v0.1.6.7 = Prompt 6.6 Uebersichts-Panel):
+## Lokalisierung DE/EN; v0.1.6.7 = Prompt 6.6 Uebersichts-Panel;
+## v0.1.6.8 = Nacharbeit 6.6: O-Taste als rebinding-faehige Input-Aktion):
 ## startet beim Spielstart den dedizierten Server ueber den ServerLauncher,
 ## verbindet sich mit Retry-Logik, visualisiert die 30-Hz-World-Snapshots
 ## als 3D-Szene (Sternenhimmel, Verfolgekamera, Platzhalter-Schiffe aus
@@ -388,6 +389,17 @@ func _handle_gameplay_actions() -> void:
 		_toggle_fitting_window()
 	if fitting_window.visible:
 		return
+	# v0.1.6.8 (Nacharbeit zu Prompt 6.6): "O" toggelt das Uebersichts-Panel
+	# als echte, rebinding-faehige Input-Aktion (Polling-Muster wie
+	# toggle_fitting). Die Guards oben haben Steuerungs-Menue und
+	# Fitting-Fenster bereits ausgefiltert; beim Oeffnen wird der Maus-Flug
+	# beendet (wie beim Oeffnen des Steuerungs-Menues).
+	if CONTROLS.is_action_just_pressed("overview"):
+		if overview_panel.visible:
+			overview_panel.close_window()
+		else:
+			_set_mouse_flight(false)
+			overview_panel.open_window()
 	if CONTROLS.is_action_just_pressed("toggle_mouse_flight"):
 		_set_mouse_flight(not _mouse_flight_active)
 	if CONTROLS.is_action_just_pressed("target_nearest"):
@@ -1033,16 +1045,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif overview_panel.visible:
 					overview_panel.close_window()
 		return
-	# v0.1.6.7 (Prompt 6.6): "O" toggelt das Uebersichts-Panel (non-modal;
-	# ESC schliesst es als letzter Rang).
-	if event is InputEventKey and event.pressed and not event.echo:
-		if (event as InputEventKey).keycode == KEY_O:
-			if overview_panel.visible:
-				overview_panel.close_window()
-			else:
-				overview_panel.open_window()
-			get_viewport().set_input_as_handled()
-			return
 	# Das (modale) Fitting-Fenster frisst die Maus ohnehin ueber sein
 	# GUI; hier zusaetzlich absichernd keine Flug-/Kamera-Steuerung.
 	if fitting_window.visible:

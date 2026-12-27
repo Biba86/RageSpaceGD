@@ -71,6 +71,7 @@
   "controls.action.target_nearest": "Lock nearest target",
   "controls.action.target_next": "Switch target",
   "controls.action.toggle_fitting": "Fitting window",
+  "controls.action.overview": "Overview panel",
   "controls.action.throttle_up": "Increase throttle",
   "controls.action.throttle_down": "Decrease throttle",
   "controls.action.engine_kill": "Engine kill (throttle 0)",
