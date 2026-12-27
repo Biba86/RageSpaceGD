@@ -72,8 +72,9 @@ const SPACE_STRUCTURE_RENDERER_SCRIPT: GDScript = preload("res://scripts/space_s
 ## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel + 3D-Ziel-Brackets.
 const OVERVIEW_PANEL_SCRIPT: GDScript = preload("res://scripts/overview_panel.gd")
 const SPACE_BRACKETS_SCRIPT: GDScript = preload("res://scripts/space_brackets.gd")
-## v0.1.6.12 (Prompt 6.7): Cockpit-HUD - prozedurales Geruest ueber
-## assets_data/ui/hud/ui2.png.
+## v0.1.6.12 (Prompt 6.7): Cockpit-HUD-Kern; v0.1.6.13 (Prompt 6.13):
+## Vektor-Konsole res://assets/ui/hud_console.svg statt ui2.png, Sensors-
+## Panel + Selbst-Test in eigenen Dateien (cockpit_sensors/selftest.gd).
 const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
