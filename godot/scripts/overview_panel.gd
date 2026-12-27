@@ -3,7 +3,9 @@ extends Control
 ## Zieluebersicht: Filter-Tabs, sortierbare Spalten, Auswahl-Box,
 ## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
-## fitting_window.gd -> fitting_module_list.gd).
+## fitting_window.gd -> fitting_module_list.gd). Die Fenster-Chrome
+## (Drag-Leiste, Pin/Close-Overlay ueber den eingebrannten Icons, Resize-
+## Grip) lebt in scripts/overview_window_chrome.gd (Nacharbeit 6.6).
 ##
 ## Daten: overview_model.gd (Zeilen/Distanzen/Filter/Bookmarks), gespiest
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
@@ -28,10 +30,12 @@ extends Control
 const LOCALES := preload("res://scripts/locales.gd")
 const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
+const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_chrome.gd")
 
 ## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass matcht das Crop-
 ## Aspekt (561:607 = gemessene Alpha-BBox) — kein Letterboxing, keine
-## Verzerrung bei STRETCH_SCALE.
+## Verzerrung bei STRETCH_SCALE. PANEL_W/PANEL_H sind nur die Startgroesse;
+## die live Groesse (+ Clamp/Resize) owns die Fenster-Chrome (v0.1.6.10).
 const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
 const FRAME_REGION := Rect2(392.0, 75.0, 561.0, 607.0)
 const PANEL_W := 500.0
@@ -53,6 +57,8 @@ const HEADER_COLUMNS := [
 var _network: Node = null
 var _model = OVERVIEW_MODEL_SCRIPT.new()
 var _row_list
+## Fenster-Chrome (Drag/Pin/Close/Resize) — wird in _build_ui erzeugt.
+var _window_chrome = null
 ## Zuletzt empfangener Snapshot ( fuer Re-Feed beim Oeffnen des Panels).
 var _snapshot: Dictionary = {}
 var _own_entity_id: int = -1
@@ -86,6 +92,8 @@ func _ready() -> void:
 	if OS.get_environment("RAGESPACE_OVERVIEW_SELFTEST") != "":
 		if _model.self_test() != 0:
 			push_warning("RageSpace: Overview-Selftest fehlgeschlagen.")
+		if _window_chrome != null and _window_chrome.self_test() != 0:
+			push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
 		open_window()
 		close_window()
 
@@ -255,9 +263,10 @@ func _build_ui() -> void:
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
-	# Titelzeile: lokalisierter Titel + funktionierender Schliessen-Knopf.
-	# Im Asset-Pfad zeigt der eingebrannte Balken "OVERVIEW" — der eigene
-	# Titel bleibt dort verborgen, der Close-Knopf bleibt-functional.
+	# Titelzeile: nur lokalisierter Titel (v0.1.6.10: der programmatische
+	# "X"-Knopf ist entfernt — im Asset-Pfad sitzt der funktionierende ✕
+	# als Overlay-Button der Fenster-Chrome ueber dem eingebrannten Icon;
+	# ESC/O schliessen weiterhin).
 	var title_row := HBoxContainer.new()
 	_title_label = Label.new()
 	_title_label.text = LOCALES.t("overview.title")
@@ -265,10 +274,6 @@ func _build_ui() -> void:
 	_title_label.add_theme_font_size_override("font_size", 16)
 	_title_label.visible = not asset_path
 	title_row.add_child(_title_label)
-	var close_button := Button.new()
-	close_button.text = "X"
-	close_button.pressed.connect(close_window)
-	title_row.add_child(close_button)
 	vbox.add_child(title_row)
 	# Filter-Tabs (exklusive Gruppe).
 	var tab_row := HBoxContainer.new()
@@ -322,6 +327,12 @@ func _build_ui() -> void:
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
+	# Fenster-Chrome (v0.1.6.10): Drag-Leiste, Pin/Close-Overlay ueber den
+	# eingebrannten Icons, Resize-Grip — zuletzt erzeugt, damit sie ueber
+	# dem Content liegen (Input-Prioritaet).
+	_window_chrome = OVERVIEW_WINDOW_CHROME_SCRIPT.new()
+	_panel_box.add_child(_window_chrome)
+	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 100 if asset_path else 12, asset_path)
 
 
 # ---------------------------------------------------------------------------

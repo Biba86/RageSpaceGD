@@ -6,15 +6,25 @@ extends VBoxContainer
 ## Abhaengigen Aktionen (ROADMAP 6.6: im Grid Approach/Orbit/Keep/Jump/
 ## Dock, darueber Warp/Align; Live nur Ziel-Lock + Bookmarks).
 ##
+## v0.1.6.10: feste Spaltenbreiten (Name ist die einzige expandierende
+## Spalte, clip_text verhindert Ueberstehung ueber den Rahmen) und
+## In-Place-Refresh (Zeilenknoten werden pro row_id wiederverwendet, nur
+## Label-Texte aktualisiert, Reihenfolge per move_child korrigiert — kein
+## Free/Rebuild pro 30-Hz-Snapshot mehr => kein Flackern).
+##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie
 ## fitting_module_list.gd / fitting_slot.gd).
 
 const LOCALES := preload("res://scripts/locales.gd")
 const MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 
-## Spaltenbreiten (px) fuer Zeilen.
-const COL_DIST_W := 92.0
-const COL_SPEED_W := 74.0
+## Spaltenbreiten (px) fuer Zeilen: fest + Name als einzige expandierende
+## Spalte; Summe der Fixspalten (~244 + 4x4 Separation) bleibt innerhalb
+## der Frame-Innenbreite (~448 px) — kein Ueberstehen mehr (v0.1.6.10).
+const COL_GLYPH_W := 20.0
+const COL_DIST_W := 96.0
+const COL_TYPE_W := 72.0
+const COL_SPEED_W := 56.0
 
 ## Zeilen-Glyphe je Art (Fallback fuer unbekannte Arten: "?").
 const GLYPHS := {
@@ -41,7 +51,8 @@ var _panel = null
 var _model = null
 ## Leer-Hinweis-Label des Panels (sichtbar, wenn keine Zeile uebrig ist).
 var _empty_label: Label = null
-## Zeilen-ID -> Zeilenknoten ( fuer Auswahl-Hervorhebung).
+## Zeilen-ID -> Knoten-Dict {"panel", "glyph", "dist", "name", "type",
+## "speed"} — Wiederverwendung beim In-Place-Refresh + Auswahl-Hervorhebung.
 var _row_nodes: Dictionary = {}
 ## Zeile, fuer die das Kontextmenue geoeffnet wurde.
 var _menu_row: Dictionary = {}
@@ -58,14 +69,29 @@ func set_empty_label(label: Label) -> void:
 	_empty_label = label
 
 
-## Baut die Zeilenliste aus den Sichtzeilen des Modells neu auf.
+## In-Place-Refresh (v0.1.6.10): vorhandene Zeilenknoten pro row_id
+## wiederverwenden (nur Label-Texte aktualisieren), Reihenfolge per
+## move_child() korrigieren, nur unbekannte Zeilen neu bauen und
+## verschwundene freigeben — kein Free/Rebuild pro Snapshot (Flackern).
 func refresh() -> void:
-	for child in get_children():
-		remove_child(child)
-		child.free()
-	_row_nodes.clear()
+	var seen := {}
+	var index := 0
 	for row in _model.visible_rows:
-		add_child(_make_row_node(row))
+		var row_id := str(row.get("row_id", ""))
+		seen[row_id] = true
+		var nodes: Dictionary = _row_nodes.get(row_id, {})
+		if nodes.is_empty():
+			nodes = _make_row_nodes(row)
+			_row_nodes[row_id] = nodes
+			add_child(nodes["panel"])
+		_update_row_nodes(nodes, row)
+		if get_child_count() <= index or get_child(index) != nodes["panel"]:
+			move_child(nodes["panel"], index)
+		index += 1
+	for node_id in _row_nodes.keys():
+		if not seen.has(node_id):
+			_row_nodes[node_id]["panel"].free()
+			_row_nodes.erase(node_id)
 	if _empty_label != null:
 		_empty_label.visible = _model.visible_rows.is_empty()
 
@@ -73,53 +99,60 @@ func refresh() -> void:
 ## Auswahl-Hervorhebung der Zeilen (ruft das Panel bei jeder Auswahl).
 func style_selected(row_id: String) -> void:
 	for node_id in _row_nodes:
-		var panel: Control = _row_nodes[node_id]
+		var panel: Control = _row_nodes[node_id]["panel"]
 		panel.modulate = Color(0.55, 0.85, 1.0) if node_id == row_id else Color.WHITE
 
 
 ## Eine Zeile: Glyphe | Distanz | Name | Typ | Tempo. LMB waehlt,
-## RMB oeffnet das Kontextmenue; Hover pausiert den Re-Sort.
-func _make_row_node(row: Dictionary) -> Control:
+## RMB oeffnet das Kontextmenue; Hover pausiert den Re-Sort. Die Fixzellen
+## bekommen clip_text (v0.1.6.10: kein Ueberstehen ueber den Rahmen).
+func _make_row_nodes(row: Dictionary) -> Dictionary:
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	var row_id := str(row.get("row_id", ""))
-	panel.gui_input.connect(_on_row_input.bind(row))
+	panel.gui_input.connect(_on_row_input.bind(row_id))
 	panel.mouse_entered.connect(_panel._on_row_hover.bind(row_id))
 	panel.mouse_exited.connect(_panel._on_row_hover.bind(""))
 	var hbox := HBoxContainer.new()
 	panel.add_child(hbox)
-	var glyph := Label.new()
-	glyph.text = str(GLYPHS.get(str(row.get("kind", "")), "?"))
-	glyph.custom_minimum_size.x = 20.0
-	hbox.add_child(glyph)
-	var dist := Label.new()
-	dist.text = _model.format_distance(float(row.get("dist_m", 0.0)))
-	dist.custom_minimum_size.x = COL_DIST_W
-	dist.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hbox.add_child(dist)
+	var glyph := _make_cell(hbox, COL_GLYPH_W, false)
+	var dist := _make_cell(hbox, COL_DIST_W, true)
 	var name_label := Label.new()
-	name_label.text = str(row.get("name", ""))
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_label.clip_text = true
 	hbox.add_child(name_label)
-	var type_label := Label.new()
-	type_label.text = LOCALES.t("overview." + str(row.get("type_key", "type_bookmark")))
-	type_label.custom_minimum_size.x = 90.0
-	hbox.add_child(type_label)
-	var speed := Label.new()
+	var type_label := _make_cell(hbox, COL_TYPE_W, false)
+	var speed := _make_cell(hbox, COL_SPEED_W, true)
+	return {"panel": panel, "glyph": glyph, "dist": dist, "name": name_label, "type": type_label, "speed": speed}
+
+
+## Fixspalten-Zelle: feste Breite + clip_text + SHRINK_BEGIN, damit die
+## Zeile innerhalb des Rahmens bleibt (nur der Name expandiert).
+func _make_cell(hbox: HBoxContainer, width: float, right_aligned: bool) -> Label:
+	var label := Label.new()
+	label.custom_minimum_size.x = width
+	label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	label.clip_text = true
+	if right_aligned:
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hbox.add_child(label)
+	return label
+
+
+## Aktualisiert nur die Label-Texte einer vorhandenen Zeile (kein Rebuild).
+func _update_row_nodes(nodes: Dictionary, row: Dictionary) -> void:
+	nodes["glyph"].text = str(GLYPHS.get(str(row.get("kind", "")), "?"))
+	nodes["dist"].text = _model.format_distance(float(row.get("dist_m", 0.0)))
+	nodes["name"].text = str(row.get("name", ""))
+	nodes["type"].text = LOCALES.t("overview." + str(row.get("type_key", "type_bookmark")))
 	var speed_mps := float(row.get("speed_mps", -1.0))
 	if speed_mps < 0.0:
-		speed.text = LOCALES.t("overview.speed_static")
+		nodes["speed"].text = LOCALES.t("overview.speed_static")
 	else:
-		speed.text = "%.0f m/s" % speed_mps
-	speed.custom_minimum_size.x = COL_SPEED_W
-	speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hbox.add_child(speed)
-	_row_nodes[row_id] = panel
-	return panel
+		nodes["speed"].text = "%.0f m/s" % speed_mps
 
 
-func _on_row_input(event: InputEvent, row: Dictionary) -> void:
+func _on_row_input(event: InputEvent, row_id: String) -> void:
 	if not (event is InputEventMouseButton):
 		return
 	var button := event as InputEventMouseButton
@@ -127,13 +160,18 @@ func _on_row_input(event: InputEvent, row: Dictionary) -> void:
 		return
 	match button.button_index:
 		MOUSE_BUTTON_LEFT:
-			_model.select_row(str(row.get("row_id", "")))
+			_model.select_row(row_id)
 			_panel._refresh_selected()
 			if button.double_click:
 				print("RageSpace: Doppelklick — Standardaktion folgt mit einem spaeteren Prompt.")
 			accept_event()
 		MOUSE_BUTTON_RIGHT:
-			_open_context_menu(row)
+			# Zeile live nachschlagen (v0.1.6.10): kein veraltetes Dictionary
+			# mehr im Input-Handler gebunden. Expliziter Typ, weil _model
+			# ungetypt ist (:= kann von dort nicht inferieren).
+			var row: Dictionary = _model.row_by_id(row_id)
+			if not row.is_empty():
+				_open_context_menu(row)
 			accept_event()
 
 

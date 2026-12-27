@@ -40,8 +40,12 @@ const GRID_MENU_THRESHOLD_M := 150_000.0
 ## Jump/Dock-Gate (ROADMAP 6.6): nur unterhalb dieser Distanz angeboten.
 const DOCK_JUMP_GATE_M := 2_500.0
 
-## Mindest-Abstand zweier automatischer Re-Sorts (Anti-Jitter).
-const RESORT_INTERVAL_S := 0.5
+## Mindest-Abstand zweier automatischer Re-Sorts (Anti-Jitter; v0.1.6.10:
+## 0.5 s -> 2.0 s). Distanz-Quantisierung (50 m unter 10 km, 5 km darueber)
+## haelt formatierten Wert und Sortierordnung jitter-frei.
+const RESORT_INTERVAL_S := 2.0
+const QUANTUM_NEAR_M := 50.0
+const QUANTUM_FAR_M := 5_000.0
 
 ## Filter-Tabs (Reihenfolge = Anzeige im Panel).
 const FILTERS := ["all", "combat", "mining", "navigation", "bookmarks"]
@@ -68,6 +72,9 @@ var bookmarks: Array = []
 var _last_origin: PackedFloat64Array = PackedFloat64Array([0.0, 0.0, 0.0])
 
 var _last_sort_ms: int = 0
+## Anti-Jitter-Zustand (v0.1.6.10): quantisierte Distanz je Zeile (Gate) + letzte Sichtreihenfolge.
+var _sort_dists: Dictionary = {}
+var _order_index: Dictionary = {}
 
 
 ## Baut die Zeilen aus Snapshot + SpaceObjects neu auf; das eigene Schiff
@@ -162,7 +169,7 @@ func _make_row(
 		"name": display_name,
 		"type_key": "type_" + kind,
 		"pos_f64": pos_f64,
-		"dist_m": _distance_m(origin, pos_f64),
+		"dist_m": _quantize_distance(_distance_m(origin, pos_f64)),
 		"speed_mps": speed_mps,
 		"entity_id": entity_id,
 		"lockable": lockable,
@@ -175,6 +182,14 @@ func _distance_m(a: PackedFloat64Array, b: PackedFloat64Array) -> float:
 	var dy := float(a[1]) - float(b[1])
 	var dz := float(a[2]) - float(b[2])
 	return sqrt(dx * dx + dy * dy + dz * dz)
+
+
+## Quantisiert die Distanz auf die naechste Anzeige-Stufe (v0.1.6.10):
+## 50 m unter 10 km, 5 km darueber — Anti-Flicker fuer Werte und Ordnung.
+func _quantize_distance(meters: float) -> float:
+	if meters < KM_THRESHOLD_M:
+		return floor(meters / QUANTUM_NEAR_M) * QUANTUM_NEAR_M
+	return floor(meters / QUANTUM_FAR_M) * QUANTUM_FAR_M
 
 
 ## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m.
@@ -208,17 +223,58 @@ func _matches_filter(row: Dictionary) -> bool:
 
 
 ## Sichtbare Menge neu aufbauen; Sortieren nur wenn erlaubt (Anti-Jitter)
-## oder erzwungen (force_sort: Filter-/Sortier-Wechsel, erster Feed).
+## oder erzwungen (force_sort). Ohne Re-Sort bleibt die vorherige Sicht-
+## reihenfolge erhalten; ein Distanz-Re-Sort nur bei geaenderter
+## quantisierter Distanz (v0.1.6.10).
 func _rebuild_visible(force_sort: bool = false) -> void:
-	visible_rows = rows.filter(_matches_filter)
+	var filtered: Array = rows.filter(_matches_filter)
 	var now_ms := Time.get_ticks_msec()
 	var may_sort: bool = force_sort or (
 		not hover_paused and not menu_open
 		and now_ms - _last_sort_ms >= int(RESORT_INTERVAL_S * 1000.0)
+		and _sort_due()
 	)
-	if may_sort:
-		visible_rows.sort_custom(_row_less)
-		_last_sort_ms = now_ms
+	if not may_sort:
+		visible_rows = _keep_order(filtered)
+		return
+	filtered.sort_custom(_row_less)
+	_last_sort_ms = now_ms
+	_sort_dists.clear()
+	for row in filtered:
+		_sort_dists[str(row.get("row_id", ""))] = float(row.get("dist_m", 0.0))
+	visible_rows = filtered
+
+
+## True, wenn ein Re-Sort sich lohnt (v0.1.6.10): bei der Distanzspalte nur
+## bei geaenderter quantisierter Distanz (Differenzen sind immer Vielfache
+## der Quantisierung); fuer andere Spalten reicht das Intervall.
+func _sort_due() -> bool:
+	if sort_column != "dist_m":
+		return true
+	for row in rows:
+		var row_id := str(row.get("row_id", ""))
+		var dist := float(row.get("dist_m", 0.0))
+		if not _sort_dists.has(row_id) or float(_sort_dists[row_id]) != dist:
+			return true
+	return false
+
+
+## Erhaelt die vorherige Sichtreihenfolge (neue Zeilen ans Ende, Tie-Break
+## row_id) — kein Zurueckspringen in die Snapshot-Reihenfolge (v0.1.6.10).
+func _keep_order(filtered: Array) -> Array:
+	_order_index.clear()
+	for i in visible_rows.size():
+		_order_index[str(visible_rows[i].get("row_id", ""))] = i
+	filtered.sort_custom(_keep_order_less)
+	return filtered
+
+
+func _keep_order_less(a: Dictionary, b: Dictionary) -> bool:
+	var ia: int = _order_index.get(str(a.get("row_id", "")), 1 << 30)
+	var ib: int = _order_index.get(str(b.get("row_id", "")), 1 << 30)
+	if ia != ib:
+		return ia < ib
+	return str(a.get("row_id", "")) < str(b.get("row_id", ""))
 
 
 ## Stabiler Comparator: aktivierte Spalte (Tie-Break row_id lexikalisch).
@@ -252,6 +308,14 @@ func set_sort(column: String) -> void:
 
 func select_row(row_id: String) -> void:
 	selected_row_id = row_id
+
+
+## Zeile per ID (leer wenn nicht gefunden) — IDs statt veralteter Dictionaries (v0.1.6.10).
+func row_by_id(row_id: String) -> Dictionary:
+	for row in rows:
+		if str(row.get("row_id", "")) == row_id:
+			return row
+	return {}
 
 
 func set_hover(row_id: String) -> void:
@@ -313,6 +377,7 @@ func reset() -> void:
 	selected_row_id = ""
 	hover_paused = false
 	menu_open = false
+	_sort_dists.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +409,10 @@ func self_test() -> int:
 	errors += _check(format_distance(AU_THRESHOLD_M - 1.0).ends_with("km"), "km-Format unter 0,1 AU")
 	errors += _check(format_distance(KM_THRESHOLD_M).ends_with("km"), "km-Format an 10 km")
 	errors += _check(format_distance(9999.0).ends_with("m"), "m-Format unter 10 km")
+	# Distanz-Quantisierung (v0.1.6.10): 50-m-Schritte unter 10 km, 5 km darueber.
+	errors += _check(_quantize_distance(9_999.0) == 9_950.0, "Quantisierung 50 m")
+	errors += _check(_quantize_distance(11_942_047_600.0) == 11_942_045_000.0, "Quantisierung 5 km")
+	errors += _check(format_distance(_quantize_distance(9_900.0)) == format_distance(_quantize_distance(9_910.0)), "Jitter unterhalb der Quantisierungs-Schwelle")
 	# Filter-Zaehler.
 	set_filter("combat")
 	errors += _check(visible_rows.size() == 1, "Kampf-Filter = 1 Schiff")
