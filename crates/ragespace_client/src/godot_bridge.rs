@@ -689,19 +689,20 @@ impl INode for NetworkNode {
             let mut warp_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut hangar_results: Vec<(bool, Option<String>)> = Vec::new();
             if update_ok {
-                // v0.5.0 (Prompt 5.1): Snapshot trägt jetzt auch den
-                // Zonen-Kontext (system_id/zone_id) mit — der Broadcast
-                // ist zone-gefiltert.
+                // v0.1.6.6 (Prompt 6.4a): Snapshot trägt zusätzlich den
+                // Grid-Kontext (grid_id) mit — der Broadcast ist
+                // grid-gefiltert (objekt-abgeleitete AOI).
                 while let Some(ServerMessage::WorldSnapshot {
                     ships,
                     asteroids,
                     wrecks,
                     system_id,
                     zone_id,
+                    grid_id,
                     ..
                 }) = client.recv_world_snapshot()
                 {
-                    snapshots.push((system_id, zone_id, ships, asteroids, wrecks));
+                    snapshots.push((system_id, zone_id, grid_id, ships, asteroids, wrecks));
                 }
                 // `stats` (EffectiveShipStats bei Erfolg) bleibt bewusst
                 // unverbraucht: Die HP-/Fitting-Werte stehen im naechsten
@@ -766,13 +767,14 @@ impl INode for NetworkNode {
         //    `self.signals()` borrows `self` mutabel, das Argument
         //    duerfte dann nicht mehr auf Felder zugreifen.
         let locked_target = self.locked_target;
-        for (system_id, zone_id, ships, asteroids, wrecks) in snapshots {
+        for (system_id, zone_id, grid_id, ships, asteroids, wrecks) in snapshots {
             self.signals()
                 .world_snapshot_received()
                 // Dictionary hat ToGodot<Pass = ByRef> -> AsArg nur per Referenz.
                 .emit(&snapshot_dictionary(
                     &system_id,
                     &zone_id,
+                    &grid_id,
                     &ships,
                     &asteroids,
                     &wrecks,
@@ -817,7 +819,10 @@ impl INode for NetworkNode {
 ///   "system_id": String,
 ///   "zone_id": String,
 ///   // v0.5.0 (Prompt 5.1): System/Zone, deren Entities der Snapshot
-///   // traegt (der Server-Broadcast ist zone-gefiltert)
+///   // traegt (Sicht-Kontext)
+///   // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung des Snapshots —
+///   // objekt-abgeleitete AOI-Basis ("deepspace" = ohne Anker)
+///   "grid_id": String,
 ///   "ship_count": int,
 ///   "ships": [
 ///     {
@@ -854,7 +859,11 @@ impl INode for NetworkNode {
 /// Beute-Containers fuer GDScript sichtbar.
 ///
 /// v0.5.0 (Prompt 5.1): `system_id`/`zone_id` identifizieren die Zone,
-/// deren Entities der Snapshot traegt (zone-gefilterter Broadcast).
+/// deren Entities der Snapshot traegt (Sicht-Kontext).
+///
+/// v0.1.6.6 (Prompt 6.4a): `grid_id` ist die objekt-abgeleitete
+/// Grid-Zuordnung des Snapshots (AOI-Basis des Broadcasts);
+/// `"deepspace"` = kein Anker-Objekt in Reichweite.
 ///
 /// v0.1.5.6 (Prompt 5.7): `cruise_state` pro Schiff traegt die
 /// serverautoritaire Cruise-Engine-Phase (0=aus, 1=laedt, 2=aktiv,
@@ -868,6 +877,7 @@ impl INode for NetworkNode {
 fn snapshot_dictionary(
     system_id: &str,
     zone_id: &str,
+    grid_id: &str,
     ships: &[ShipSnapshot],
     asteroids: &[AsteroidSnapshot],
     wrecks: &[WreckSnapshot],
@@ -943,9 +953,11 @@ fn snapshot_dictionary(
     }
 
     let mut snapshot = VarDictionary::new();
-    // v0.5.0 (Prompt 5.1): Zonen-Kontext des Snapshots zuerst.
+    // v0.5.0 (Prompt 5.1): Zonen-Kontext des Snapshots zuerst;
+    // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung (AOI-Basis) danach.
     snapshot.set("system_id", system_id);
     snapshot.set("zone_id", zone_id);
+    snapshot.set("grid_id", grid_id);
     snapshot.set("ship_count", ships.len() as i64);
     snapshot.set("ships", &ship_entries);
     snapshot.set("asteroid_count", asteroids.len() as i64);

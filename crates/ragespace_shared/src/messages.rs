@@ -261,6 +261,10 @@ pub enum ServerMessage {
     /// v0.5.0 (Prompt 5.1, Teil B): Der Broadcast ist zone-
     /// gefiltert — die Listen enthalten nur die Entities der Zone des
     /// Empfängers; `system_id`/`zone_id` nennt die abgebildete Zone.
+    ///
+    /// v0.1.6.6 (Prompt 6.4a): Zusätzliches `grid_id` — die Listen
+    /// sind auf das objekt-abgeleitete Grid des Empfängers gefiltert
+    /// (AOI-Basis); die Zone bleibt System-/Sicht-Kontext.
     WorldSnapshot {
         /// Alle lebenden Schiffe.
         ships: Vec<ShipSnapshot>,
@@ -274,6 +278,11 @@ pub enum ServerMessage {
         /// v0.5.0 (Prompt 5.1): ID der Zone, deren Entities die
         /// Listen enthalten (z. B. `"sol_alpha_belt"`).
         zone_id: String,
+        /// v0.1.6.6 (Prompt 6.4a): ID des Grids, dem der Empfänger
+        /// aktuell zugeordnet ist (objekt-abgeleitet: Anker-Objekt-ID
+        /// wie `"sol_alpha_belt_2"` oder `"deepspace"`). Die
+        /// Snapshot-Listen sind auf dieses Grid gefiltert (AOI-Basis).
+        grid_id: String,
     },
     /// v0.4.0 (Prompt 4.1): Ergebnis der serverseitigen
     /// Fitting-Validierung (Antwort auf [`ClientMessage::UpdateFitting`]).
@@ -477,6 +486,8 @@ mod tests {
             // v0.5.0 (Prompt 5.1): Zone-angaben des Snapshots.
             system_id: "sol_alpha".to_string(),
             zone_id: "sol_alpha_belt".to_string(),
+            // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung des Empfängers.
+            grid_id: "sol_alpha_belt_2".to_string(),
         };
         let bytes =
             bincode::serialize(&msg).expect("Serialisierung von WorldSnapshot muss klappen");
@@ -513,6 +524,9 @@ mod tests {
             // Listen an — das geprüfte Präfix bleibt unverändert.
             system_id: "sol_alpha".to_string(),
             zone_id: "sol_alpha_belt".to_string(),
+            // v0.1.6.6 (Prompt 6.4a): grid_id hängt HINTER zone_id an
+            // (das geprüfte Wire-Präfix bleibt unverändert).
+            grid_id: "deepspace".to_string(),
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &1u32.to_le_bytes()); // Varianten-Index

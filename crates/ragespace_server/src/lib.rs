@@ -39,9 +39,17 @@
 //! Env-Override `RAGESPACE_WARP_MODE`); die zeitbasierte Warp-
 //! Verdrahtung (EVE-Warp-Mathematik aus `ragespace_shared::warp`)
 //! folgt mit Prompt 6.8.
+//!
+//! v0.1.6.6 (Prompt 6.4a): Das Modul [`grid_state`] trägt die
+//! objekt-abgeleitete Grid-Zuordnung zur Laufzeit
+//! ([`grid_state::GridState`]) — Anker aus dem Spieldaten-Katalog
+//! (`SpaceObject` mit `grid_radius_m > 0`), Hysterese über das
+//! Vor-Tick-Grid und DeepSpace-Fallback; es ist die AOI-Basis des
+//! grid-gefilterten `WorldSnapshot`-Broadcasts in [`net`].
 
 pub mod admin;
 pub mod combat;
+pub mod grid_state;
 pub mod net;
 pub mod persistence;
 pub mod warp_mode;

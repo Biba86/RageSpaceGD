@@ -517,8 +517,10 @@ pub struct StarSystemTemplate {
     /// in f64-Metern (siehe [`crate::space::SpaceObject`]). Dank
     /// `#[serde(default)]` bleiben bestehende System-Dateien und
     /// Mod-Overlays abwärtskompatibel — ohne das Feld ergibt sich einfach
-    /// eine leere Liste. Bis Prompt 6.4a bleiben Zonen die Wahrheit für
-    /// AOI/Grid.
+    /// eine leere Liste. Ab Prompt 6.4a sind die Weltobjekte die
+    /// AOI-Basis: Anker-Objekte liefern die `grid_id` der
+    /// Grid-Zuordnung (siehe [`crate::grid`]); Zonen bleiben
+    /// Sicht-Kontext der Snapshots.
     #[serde(default)]
     pub space_objects: Vec<SpaceObject>,
 }

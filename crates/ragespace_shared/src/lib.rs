@@ -63,6 +63,12 @@
 //!   [`WarpPlan::sample`] mit [`WarpSample`]/[`WarpPhase`]; Decel-Invariante
 //!   `v = k_decel_per_s·r` bis zum Austrittsradius, Ablehnung unterhalb
 //!   [`MIN_WARP_DISTANCE_M`] über [`WarpPlanError::DistanceBelowMin`].
+//! - [`grid`] (Stufe 6, Prompt 6.4a, v0.1.6.6): objekt-abgeleitete
+//!   Grid-Zuordnung — [`resolve_grid`] (nächster
+//!   [`SpaceObject`]-Anker mit `grid_radius_m > 0` gewinnt, Gleichstand
+//!   lexikographisch) mit [`GridAssignment`], Hysterese-Puffer
+//!   [`GRID_HYSTERESIS_M`] gegen Grenz-Flapping und DeepSpace-Fallback
+//!   [`DEEP_SPACE_GRID_ID`]; reine `f64`-Meter-Mathematik.
 //!
 //! Server und Client müssen exakt dieselben Typen (und dieselbe
 //! Crate-Version) verwenden, damit Serialisierung und Deserialisierung
@@ -71,6 +77,7 @@
 pub mod codec;
 pub mod combat;
 pub mod fitting;
+pub mod grid;
 pub mod locales;
 pub mod messages;
 pub mod physics;
@@ -82,6 +89,7 @@ pub mod warp;
 pub use codec::{decode, encode};
 pub use combat::{apply_damage, DamageOutcome, ShipCombatState};
 pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFitting};
+pub use grid::{resolve_grid, GridAssignment, DEEP_SPACE_GRID_ID, GRID_HYSTERESIS_M};
 pub use locales::{LocaleCatalog, LocaleError, DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES};
 pub use messages::{
     AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WreckSnapshot,

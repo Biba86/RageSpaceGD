@@ -84,6 +84,13 @@
 //! Schritt 4b in [`step_ship_physics`]; die Phase läuft dem Client über
 //! den [`ServerMessage::WorldSnapshot`] (`cruise_state`) zurück — ein
 //! dediziertes Antwort-Paket gibt es bewusst nicht.
+//!
+//! v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitete Grid-AOI — [`GridState`]
+//! ([`crate::grid_state`]) ordnet jedem Schiff pro Tick ein
+//! objekt-abgeleitetes Grid zu (Anker-Objekt + Hysterese, sonst
+//! `deepspace`); der `WorldSnapshot`-Broadcast filtert darauf
+//! grid-basiert (`grid_id` + [`is_visible_to`]), Zone/System bleiben
+//! Sicht-Kontext der Payload.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -91,20 +98,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use renet::{DefaultChannel, RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
     decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
-    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, ZoneKind, PROTOCOL_ID,
+    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, ZoneKind, DEEP_SPACE_GRID_ID,
+    PROTOCOL_ID,
 };
 
 use ragespace_shared::locales::LocaleCatalog;
 
 use crate::admin;
 use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
+use crate::grid_state::{is_visible_to, GridState};
 use crate::persistence::SharedStore;
 use crate::warp_mode::WarpMode;
 
@@ -346,7 +355,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // Asteroiden-Startfeld (6 Asteroiden im 500-m-Ring) und
     // Wrack-/Loot-Container. Die Damage-Autorität ist ausschließlich
     // `apply_damage` (ragespace_shared::combat).
-    let mut combat = CombatWorld::with_default_asteroid_field();
+    let mut combat = CombatWorld::with_default_asteroid_field(&cfg.catalog);
     info!(
         asteroids = combat.asteroid_count(),
         systems = cfg.catalog.system_count(),
@@ -367,6 +376,12 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         start_zone = DEFAULT_ZONE_ID,
         "Kampfschaden-Welt gestartet (Asteroidenfeld deterministisch gespawnt)"
     );
+
+    // v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitete Grid-AOI — pro Tick
+    // wird jedes Schiff einem objekt-abgeleiteten Grid zugeordnet
+    // (Anker + Hysterese, sonst DeepSpace); der Snapshot-Broadcast
+    // (4d) filtert damit grid-basiert statt zoniert.
+    let mut grid_state = GridState::new();
 
     loop {
         // 0) Shutdown-Signal (Integrationstests, Schritt 1.3): sauber vor dem
@@ -436,6 +451,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     // v0.4.1: Kampfschaden-Zustand mitsamt Lock/Bergbau
                     // verwerfen (Wracks bleiben als Welt-Objekte stehen).
                     combat.remove_ship(client_id);
+                    // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung verwerfen.
+                    grid_state.remove(client_id);
                     info!(client_id, ?reason, "Client getrennt");
                 }
             }
@@ -497,11 +514,25 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
 
+        // 4c-bis) v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitete Grid-AOI —
+        //         jedes Schiff in sein Anker-Grid (Hysterese) oder
+        //         DeepSpace zuordnen; der Snapshot-Filter (4d) nutzt
+        //         diese Zuordnung. Zerstoere/getrennte Clients werden
+        //         per Retention verworfen.
+        grid_state.update_tick(&ship_states, &combat, &cfg.catalog);
+
         // 4d) v0.2.2/v0.4.1: Welt-Zustand aller aktiven Schiffe (inkl.
         //     HP-Kaskade), Asteroiden und Wracks als Snapshot an alle
         //     Clients broadcasten (Server-Autorität; der Client rendert
         //     ausschließlich diesen Zustand).
-        broadcast_world_snapshot(&mut server, &combat, &ship_states, &cfg.initial_ship, tick);
+        broadcast_world_snapshot(
+            &mut server,
+            &combat,
+            &grid_state,
+            &ship_states,
+            &cfg.initial_ship,
+            tick,
+        );
 
         // 5) Gepufferte Pakete an die Clients senden.
         transport.send_packets(&mut server);
@@ -1322,14 +1353,17 @@ fn step_all_ship_physics(
 /// Schiffs-Snapshots enthalten die HP-Kaskade
 /// ([`CombatWorld::build_ship_snapshots`]).
 ///
-/// v0.5.0 (Prompt 5.1): **Pro Empfänger zone-gefiltert** — jeder
-/// Client erhält nur die Entities seiner eigenen Zone (Schiffe mit
-/// passendem [`ZoneLocation`]-Aufenthalt plus Asteroiden/Wracks
-/// dieser Zone); die Payload führt `system_id`/`zone_id` dieser
-/// Sicht-Zone (authoritative Quelle: [`CombatWorld::ship_zone`],
-/// Fallback die Startzone). Da sich die Zonen der Clients
-/// unterscheiden können, wird pro Client neu encodiert (für eine
-/// gemeinsame Zone bleibt es ein Encodieren + Klonen wie bisher).
+/// v0.1.6.6 (Prompt 6.4a): **Pro Empfänger grid-gefiltert** — jeder
+/// Client erhält nur die Entities, deren objekt-abgeleitetes Grid für
+/// das eigene Grid sichtbar ist ([`is_visible_to`]: gleiches Anker-
+/// Grid in beliebiger Distanz, DeepSpace nur bis
+/// `DEEP_SPACE_GRID_RADIUS_M`; zusätzlich System-Gleichstand, weil
+/// DeepSpace systemblind ist). Schiffe tragen ihre [`GridState`]-
+/// Zuordnung, Asteroiden/Wracks ihre Spawn-`grid_id`
+/// ([`crate::combat`]); `system_id`/`zone_id` bleiben Sicht-Kontext
+/// (authoritative Quelle: [`CombatWorld::ship_zone`], Fallback die
+/// Startzone). Da sich die Grids der Clients unterscheiden können,
+/// wird pro Client neu encodiert.
 ///
 /// Deterministisch: alle drei Listen sind je Client nach
 /// [`EntityId`] sortiert; `tick` ist reine Telemetrie (Logging) und
@@ -1337,6 +1371,7 @@ fn step_all_ship_physics(
 fn broadcast_world_snapshot(
     server: &mut RenetServer,
     combat: &CombatWorld,
+    grid_state: &GridState,
     ship_states: &HashMap<u64, ShipPhysicsState>,
     template: &ShipTemplate,
     tick: u64,
@@ -1352,9 +1387,42 @@ fn broadcast_world_snapshot(
             .ship_zone(client_id)
             .cloned()
             .unwrap_or_else(ZoneLocation::start_zone);
-        let ships = combat.build_ship_snapshots_in_zone(ship_states, template, &zone);
-        let asteroids = combat.asteroid_snapshots_in_zone(&zone);
-        let wrecks = combat.wreck_snapshots_in_zone(&zone);
+        // v0.1.6.6 (Prompt 6.4a): Grid-AOI des Empfängers — eigene
+        // Grid-Zuordnung (Fallback DeepSpace für Zuschauer ohne
+        // Schiff) plus Welt-Position in Metern (f32 -> f64,
+        // Zwei-Ebenen-Regel).
+        let own_grid = grid_state.grid_of(client_id).unwrap_or(DEEP_SPACE_GRID_ID);
+        let viewer_pos_m = ship_states
+            .get(&client_id)
+            .map_or(DVec3::ZERO, |state| DVec3::from(state.position));
+        // Schiffe: gleiches System (DeepSpace ist systemblind) und
+        // für das eigene Grid sichtbar.
+        let ships: Vec<_> = combat
+            .build_ship_snapshots(ship_states, template)
+            .into_iter()
+            .filter(|ship| {
+                let Some(state) = ship_states.get(&ship.entity_id) else {
+                    return false;
+                };
+                let Some(other_grid) = grid_state.grid_of(ship.entity_id) else {
+                    return false;
+                };
+                let Some(other_zone) = combat.ship_zone(ship.entity_id) else {
+                    return false;
+                };
+                other_zone.system_id == zone.system_id
+                    && is_visible_to(
+                        own_grid,
+                        viewer_pos_m,
+                        other_grid,
+                        DVec3::from(state.position),
+                    )
+            })
+            .collect();
+        // Asteroiden/Wracks: Spawn-`grid_id` + System-Filter intern.
+        let asteroids =
+            combat.asteroid_snapshots_visible_to(&zone.system_id, own_grid, viewer_pos_m);
+        let wrecks = combat.wreck_snapshots_visible_to(&zone.system_id, own_grid, viewer_pos_m);
         // Zaehlungen VOR dem Move in das Snapshot-Struct erfassen
         // (die Vektoren selbst gehort danach dem codierten Snapshot).
         let ship_count = ships.len();
@@ -1365,6 +1433,9 @@ fn broadcast_world_snapshot(
             // Erfolgs-Log unterhalb noch referenzierbar bleiben.
             system_id: zone.system_id.clone(),
             zone_id: zone.zone_id.clone(),
+            // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung des Empfängers
+            // (AOI-Basis der obigen Filterung).
+            grid_id: own_grid.to_string(),
             ships,
             asteroids,
             wrecks,
@@ -1377,10 +1448,11 @@ fn broadcast_world_snapshot(
                     client_id,
                     system_id = %zone.system_id,
                     zone_id = %zone.zone_id,
+                    grid_id = own_grid,
                     ships = ship_count,
                     asteroids = asteroid_count,
                     wrecks = wreck_count,
-                    "WorldSnapshot (zone-gefiltert) an Client gesendet"
+                    "WorldSnapshot (grid-gefiltert) an Client gesendet"
                 );
             }
             Err(err) => {

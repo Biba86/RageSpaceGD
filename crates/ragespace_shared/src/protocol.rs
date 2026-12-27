@@ -13,6 +13,11 @@
 //! statt beiderseitigem Laden derselben Repo-`mods/`) ist als bewusste
 //! Follow-up-Aufgabe dokumentiert (VERSION.md/ROADMAP.md, Prompt 5.5+);
 //! seine Einführung würde eine Erhöhung von `PROTOCOL_ID` erfordern.
+//!
+//! v0.1.6.6 (Prompt 6.4a): `ServerMessage::WorldSnapshot` erhält das
+//! Feld `grid_id` (objekt-abgeleitete AOI-Basis; Grid-Zuordnung pro
+//! Empfänger) — das Wire-Format ändert sich, `PROTOCOL_ID` steigt von
+//! 1 auf 2.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -21,7 +26,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 1;
+pub const PROTOCOL_ID: u64 = 2;
 
 #[cfg(test)]
 mod tests {
@@ -32,6 +37,8 @@ mod tests {
         // Change-Detector: Fällt dieser Test fehl, wurde PROTOCOL_ID
         // ohne Dokumentation geändert – Server-/Client-Auswirkung prüfen
         // und in der VERSION.md begründen.
-        assert_eq!(PROTOCOL_ID, 1);
+        // v0.1.6.6 (Prompt 6.4a): 1 -> 2, weil `WorldSnapshot` das
+        // Feld `grid_id` erhält (objekt-abgeleitete AOI-Basis).
+        assert_eq!(PROTOCOL_ID, 2);
     }
 }

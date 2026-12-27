@@ -180,6 +180,11 @@ var _snapshot_counter: int = 0
 ## Grundlage fuer Ziel-Lock (naechstes Ziel) und HUD-Entfernungen.
 var _last_snapshot: Dictionary = {}
 
+## v0.1.6.6 (Prompt 6.4a): aktuelle objekt-abgeleitete Grid-Zuordnung
+## aus dem Snapshot (AOI-Basis des serverseitigen Filters; "deepspace"
+## = kein Anker-Objekt in Reichweite). Leer = Snapshot fehlt/Trennung.
+var _current_grid_id: String = ""
+
 ## v0.4.2: Snapshot-Eintrag des eigenen Schiffs (HP-Kaskade fuer die
 ## Statusbalken); leer = noch kein eigener Schiffseintrag gesehen.
 var _own_hp: Dictionary = {}
@@ -1116,6 +1121,10 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	_sync_asteroids(snapshot.get("asteroids", []))
 	_sync_wrecks(snapshot.get("wrecks", []))
 
+	# v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung aus dem Snapshot (AOI-Basis
+	# des serverseitigen Filters); Spiegel fuer Debug/HUD.
+	_current_grid_id = str(snapshot.get("grid_id", ""))
+
 	# v0.1.6.4 (Prompt 6.1b): System-Kontext fuer den Sky-Renderer aus dem
 	# Snapshot uebernehmen (der Snapshot traegt system_id/zone_id der
 	# AOI-Zone; der Renderer filtert seine Himmels-Proxye daraufhin).
@@ -1141,8 +1150,15 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		if followed_ship != null:
 			followed_pos = followed_ship.global_position
 		print(
-			"RageSpace: Snapshot #%d, %d Schiff(e), gefolgt @ (%.1f, %.1f, %.1f)"
-			% [_snapshot_counter, count, followed_pos.x, followed_pos.y, followed_pos.z]
+			"RageSpace: Snapshot #%d, %d Schiff(e), Grid %s, gefolgt @ (%.1f, %.1f, %.1f)"
+			% [
+				_snapshot_counter,
+				count,
+				_current_grid_id,
+				followed_pos.x,
+				followed_pos.y,
+				followed_pos.z
+			]
 		)
 
 
@@ -1177,6 +1193,9 @@ func _clear_ships() -> void:
 	# v0.4.2: Weltzustand ist nicht mehr aktuell — auch die HUD-Zustaende
 	# (Snapshot-Cache, HP, Bergbau-Flag, Kampf-Statuszeile) zuruecksetzen.
 	_last_snapshot = {}
+	# v0.1.6.6 (Prompt 6.4a): Grid-Spiegel zuruecksetzen (Weltzustand
+	# ist nicht mehr aktuell).
+	_current_grid_id = ""
 	_own_hp = {}
 	_mining_active = false
 	# v0.1.5.6: Cruise-Spiegelung zuruecksetzen — haelt die Taste nach der

@@ -204,7 +204,7 @@
   - **Ziel:** 4 austauschbare PBR-Platzhalter (`station`, `stargate`, `tradelane_ring`, `beacon`) und `MultiMeshInstance3D`-Gürtel an `SpaceObject.position_m` koppeln.
   - **Auto-Check:** Headless (`0 ERROR:`), Spawn-Stichprobe; 4-Takt-Abschluss.
 
-- [ ] **Prompt 6.4a: Objekt-abgeleitete Grids & distanzbasierte DeepSpace-AOI (`v0.1.6.6`)**
+- [x] **Prompt 6.4a: Objekt-abgeleitete Grids & distanzbasierte DeepSpace-AOI (`v0.1.6.6`)**
   - **Ziel:** `grid_id` aus Nähe zu `SpaceObject`-Ankern (mit Hysterese) ableiten und distanzbasierte AOI (`50 km` im DeepSpace) aktivieren.
   - **Detail-Spezifikation — Grid-Ableitung (`crates/ragespace_shared/src/grid.rs`, neu, < 450 Zeilen, rein `f64`):**
     - `resolve_grid(pos_m: DVec3, anchors: &[&SpaceObject], current_grid: Option<&str>) -> GridAssignment { grid_id, anchor_id }` — Kandidaten: alle `SpaceObject`s des Systems mit `grid_radius_m > 0` (Sterne ausgeschlossen), Distanz zu `grid_center_m()`.

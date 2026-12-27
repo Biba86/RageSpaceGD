@@ -14,7 +14,8 @@
 //!   sind — mit **beiden** Schiffen,
 //! * Nach A's Sprung enthält A's Snapshot nur A (`tau_ceti_belt`),
 //!   B's Snapshot nur B (`sol_alpha_belt`) — der Broadcast ist
-//!   zonen-gefiltert (Sector/AOI),
+//!   grid-gefiltert (objekt-abgeleitete AOI, v0.1.6.6); Zone/System
+//!   bleiben Sicht-Kontext,
 //! * Jeder Warp-/Sprungtor-Befehl wird serverseitig mit `WarpResult`
 //!   beantwortet (Erfolg: `ok: true`; Ablehnung: `ok: false` +
 //!   menschenlesbare Fehlermeldung),
@@ -87,8 +88,9 @@ fn wait_connected(client: &mut NetClient) {
 ///
 /// Aeltere Snapshots (falsche Zone oder falsche Schiffsanzahl — z. B.
 /// vor dem Connect des zweiten Clients oder vor einem Sprung) werden
-/// dabei verworfen (abgearbeitet). Gibt `(system_id, zone_id, ships)`
-/// des passenden Snapshots zurueck.
+/// dabei verworfen (abgearbeitet). Jeder Snapshot muss ausserdem eine
+/// nicht-leere `grid_id` tragen (v0.1.6.6: objekt-abgeleitete AOI).
+/// Gibt `(system_id, zone_id, ships)` des passenden Snapshots zurueck.
 fn wait_zone_snapshot(
     client: &mut NetClient,
     other: &mut NetClient,
@@ -106,10 +108,15 @@ fn wait_zone_snapshot(
         if let Some(ServerMessage::WorldSnapshot {
             system_id,
             zone_id,
+            grid_id,
             ships,
             ..
         }) = client.recv_world_snapshot()
         {
+            assert!(
+                !grid_id.is_empty(),
+                "WorldSnapshot muss eine Grid-Zuordnung tragen (v0.1.6.6, Prompt 6.4a)"
+            );
             if zone_id == expected_zone && ships.len() == expected_ship_count {
                 return (system_id, zone_id, ships);
             }

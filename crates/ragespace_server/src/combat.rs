@@ -59,6 +59,17 @@
 //! Die Server-Startzone ist [`DEFAULT_SYSTEM_ID`] /
 //! [`DEFAULT_ZONE_ID`].
 //!
+//! # Objekt-abgeleitete Grids (v0.1.6.6, Prompt 6.4a)
+//! Jedes Welt-Objekt (Asteroid, Wrack) trägt neben seiner
+//! [`ZoneLocation`] das objekt-abgeleitete `grid_id`
+//! ([`resolve_spawn_grid`] an der Spawn-Position; Anker aus dem
+//! [`GameCatalog`]). Schiffe erhalten ihr Grid zur Laufzeit aus
+//! [`crate::grid_state::GridState`] (Hysterese + DeepSpace-Fallback).
+//! Der grid-gefilterte `WorldSnapshot`-Broadcast in `crate::net`
+//! nutzt [`CombatWorld::asteroid_snapshots_visible_to`] /
+//! [`CombatWorld::wreck_snapshots_visible_to`]; die Zone bleibt
+//! System-/Sicht-Kontext.
+//!
 //! # Cruise-Engine (v0.1.5.6, Prompt 5.7)
 //! [`CruiseController`] modelliert den serverautoriteten Boost-Zustand
 //! pro Schiff (aus → lädt → aktiv → entlädt → aus). Solange die Phase
@@ -72,8 +83,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 
+use crate::grid_state::{is_visible_to, resolve_spawn_grid};
 use ragespace_shared::{
     apply_damage, AsteroidSnapshot, CruiseController, CruisePhase, EntityId, GameCatalog,
     ModuleKind, ModuleTemplate, ShipCombatState, ShipFitting, ShipPhysicsState, ShipSnapshot,
@@ -340,6 +352,10 @@ pub struct Asteroid {
     /// v0.5.0 (Prompt 5.1): Zone des Asteroiden (das Startfeld =>
     /// [`DEFAULT_ZONE_ID`]); Grundlage des zone-gefilterten Snapshots.
     pub zone: ZoneLocation,
+    /// v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitetes Grid des
+    /// Asteroiden ([`resolve_spawn_grid`] an der Spawn-Position);
+    /// Grundlage des grid-gefilterten Snapshots.
+    pub grid_id: String,
 }
 
 /// Wrack-/Loot-Container (Prompt 4.2) — statisches Welt-Objekt.
@@ -357,6 +373,10 @@ pub struct Wreck {
     /// v0.5.0 (Prompt 5.1): Zone, in der das Wrack entstanden ist
     /// (Zone des Zerstörungs-/Erschörungsorts).
     pub zone: ZoneLocation,
+    /// v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitetes Grid des
+    /// Zerstörungs-/Erschörungsorts ([`resolve_spawn_grid`] an der
+    /// Wrack-Position); Grundlage des grid-gefilterten Snapshots.
+    pub grid_id: String,
 }
 
 /// Erfolgsbericht von [`CombatWorld::fire_weapons`] (Prompt 4.2).
@@ -446,10 +466,12 @@ impl CombatWorld {
     /// XZ-Ebene, Start bei +X, gleichmäßige Winkelschritte, `y = 0`),
     /// alle mit [`DEFAULT_ASTEROID_HP`] Trefferpunkten. v0.5.0:
     /// alle Asteroiden tragen die Server-Startzone
-    /// ([`DEFAULT_SYSTEM_ID`] / [`DEFAULT_ZONE_ID`]). Nutzt
+    /// ([`DEFAULT_SYSTEM_ID`] / [`DEFAULT_ZONE_ID`]). v0.1.6.6
+    /// (Prompt 6.4a): `catalog` liefert die Objekt-Anker für die
+    /// objekt-abgeleitete Grid-Zuordnung der Asteroiden. Nutzt
     /// `crate::net::run` beim Serverstart.
     #[must_use]
-    pub fn with_default_asteroid_field() -> Self {
+    pub fn with_default_asteroid_field(catalog: &GameCatalog) -> Self {
         let mut world = Self::new();
         let count = DEFAULT_ASTEROID_COUNT as f32;
         for index in 0..DEFAULT_ASTEROID_COUNT {
@@ -461,7 +483,7 @@ impl CombatWorld {
                 0.0,
                 DEFAULT_ASTEROID_RADIUS_M * angle.sin(),
             );
-            world.spawn_asteroid(position, DEFAULT_ASTEROID_HP);
+            world.spawn_asteroid(position, DEFAULT_ASTEROID_HP, catalog);
         }
         world
     }
@@ -469,10 +491,20 @@ impl CombatWorld {
     /// Spawnt einen Asteroiden mit `max_hp` Trefferpunkten an `position`
     /// und gibt die server-generierte Entity-ID zurück (aufsteigend ab
     /// [`SERVER_ENTITY_ID_BASE`] + 1 — deterministisch und kollisionsfrei
-    /// zu renet-Client-IDs).
-    pub fn spawn_asteroid(&mut self, position: Vec3, max_hp: f32) -> EntityId {
+    /// zu renet-Client-IDs). v0.1.6.6 (Prompt 6.4a): `catalog` liefert
+    /// die Objekt-Anker; das Grid des Asteroiden ergibt sich aus
+    /// [`resolve_spawn_grid`] an der Spawn-Position (f32 -> f64:
+    /// explizite Floating-Origin-Konversion).
+    pub fn spawn_asteroid(
+        &mut self,
+        position: Vec3,
+        max_hp: f32,
+        catalog: &GameCatalog,
+    ) -> EntityId {
         let entity_id = self.next_server_entity;
         self.next_server_entity += 1;
+        let zone = self.default_zone.clone();
+        let grid_id = resolve_spawn_grid(DVec3::from(position), &zone.system_id, catalog);
         self.asteroids.push(Asteroid {
             entity_id,
             position,
@@ -481,7 +513,8 @@ impl CombatWorld {
             // v0.5.0 (Prompt 5.1): v1 spawnt alles in die
             // Server-Startzone (Per-Zonen-Generierung aus dem
             // `ZoneKind`-Template folgt mit einem späteren Prompt).
-            zone: self.default_zone.clone(),
+            zone,
+            grid_id,
         });
         entity_id
     }
@@ -585,20 +618,26 @@ impl CombatWorld {
     /// Spawnt ein Wrack mit server-generierter Entity-ID (interne
     /// Hilfsfunktion; IDs aufsteigend ab [`SERVER_ENTITY_ID_BASE`] +
     /// 1). v0.5.0 (Prompt 5.1): Das Wrack wird in `zone` abgelegt —
-    /// der Zone des Zerstörungs-/Erschörungsorts.
+    /// der Zone des Zerstörungs-/Erschörungsorts. v0.1.6.6
+    /// (Prompt 6.4a): `catalog` liefert die Objekt-Anker; das Grid
+    /// des Wracks ergibt sich aus [`resolve_spawn_grid`] an der
+    /// Wrack-Position.
     fn spawn_wreck(
         &mut self,
         position: Vec3,
         contents: Vec<String>,
         zone: ZoneLocation,
+        catalog: &GameCatalog,
     ) -> EntityId {
         let entity_id = self.next_server_entity;
         self.next_server_entity += 1;
+        let grid_id = resolve_spawn_grid(DVec3::from(position), &zone.system_id, catalog);
         self.wrecks.push(Wreck {
             entity_id,
             position,
             contents,
             zone,
+            grid_id,
         });
         entity_id
     }
@@ -733,7 +772,7 @@ impl CombatWorld {
                 Some(ship) => (fitting_module_ids(&ship.fitting), ship.zone.clone()),
                 None => (Vec::new(), ZoneLocation::start_zone()),
             };
-            self.spawn_wreck(wreck_position, contents, wreck_zone);
+            self.spawn_wreck(wreck_position, contents, wreck_zone, catalog);
             self.ships.remove(&target);
             self.pending_removals.push(target);
         }
@@ -1129,7 +1168,7 @@ impl CombatWorld {
         if !depleted.is_empty() {
             self.asteroids.retain(|asteroid| asteroid.hp > 0.0);
             for (asteroid_id, position, zone) in &depleted {
-                self.spawn_wreck(*position, vec!["ore".to_string()], zone.clone());
+                self.spawn_wreck(*position, vec!["ore".to_string()], zone.clone(), catalog);
                 report.depleted_asteroids.push(*asteroid_id);
                 report.wrecks_spawned += 1;
             }
@@ -1231,6 +1270,41 @@ impl CombatWorld {
         self.asteroid_snapshots_inner(Some(zone))
     }
 
+    /// v0.1.6.6 (Prompt 6.4a): Wie [`Self::asteroid_snapshots`], aber
+    /// beschränkt auf Asteroiden des Systems `system_id`, deren
+    /// objekt-abgeleitetes Grid für den Beobachter (`viewer_grid` +
+    /// `viewer_pos_m`) sichtbar ist ([`is_visible_to`]); AOI-Basis des
+    /// grid-gefilterten `WorldSnapshot`-Broadcasts in `crate::net`.
+    #[must_use]
+    pub fn asteroid_snapshots_visible_to(
+        &self,
+        system_id: &str,
+        viewer_grid: &str,
+        viewer_pos_m: DVec3,
+    ) -> Vec<AsteroidSnapshot> {
+        let mut snapshots: Vec<AsteroidSnapshot> = self
+            .asteroids
+            .iter()
+            .filter(|asteroid| asteroid.zone.system_id == system_id)
+            .filter(|asteroid| {
+                is_visible_to(
+                    viewer_grid,
+                    viewer_pos_m,
+                    &asteroid.grid_id,
+                    DVec3::from(asteroid.position),
+                )
+            })
+            .map(|asteroid| AsteroidSnapshot {
+                entity_id: asteroid.entity_id,
+                position: asteroid.position,
+                hp: asteroid.hp,
+                max_hp: asteroid.max_hp,
+            })
+            .collect();
+        snapshots.sort_by_key(|asteroid| asteroid.entity_id);
+        snapshots
+    }
+
     /// Gemeinsame Implementierung: `zone = Some(z)` liefert nur
     /// Asteroiden mit passendem [`ZoneLocation`].
     fn asteroid_snapshots_inner(&self, zone: Option<&ZoneLocation>) -> Vec<AsteroidSnapshot> {
@@ -1262,6 +1336,39 @@ impl CombatWorld {
     #[must_use]
     pub fn wreck_snapshots_in_zone(&self, zone: &ZoneLocation) -> Vec<WreckSnapshot> {
         self.wreck_snapshots_inner(Some(zone))
+    }
+
+    /// v0.1.6.6 (Prompt 6.4a): Wie [`Self::wreck_snapshots`], aber
+    /// beschränkt auf Wracks des Systems `system_id`, deren
+    /// objekt-abgeleitetes Grid für den Beobachter (`viewer_grid` +
+    /// `viewer_pos_m`) sichtbar ist ([`is_visible_to`]).
+    #[must_use]
+    pub fn wreck_snapshots_visible_to(
+        &self,
+        system_id: &str,
+        viewer_grid: &str,
+        viewer_pos_m: DVec3,
+    ) -> Vec<WreckSnapshot> {
+        let mut snapshots: Vec<WreckSnapshot> = self
+            .wrecks
+            .iter()
+            .filter(|wreck| wreck.zone.system_id == system_id)
+            .filter(|wreck| {
+                is_visible_to(
+                    viewer_grid,
+                    viewer_pos_m,
+                    &wreck.grid_id,
+                    DVec3::from(wreck.position),
+                )
+            })
+            .map(|wreck| WreckSnapshot {
+                entity_id: wreck.entity_id,
+                position: wreck.position,
+                contents: wreck.contents.clone(),
+            })
+            .collect();
+        snapshots.sort_by_key(|wreck| wreck.entity_id);
+        snapshots
     }
 
     /// Gemeinsame Implementierung: `zone = Some(z)` liefert nur
@@ -1368,7 +1475,8 @@ mod tests {
 
     #[test]
     fn default_asteroid_field_ist_deterministisch() {
-        let world = CombatWorld::with_default_asteroid_field();
+        let catalog = test_catalog();
+        let world = CombatWorld::with_default_asteroid_field(&catalog);
         assert_eq!(world.asteroid_count(), DEFAULT_ASTEROID_COUNT);
         let snapshots = world.asteroid_snapshots();
         // IDs aufsteigend ab SERVER_ENTITY_ID_BASE + 1 …
@@ -1389,7 +1497,7 @@ mod tests {
             assert_eq!(asteroid.position.y, 0.0);
         }
         // Determinismus: ein zweiter Aufbau liefert identische Listen.
-        let world2 = CombatWorld::with_default_asteroid_field();
+        let world2 = CombatWorld::with_default_asteroid_field(&catalog);
         assert_eq!(world.asteroid_snapshots(), world2.asteroid_snapshots());
     }
 
@@ -1418,7 +1526,8 @@ mod tests {
     #[test]
     fn lock_target_validiert_existenz_und_selbstlock() {
         let template = test_ship_template();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         // Selbst-Lock abgelehnt …
@@ -1577,7 +1686,7 @@ mod tests {
     fn fire_weapons_fehlerpfade() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         world.set_fitting(SCHUTZE, drei_laser());
@@ -1646,7 +1755,7 @@ mod tests {
     fn bergbau_baut_asteroiden_ab_und_spawnt_erz_container() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.set_fitting(SCHUTZE, ein_mining_laser());
         // Asteroid 0 liegt bei (500, 0, 0) — für den Nullort-Schiff
@@ -1697,7 +1806,7 @@ mod tests {
         let template = test_ship_template();
         let catalog = test_catalog();
         let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
 
@@ -1721,7 +1830,7 @@ mod tests {
         );
         // Außer Reichweite (5000 m > 1500 m).
         let ferner_asteroid =
-            world.spawn_asteroid(Vec3::new(5000.0, 0.0, 0.0), DEFAULT_ASTEROID_HP);
+            world.spawn_asteroid(Vec3::new(5000.0, 0.0, 0.0), DEFAULT_ASTEROID_HP, &catalog);
         world
             .lock_target(SCHUTZE, ferner_asteroid)
             .expect("Asteroid-Lock muss gelingen");
@@ -1786,7 +1895,8 @@ mod tests {
     #[test]
     fn snapshots_sind_sortiert_und_tragen_hp_kaskade() {
         let template = test_ship_template();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         // Zwei Schiffe, IDs absichtlich „unsortiert" eingefügt.
         world.ensure_ship(ZIEL, &template);
         world.ensure_ship(SCHUTZE, &template);
@@ -1851,7 +1961,8 @@ mod tests {
     #[test]
     fn startzone_taggt_schiffe_und_startfeld() {
         let template = test_ship_template();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         // Neue Schiffe landen in der Server-Startzone …
         assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
@@ -1882,7 +1993,7 @@ mod tests {
     fn warp_to_zone_validiert_und_hebt_kampfauftraege_auf() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         // Lock auf einen Asteroiden der Startzone + aktiver Bergbau.
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
@@ -1932,7 +2043,7 @@ mod tests {
     fn activate_stargate_wechselt_systemuebergreifend_hin_und_zurueck() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         // Unbekanntes ausführendes Schiff abgelehnt …
         assert_eq!(
@@ -1974,7 +2085,7 @@ mod tests {
     fn zonen_filterte_snapshots_show_nur_eigene_entities() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         let ship_states: HashMap<EntityId, ShipPhysicsState> = HashMap::from([
@@ -2032,7 +2143,7 @@ mod tests {
     fn wrack_erbt_die_zone_seines_asteroiden() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.set_fitting(SCHUTZE, ein_mining_laser());
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
@@ -2066,7 +2177,7 @@ mod tests {
     fn cruise_engine_durchnimmt_lade_und_entlade_phasen() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         // Bergbau vorab aktivieren — der Cruise-Einschalter muss es
         // stoppen (Sperrwirkung greift konsistent).
@@ -2105,7 +2216,7 @@ mod tests {
     fn cruise_blockiert_feuer_und_bergbau() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         world.set_fitting(SCHUTZE, drei_laser());
@@ -2154,7 +2265,7 @@ mod tests {
     fn cruise_uebersteht_warp_und_stargate() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let mut world = CombatWorld::with_default_asteroid_field();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         // Lade-Vorgang abschließen: Phase Active mit vollem Boost.
         world.toggle_cruise(SCHUTZE, true);
