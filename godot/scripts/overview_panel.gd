@@ -4,7 +4,7 @@ extends Control
 ## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
 ## fitting_window.gd -> fitting_module_list.gd). Die Fenster-Chrome
-## (Drag-Leiste, Pin/Close-Overlay ueber den eingebrannten Icons, Resize-
+## (Drag-Leiste, Pin/Close-Overlay fuer beide Pfade, Resize-
 ## Grip, Default-Platzierung + Pin-Fix-State) lebt in
 ## scripts/overview_window_chrome.gd (Nacharbeit 6.6 / 6.6b).
 ##
@@ -12,13 +12,14 @@ extends Control
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
-## Rahmen-Asset `assets_data/ui/hud/overview_frame.png` (1344x756 RGBA,
-## zentrierter Rahmen auf transparentem Grund): Pfad liegt außerhalb von
-## res:// — ResourceLoader exists()/load() kennen solche Pfade nicht,
-## deshalb Ladung via FileAccess.file_exists + Image.load_from_file +
-## ImageTexture.create_from_image (Bugfix v0.1.6.9). FRAME_REGION =
-## gemessene Alpha-BBox des Rahmens; Content-Insets meiden den eingebrannten
-## Titelbalken. Fehlt das Asset: prozeduraler StyleBoxFlat-Rahmen.
+## Rahmen: Default ist der PROZEDURALE StyleBoxFlat-Rahmen aus
+## overview_frame_builder.gd (6.11 Follow-up; USE_FRAME_ASSET=false — der
+## PNG-Rahmen via STRETCH_SCALE verzerrte beim Resize/Drag). Der Asset-
+## Lade-Zweig fuer `assets_data/ui/hud/overview_frame.png` (1344x756 RGBA;
+## Pfad liegt außerhalb von res://, deshalb FileAccess.file_exists +
+## Image.load_from_file + ImageTexture.create_from_image, Bugfix v0.1.6.9;
+## FRAME_REGION = gemessene Alpha-BBox) bleibt fuer den SVG-Nachfolger
+## erhalten. Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
 ## (network.lock_target; Server-Quittung per combat_result_received) und
@@ -32,12 +33,17 @@ const LOCALES := preload("res://scripts/locales.gd")
 const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
 const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_chrome.gd")
+const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_chrome_selftest.gd")
+const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
 
 ## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass matcht das Crop-
 ## Aspekt (561:607 = gemessene Alpha-BBox) — kein Letterboxing, keine
 ## Verzerrung bei STRETCH_SCALE. PANEL_W/PANEL_H sind die Start- und
 ## Default-Groesse (v0.1.6.11: Default-Platzierung); die live Groesse
 ## (+ Clamp/Resize/Fix-State) owns die Fenster-Chrome (v0.1.6.10/6.11).
+## PNG-Rahmen deaktiviert (6.11 Follow-up): Default ist der prozedurale
+## StyleBoxFlat-Rahmen (overview_frame_builder.gd); Asset-Zweig bleibt.
+const USE_FRAME_ASSET := false
 const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
 const FRAME_REGION := Rect2(392.0, 75.0, 561.0, 607.0)
 const PANEL_W := 500.0
@@ -96,8 +102,11 @@ func _ready() -> void:
 			push_warning("RageSpace: Overview-Selftest fehlgeschlagen.")
 		if _window_chrome != null:
 			# Chrome-Selftest ist eine Coroutine (wartet Frames, damit
-			# global_position nach dem Layout valide ist; 6.11).
-			var chrome_errors: int = await _window_chrome.self_test()
+			# global_position nach dem Layout valide ist; 6.11) und lebt
+			# seit dem Datei-Split in overview_window_chrome_selftest.gd.
+			var chrome_selftest := OVERVIEW_CHROME_SELFTEST_SCRIPT.new()
+			chrome_selftest.setup(_window_chrome)
+			var chrome_errors: int = await chrome_selftest.run()
 			if chrome_errors != 0:
 				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
 		open_window()
@@ -194,9 +203,9 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
-## Rahmen: Asset-first (AtlasTexture-Crop von overview_frame.png) mit
-## prozeduralem StyleBoxFlat-Fallback; mouse_filter IGNORE, damit der
-## Rahmen nie die Maus blockiert.
+## Rahmen: Prozedural-Pfad ist Default (overview_frame_builder.gd,
+## USE_FRAME_ASSET=false); Asset-first bleibt als Zweig erhalten.
+## mouse_filter IGNORE, damit der Rahmen nie die Maus blockiert.
 func _build_frame() -> void:
 	# Zentrierte Panel-Box (Muster fitting_window.gd: zentrale Box mit
 	# PRESET_CENTER + Offsets; Rahmen und Content haengen als FULL_RECT-
@@ -211,20 +220,21 @@ func _build_frame() -> void:
 	_panel_box.offset_top = -PANEL_H * 0.5
 	_panel_box.offset_right = PANEL_W * 0.5
 	_panel_box.offset_bottom = PANEL_H * 0.5
-	# Asset-Ladung: FRAME_PATH liegt außerhalb von res:// — ResourceLoader
-	# exists()/load() kennen solche Pfade nicht (Bugfix v0.1.6.9, lief
-	# bisher immer in den StyleBoxFlat-Fallback). Deshalb globalize_path +
+	# Asset-Ladung (nur mit USE_FRAME_ASSET=true): FRAME_PATH liegt
+	# außerhalb von res:// — ResourceLoader exists()/load() kennen solche
+	# Pfade nicht (Bugfix v0.1.6.9). Deshalb globalize_path +
 	# FileAccess.file_exists; in Godot 4.8 gibt Image.load_from_file das
 	# geladene Image zurueck (bei Fehler null/leer) => Guards, dann
 	# ImageTexture als Atlas-Quelle. Fallback bleibt für fehlende/
 	# beschaedigte PNGs.
-	var abs_path := ProjectSettings.globalize_path("res://" + FRAME_PATH)
 	var tex: Texture2D = null
-	if FileAccess.file_exists(abs_path):
-		var img := Image.new()
-		var loaded: Image = img.load_from_file(abs_path)
-		if loaded != null and not loaded.is_empty():
-			tex = ImageTexture.create_from_image(loaded)
+	if USE_FRAME_ASSET:
+		var abs_path := ProjectSettings.globalize_path("res://" + FRAME_PATH)
+		if FileAccess.file_exists(abs_path):
+			var img := Image.new()
+			var loaded: Image = img.load_from_file(abs_path)
+			if loaded != null and not loaded.is_empty():
+				tex = ImageTexture.create_from_image(loaded)
 	if tex != null:
 		var atlas := AtlasTexture.new()
 		atlas.atlas = tex
@@ -237,24 +247,18 @@ func _build_frame() -> void:
 		rect.expand = true
 		_frame_bg = rect
 	else:
-		var panel := Panel.new()
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color("#0a1420")
-		sb.border_color = Color("#7fd4ff")
-		sb.set_border_width_all(2)
-		sb.set_corner_radius_all(6)
-		panel.add_theme_stylebox_override("panel", sb)
-		_frame_bg = panel
-	_frame_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_panel_box.add_child(_frame_bg)
-	_frame_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		# Prozedural-Pfad (Default): Builder haengt Haupt-Rahmen + 44-px-
+		# Titelband + Eckwinkel an _panel_box; das Haupt-Panel kommt zurueck
+		# (Full-Rect + mouse_filter IGNORE setzt der Builder selbst).
+		_frame_bg = OVERVIEW_FRAME_BUILDER_SCRIPT.build(_panel_box)
 
 
-## Content: Titelzeile, Tabs, Auswahl-Box, Kopfzeile, Zeilenliste. Haengt
-## als FULL_RECT-Kind an der zentrierten _panel_box (Bugfix v0.1.6.9:
-## bisher an der Fullscreen-Wurzel => Layout oben-links). Insets meiden bei
-## Assets den eingebrannten Titelbalken (im Crop bis y~186 => ~100 px bei
-## Panel-Hoehe 541).
+## Content: Titelzeile (nur Asset-Pfad), Tabs, Auswahl-Box, Kopfzeile,
+## Zeilenliste. Haengt als FULL_RECT-Kind an der zentrierten _panel_box
+## (Bugfix v0.1.6.9: bisher an der Fullscreen-Wurzel => Layout oben-links).
+## Insets: Asset-Pfad meidet den eingebrannten Titelbalken (im Crop bis
+## y~186 => ~100 px bei Panel-Hoehe 541); Prozedural: oben 52 px (44-px-
+## Band + 8 Puffer, fix).
 func _build_ui() -> void:
 	var content := MarginContainer.new()
 	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -267,26 +271,29 @@ func _build_ui() -> void:
 		content.add_theme_constant_override("margin_right", 26)
 		content.add_theme_constant_override("margin_bottom", 22)
 	else:
+		# Prozedural: oben = 44-px-Titelband + 8 px Puffer (fix, kein
+		# Resize-Skalen; das skaliert nur den Asset-Pfad).
 		content.add_theme_constant_override("margin_left", 14)
-		content.add_theme_constant_override("margin_top", 12)
+		content.add_theme_constant_override("margin_top", 52)
 		content.add_theme_constant_override("margin_right", 14)
 		content.add_theme_constant_override("margin_bottom", 12)
 	_panel_box.add_child(content)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
-	# Titelzeile: nur lokalisierter Titel (v0.1.6.10: der programmatische
-	# "X"-Knopf ist entfernt — im Asset-Pfad sitzt der funktionierende ✕
-	# als Overlay-Button der Fenster-Chrome ueber dem eingebrannten Icon;
-	# ESC/O schliessen weiterhin).
-	var title_row := HBoxContainer.new()
-	_title_label = Label.new()
-	_title_label.text = LOCALES.t("overview.title")
-	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_label.add_theme_font_size_override("font_size", 16)
-	_title_label.visible = not asset_path
-	title_row.add_child(_title_label)
-	vbox.add_child(title_row)
+	if asset_path:
+		# Titelzeile nur im Asset-Pfad (unsichtbar — der Titel ist ins PNG
+		# eingebrannt; das ✕ sitzt als Overlay-Button der Chrome; ESC/O
+		# schliessen). Im Prozedural-Pfad lebt das OVERVIEW-Label im
+		# Titelband des Frame-Builders.
+		var title_row := HBoxContainer.new()
+		_title_label = Label.new()
+		_title_label.text = LOCALES.t("overview.title")
+		_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_title_label.add_theme_font_size_override("font_size", 16)
+		_title_label.visible = false
+		title_row.add_child(_title_label)
+		vbox.add_child(title_row)
 	# Filter-Tabs (exklusive Gruppe).
 	var tab_row := HBoxContainer.new()
 	tab_row.add_theme_constant_override("separation", 4)
@@ -339,12 +346,12 @@ func _build_ui() -> void:
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
-	# Fenster-Chrome (v0.1.6.10): Drag-Leiste, Pin/Close-Overlay ueber den
-	# eingebrannten Icons, Resize-Grip — zuletzt erzeugt, damit sie ueber
-	# dem Content liegen (Input-Prioritaet).
+	# Fenster-Chrome (v0.1.6.10): Drag-Leiste, Pin/Close-Overlay, Resize-
+	# Grip — zuletzt erzeugt, damit sie ueber dem Content liegen (Input-
+	# Prioritaet). Margin-Base: Asset 100 (skalierend), Prozedural 52 (fix).
 	_window_chrome = OVERVIEW_WINDOW_CHROME_SCRIPT.new()
 	_panel_box.add_child(_window_chrome)
-	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 100 if asset_path else 12, asset_path)
+	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 100 if asset_path else 52, asset_path)
 
 
 # ---------------------------------------------------------------------------

@@ -1,17 +1,21 @@
 extends Control
 ## Fenster-Chrome des Uebersichts-Panels (Nacharbeit zu Prompt 6.6, v0.1.6.10;
 ## Default-Platzierung + Pin-Fix-State v0.1.6.11) — Subkomponente wie
-## overview_row_list.gd: Drag-Leiste ueber dem eingebrannten Titelbalken,
-## transparente Pin/Close-Overlay-Buttons ueber den eingebrannten Icons (Boxen
-## gemessen an overview_frame.png; Crop Rect2(392,75,561,607)), Resize-Grip
-## unten-rechts sowie Besitze der Panel-Box-Geometrie (Groesse + Clamp +
-## Platzierung beim Oeffnen).
+## overview_row_list.gd: Drag-Leiste ueber dem Titelbereich, Pin/Close-
+## Overlay-Buttons, Resize-Grip unten-rechts sowie Besitze der Panel-Box-
+## Geometrie (Groesse + Clamp + Platzierung beim Oeffnen).
+##
+## Zwei Pfade (6.11 Follow-up): Asset-Pfad (PNG-Titelbalken, Crop
+## Rect2(392,75,561,607); skaliert proportional) und Prozedural-Pfad
+## (Default): festes 44-px-Band, Buttons rechts darin.
 ##
 ## Drag/Resize-Motion laeuft in _input() (Node-Ebene), damit die Geste auch
 ## dann laeuft, wenn der Zeiger Leiste/Grip verlaesst. Gepinnt: Leiste UND
 ## Resize-Grip ignorieren die Maus (Fenster verankert); der Fix-State
 ## {x,y,w,h} lebt hier als Viewport-Prozent, uebersteht Schliessen/Oeffnen
 ## session-weit und folgt Viewport-Resizes proportional (Prompt 6.11 Pkt. 5).
+##
+## Der Selbst-Test lebt in overview_window_chrome_selftest.gd (Dateilimit).
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie overview_panel.gd).
 
@@ -25,6 +29,12 @@ const ICON_HIT_PADDING := 4.0
 ## Der Titelbalken belegt ~100 px bei Panel-Hoehe 541; die Frame-Art wird per
 ## STRETCH_SCALE gestreckt, daher skaliert Balken (und Leiste) proportional.
 const TITLE_BAND_FRAC := 100.0 / 541.0
+## Prozedural-Pfad (6.11 Follow-up): festes 44-px-Band (skaliert NICHT mit
+## der Hoehe) + Fallback-Buttons rechts darin (28x24, 40 px Center, 10 px Rand).
+const PROCEDURAL_BAND_H := 44.0
+const FALLBACK_BUTTON_SIZE := Vector2(28.0, 24.0)
+const FALLBACK_BUTTON_GAP := 40.0
+const FALLBACK_BUTTON_MARGIN := 10.0
 const BASE_H := 541.0
 const GRIP_SIZE := 16.0
 const MIN_SIZE := Vector2(400.0, 360.0)
@@ -61,6 +71,8 @@ var _fixed_state: Dictionary = {}
 ## Viewport-Resizes nicht (Pixel-Position); wird beim naechsten Oeffnen
 ## zurueckgesetzt (Prompt 6.11 Pkt. 5).
 var _manual := false
+## Prozedural-Pfad (kein Frame-Asset): festes 44-px-Band, Buttons rechts.
+var _procedural_frame := false
 var _strip: Control
 var _pin_button: Button
 var _close_button: Button
@@ -73,6 +85,7 @@ func build(panel, panel_box: Control, content: Control, width: float, height: fl
 	_panel_box = panel_box
 	_content = content
 	_content_margin_top_base = content_margin_top
+	_procedural_frame = not asset_path
 	_default_w = width
 	_default_h = height
 	# Viewport-Resize: Default- und Fix-State-Geometrie folgen proportional
@@ -225,26 +238,46 @@ func _on_viewport_resized() -> void:
 		_place_rect(_default_rect_for(vp))
 
 
-## Content-margin_top skaliert mit der Hoehe (der Titelbalken waechst mit
-## STRETCH_SCALE; die Tabs duerfen ihn nicht mehr ueberlagern).
+## Content-margin_top: Asset-Pfad skaliert mit der Hoehe (der eingebrannte
+## Titelbalken waechst mit STRETCH_SCALE); Prozedural-Pfad bleibt fix.
 func _apply_content_margin() -> void:
 	if _content == null:
 		return
-	var scaled := int(round(float(_content_margin_top_base) * _panel_h / BASE_H))
-	_content.add_theme_constant_override("margin_top", scaled)
+	var margin := _content_margin_top_base
+	if not _procedural_frame:
+		margin = int(round(float(margin) * _panel_h / BASE_H))
+	_content.add_theme_constant_override("margin_top", margin)
 
 
-## Platziert Leiste, Overlay-Buttons (proportional ueber den eingebrannten
-## Icons) und Grip.
+## Platziert Leiste, Overlay-Buttons und Grip. Asset-Pfad: Leiste
+## proportional ueber den eingebrannten Titelbalken, Buttons ueber den
+## Icons; Prozedural: festes 44-px-Band, Buttons rechts darin.
 func _apply_child_layout() -> void:
-	var sx := _panel_w / CROP_SIZE.x
-	var sy := _panel_h / CROP_SIZE.y
+	var band_h := _panel_h * TITLE_BAND_FRAC
+	if _procedural_frame:
+		band_h = PROCEDURAL_BAND_H
 	_strip.position = Vector2.ZERO
-	_strip.size = Vector2(_panel_w, _panel_h * TITLE_BAND_FRAC)
-	_place_icon_button(_pin_button, PIN_ICON_BOX, sx, sy)
-	_place_icon_button(_close_button, CLOSE_ICON_BOX, sx, sy)
+	_strip.size = Vector2(_panel_w, band_h)
+	if _procedural_frame:
+		_place_fallback_buttons()
+	else:
+		var sx := _panel_w / CROP_SIZE.x
+		var sy := _panel_h / CROP_SIZE.y
+		_place_icon_button(_pin_button, PIN_ICON_BOX, sx, sy)
+		_place_icon_button(_close_button, CLOSE_ICON_BOX, sx, sy)
 	_grip.position = Vector2(_panel_w - GRIP_SIZE, _panel_h - GRIP_SIZE)
 	_grip.size = Vector2(GRIP_SIZE, GRIP_SIZE)
+
+
+## Prozedural-Pfad: Pin/✕ rechts im 44-px-Titelband (28x24, vertikal
+## zentriert, 40 px Center-Abstand, 10 px Rechter-Polster).
+func _place_fallback_buttons() -> void:
+	var y := (PROCEDURAL_BAND_H - FALLBACK_BUTTON_SIZE.y) * 0.5
+	var close_x := _panel_w - FALLBACK_BUTTON_SIZE.x - FALLBACK_BUTTON_MARGIN
+	_pin_button.size = FALLBACK_BUTTON_SIZE
+	_pin_button.position = Vector2(close_x - FALLBACK_BUTTON_GAP, y)
+	_close_button.size = FALLBACK_BUTTON_SIZE
+	_close_button.position = Vector2(close_x, y)
 
 
 func _place_icon_button(button: Button, box: Rect2, sx: float, sy: float) -> void:
@@ -408,132 +441,3 @@ func _on_close_pressed() -> void:
 	_resizing = false
 	if _panel != null:
 		_panel.close_window()
-
-
-# ---------------------------------------------------------------------------
-# Selbst-Test (Env RAGESPACE_OVERVIEW_SELFTEST, aufgerufen aus dem Panel)
-# ---------------------------------------------------------------------------
-
-## Selbst-Test: Coroutine (wartet Frames, damit global_position nach dem
-## Layout valide ist). Szenarien (Prompt 6.11 Pkt. 5): Goldwerte-Formel,
-## Default-Platzierung (live), Drag -> zu -> auf => Default, Drag+Resize+Pin
-## -> zu -> auf => exakter Fix-State (Grip/Leiste gesperrt), Unpin -> auf.
-func self_test() -> int:
-	var errors := 0
-	set_panel_size(100.0, 100.0)
-	errors += _check(_panel_w == MIN_SIZE.x and _panel_h == MIN_SIZE.y, "Chrome: Min-Clamp")
-	set_panel_size(5000.0, 5000.0)
-	errors += _check(_panel_w == MAX_SIZE.x and _panel_h == MAX_SIZE.y, "Chrome: Max-Clamp")
-	_toggle_pin()
-	errors += _check(_pinned and _strip.mouse_filter == Control.MOUSE_FILTER_IGNORE and _grip.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Chrome: Pin sperrt Drag + Grip")
-	_toggle_pin()
-	errors += _check(not _pinned and _fixed_state.is_empty(), "Chrome: Pin geloest (Fix-State leer)")
-	_float_panel_box()
-	errors += _check(_floating, "Chrome: Floating (TOP_LEFT)")
-	var golden := _default_rect_for(Vector2(1920.0, 1080.0))
-	errors += _check(round(golden.position.x) == 1401.0 and round(golden.position.y) == 108.0 and golden.size == Vector2(500.0, 541.0), "Chrome: Goldwerte 1920x1080 -> (1401, 108) + 500x541")
-
-	# 1920x1080 erzwingen (headless kann es ignorieren — dann laufen die Live-
-	# Checks mit dem echten Viewport; die Goldwerte oben nailen die Formel ab).
-	DisplayServer.window_set_size(Vector2i(1920, 1080))
-	await get_tree().process_frame
-	await get_tree().process_frame
-	var vp := _viewport_size()
-	var expected := _default_rect_for(vp)
-	print("[OVERVIEW-CHROME-SELFTEST] Viewport: %dx%d" % [int(vp.x), int(vp.y)])
-	if vp == Vector2(1920.0, 1080.0):
-		errors += _check(round(expected.position.x) == 1401.0 and round(expected.position.y) == 108.0, "Chrome: Live-Viewport 1920x1080")
-
-	# Szenario 1: Oeffnen => Default-Platzierung (Pos ±2 px, Groesse 500x541).
-	if _panel != null:
-		_panel.open_window()
-	await get_tree().process_frame
-	errors += _assert_default("Chrome: Default-Platzierung (live)", expected)
-
-	# Szenario 2: Drag -> zu -> auf => wieder Default (Manual stirbt).
-	_simulate_drag(Vector2(37.0, -21.0))
-	await get_tree().process_frame
-	errors += _check(_manual, "Chrome: Drag setzt Manual-Modus")
-	_reopen()
-	await get_tree().process_frame
-	errors += _assert_default("Chrome: Reopen nach Drag => Default", expected)
-
-	# Szenario 3: Drag+Resize+Pin => Fix-State; zu -> auf => exakt zurueck.
-	_simulate_drag(Vector2(-60.0, 40.0))
-	_simulate_grip(Vector2(60.0, 30.0))
-	await get_tree().process_frame
-	var pinned_rect := _current_rect()
-	_toggle_pin()
-	errors += _check(_pinned and not _fixed_state.is_empty(), "Chrome: Pin capturiert Fix-State")
-	errors += _check(_strip.mouse_filter == Control.MOUSE_FILTER_IGNORE and _grip.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Chrome: Pin sperrt Strip + Grip")
-	var restored := _fixed_rect_for(_viewport_size())
-	errors += _check(restored.size == pinned_rect.size and restored.position.distance_to(pinned_rect.position) <= 1.0, "Chrome: Fix-State Roundtrip (% -> px)")
-	_reopen()
-	await get_tree().process_frame
-	var pos := _panel_box.global_position
-	errors += _check(absf(pos.x - pinned_rect.position.x) <= 2.0 and absf(pos.y - pinned_rect.position.y) <= 2.0 and _panel_w == pinned_rect.size.x and _panel_h == pinned_rect.size.y, "Chrome: Reopen bei Pin => exakter Fix-State")
-	var size_before := Vector2(_panel_w, _panel_h)
-	_simulate_grip(Vector2(50.0, 50.0))
-	_simulate_drag(Vector2(10.0, 10.0))
-	errors += _check(Vector2(_panel_w, _panel_h) == size_before and not _manual, "Chrome: Pin => Grip + Strip IGNORE")
-
-	# Szenario 4: Unpin -> zu -> auf => wieder Default.
-	_toggle_pin()
-	errors += _check(not _pinned and _fixed_state.is_empty(), "Chrome: Unpin loescht Fix-State")
-	errors += _check(_strip.mouse_filter == Control.MOUSE_FILTER_STOP and _grip.mouse_filter == Control.MOUSE_FILTER_STOP, "Chrome: Unpin gibt Strip + Grip frei")
-	_reopen()
-	await get_tree().process_frame
-	errors += _assert_default("Chrome: Reopen nach Unpin => Default", expected)
-	if _panel != null:
-		_panel.close_window()
-	set_panel_size(500.0, BASE_H)
-	print("[OVERVIEW-CHROME-SELFTEST] Fehler: %d" % errors)
-	return errors
-
-
-## Oeffnungs-Zyklus ueber den realen Panel-Pfad (open_window platziert neu).
-func _reopen() -> void:
-	if _panel != null:
-		_panel.close_window()
-		_panel.open_window()
-
-
-## Prueft: Position ~= Default-Formel-Position (±2 px) und Groesse ~= Formel.
-func _assert_default(label: String, expected: Rect2) -> int:
-	var pos := _panel_box.global_position
-	var near := absf(pos.x - expected.position.x) <= 2.0 and absf(pos.y - expected.position.y) <= 2.0
-	var sized := absf(_panel_w - expected.size.x) <= 0.5 and absf(_panel_h - expected.size.y) <= 0.5
-	return _check(near and sized, label)
-
-
-## Synthetic-Event-Helfer: LEFT-Press/Release-Fabric.
-func _mb(pressed: bool) -> InputEventMouseButton:
-	var mb := InputEventMouseButton.new()
-	mb.button_index = MOUSE_BUTTON_LEFT
-	mb.pressed = pressed
-	return mb
-
-
-## Simuliert einen Leisten-Drag: Press, relative Motion, Release.
-func _simulate_drag(delta: Vector2) -> void:
-	_on_strip_input(_mb(true))
-	var motion := InputEventMouseMotion.new()
-	motion.relative = delta
-	_input(motion)
-	_input(_mb(false))
-
-
-## Simuliert einen Grip-Resize: Press, absolute Motion (Start + Delta), Release.
-func _simulate_grip(delta: Vector2) -> void:
-	_on_grip_input(_mb(true))
-	var motion := InputEventMouseMotion.new()
-	motion.global_position = _grip.get_global_mouse_position() + delta
-	_input(motion)
-	_input(_mb(false))
-
-
-func _check(condition: bool, label: String) -> int:
-	if not condition:
-		print("[OVERVIEW-CHROME-SELFTEST] FEHLER: %s" % label)
-		return 1
-	return 0
