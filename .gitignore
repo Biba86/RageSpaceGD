@@ -16,3 +16,5 @@ ragespace_world.db
 # Build-Artefakte der Mods; die Mod-Quellen (mod.ron + RON-Overlays
 # unter /mods/) bleiben versionskontrolliert.
 /mods/**/*.pck
+# Godot-Laufzeit-Logs/-Userdata (lokal, nicht versionskontrollieren)
+.local/

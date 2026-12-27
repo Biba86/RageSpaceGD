@@ -1,5 +1,5 @@
 extends Control
-## Uebersichts-Panel (Prompt 6.6, v0.1.6.7) — rechts angedockt, NON-MODAL
+## Uebersichts-Panel (Prompt 6.6, v0.1.6.7; Bugfix v0.1.6.9) — zentriert, NON-MODAL
 ## Zieluebersicht: Filter-Tabs, sortierbare Spalten, Auswahl-Box,
 ## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
@@ -10,9 +10,11 @@ extends Control
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
 ## Rahmen-Asset `assets_data/ui/hud/overview_frame.png` (1344x756 RGBA,
-## zentrierter Rahmen auf transparentem Grund): Pfad-Aufloesung wie in
-## locales.gd (globalize_path + exists()-Guard); FRAME_REGION croppt die
-## Rahmen-Region (AtlasTexture), Content-Insets meiden den eingebrannten
+## zentrierter Rahmen auf transparentem Grund): Pfad liegt außerhalb von
+## res:// — ResourceLoader exists()/load() kennen solche Pfade nicht,
+## deshalb Ladung via FileAccess.file_exists + Image.load_from_file +
+## ImageTexture.create_from_image (Bugfix v0.1.6.9). FRAME_REGION =
+## gemessene Alpha-BBox des Rahmens; Content-Insets meiden den eingebrannten
 ## Titelbalken. Fehlt das Asset: prozeduraler StyleBoxFlat-Rahmen.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
@@ -27,11 +29,13 @@ const LOCALES := preload("res://scripts/locales.gd")
 const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
 
-## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass (Aspekt ~640:600).
+## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass matcht das Crop-
+## Aspekt (561:607 = gemessene Alpha-BBox) — kein Letterboxing, keine
+## Verzerrung bei STRETCH_SCALE.
 const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
-const FRAME_REGION := Rect2(400.0, 80.0, 640.0, 600.0)
+const FRAME_REGION := Rect2(392.0, 75.0, 561.0, 607.0)
 const PANEL_W := 500.0
-const PANEL_H := 470.0
+const PANEL_H := 541.0
 
 ## Auswahl-Box Schnellaktionen (Reihenfolge) + Basis-Locale-Schluessel.
 const QUICK_BASE_KEYS := ["menu_align", "menu_approach", "menu_orbit", "menu_keep", "menu_lock", "menu_jump"]
@@ -57,6 +61,8 @@ var _hover_row: String = ""
 var _hover_bracket: String = ""
 
 # --- UI-Referenzen (werden in _ready aufgebaut) ---
+## Zentrierte Panel-Box (Bugfix v0.1.6.9): traegt Rahmen + Content.
+var _panel_box: Control
 var _frame_bg: Control
 var _title_label: Label
 var _selected_label: Label
@@ -172,17 +178,42 @@ func _update_hover_pause() -> void:
 ## prozeduralem StyleBoxFlat-Fallback; mouse_filter IGNORE, damit der
 ## Rahmen nie die Maus blockiert.
 func _build_frame() -> void:
+	# Zentrierte Panel-Box (Muster fitting_window.gd: zentrale Box mit
+	# PRESET_CENTER + Offsets; Rahmen und Content haengen als FULL_RECT-
+	# Kinder DARINN). Bugfix v0.1.6.9: content haengte bisher an der
+	# Fullscreen-Wurzel und layoutete viewport-weit oben-links am leeren
+	# Rahmen vorbei. mouse_filter IGNORE wie die Wurzel (NON-MODAL).
+	_panel_box = Control.new()
+	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_panel_box)
+	_panel_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_panel_box.offset_left = -PANEL_W * 0.5
+	_panel_box.offset_top = -PANEL_H * 0.5
+	_panel_box.offset_right = PANEL_W * 0.5
+	_panel_box.offset_bottom = PANEL_H * 0.5
+	# Asset-Ladung: FRAME_PATH liegt außerhalb von res:// — ResourceLoader
+	# exists()/load() kennen solche Pfade nicht (Bugfix v0.1.6.9, lief
+	# bisher immer in den StyleBoxFlat-Fallback). Deshalb globalize_path +
+	# FileAccess.file_exists; in Godot 4.8 gibt Image.load_from_file das
+	# geladene Image zurueck (bei Fehler null/leer) => Guards, dann
+	# ImageTexture als Atlas-Quelle. Fallback bleibt für fehlende/
+	# beschaedigte PNGs.
 	var abs_path := ProjectSettings.globalize_path("res://" + FRAME_PATH)
 	var tex: Texture2D = null
-	if ResourceLoader.exists(abs_path):
-		tex = ResourceLoader.load(abs_path)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.new()
+		var loaded: Image = img.load_from_file(abs_path)
+		if loaded != null and not loaded.is_empty():
+			tex = ImageTexture.create_from_image(loaded)
 	if tex != null:
 		var atlas := AtlasTexture.new()
 		atlas.atlas = tex
 		atlas.region = FRAME_REGION
 		var rect := TextureRect.new()
 		rect.texture = atlas
-		rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		# Aspect der Box == Aspect des Crops: STRETCH_SCALE fuellt exakt,
+		# ohne Letterboxing und ohne Verzerrung.
+		rect.stretch_mode = TextureRect.STRETCH_SCALE
 		rect.expand = true
 		_frame_bg = rect
 	else:
@@ -195,16 +226,15 @@ func _build_frame() -> void:
 		panel.add_theme_stylebox_override("panel", sb)
 		_frame_bg = panel
 	_frame_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_frame_bg)
-	_frame_bg.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_frame_bg.offset_left = -PANEL_W * 0.5
-	_frame_bg.offset_top = -PANEL_H * 0.5
-	_frame_bg.offset_right = PANEL_W * 0.5
-	_frame_bg.offset_bottom = PANEL_H * 0.5
+	_panel_box.add_child(_frame_bg)
+	_frame_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
-## Content: Titelzeile, Tabs, Auswahl-Box, Kopfzeile, Zeilenliste. Insets
-## meiden bei Assets den eingebrannten Titelbalken.
+## Content: Titelzeile, Tabs, Auswahl-Box, Kopfzeile, Zeilenliste. Haengt
+## als FULL_RECT-Kind an der zentrierten _panel_box (Bugfix v0.1.6.9:
+## bisher an der Fullscreen-Wurzel => Layout oben-links). Insets meiden bei
+## Assets den eingebrannten Titelbalken (im Crop bis y~186 => ~100 px bei
+## Panel-Hoehe 541).
 func _build_ui() -> void:
 	var content := MarginContainer.new()
 	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -213,7 +243,7 @@ func _build_ui() -> void:
 	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
 	if asset_path:
 		content.add_theme_constant_override("margin_left", 26)
-		content.add_theme_constant_override("margin_top", 48)
+		content.add_theme_constant_override("margin_top", 100)
 		content.add_theme_constant_override("margin_right", 26)
 		content.add_theme_constant_override("margin_bottom", 22)
 	else:
@@ -221,7 +251,7 @@ func _build_ui() -> void:
 		content.add_theme_constant_override("margin_top", 12)
 		content.add_theme_constant_override("margin_right", 14)
 		content.add_theme_constant_override("margin_bottom", 12)
-	add_child(content)
+	_panel_box.add_child(content)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
@@ -299,6 +329,10 @@ func _build_ui() -> void:
 # ---------------------------------------------------------------------------
 
 func _refresh() -> void:
+	# Defensiv (Bugfix v0.1.6.9): feed_snapshot/open_window koennten vor
+	# _ready laufen — ohne Guard crasht _row_list.refresh() auf Nil.
+	if _row_list == null:
+		return
 	_row_list.refresh()
 	_refresh_selected()
 	_refresh_header()
