@@ -1,0 +1,135 @@
+extends RefCounted
+## Built-in Uebersichts-Texte (Prompt 6.6, v0.1.6.7) — Fallback-Tabelle,
+## falls die Basis-JSONs (`assets_data/locales/*.json`) fehlen/defekt sind.
+## locales.gd merged diese Tabelle NACH den JSON-Tabellen, damit die
+## Uebersicht auch ohne Asset-Dateien lokalisierte Texte zeigt (Schluessel-
+## Anzeige waere der letzte Notnagel). Mod-Overlays bleiben davon unberuehrt
+## (Overlays werden nach den JSONs gemergt und gewinnen weiterhin).
+##
+## Kein `class_name` (headless-freundlich, gleiches Muster wie locales.gd).
+
+## Einmalige Kopie pro Sprache (wird von locales.gd per merge gefuettert).
+static var _applied: Dictionary = {}
+
+const TABLES := {
+	"de": {
+		"overview.title": "Übersicht (O)",
+		"overview.tab_all": "Alle",
+		"overview.tab_combat": "Kampf",
+		"overview.tab_mining": "Bergbau",
+		"overview.tab_navigation": "Navigation",
+		"overview.tab_bookmarks": "Bookmarks",
+		"overview.col_name": "Name",
+		"overview.col_type": "Typ",
+		"overview.col_distance": "Distanz",
+		"overview.col_speed": "Tempo",
+		"overview.dist_au": "%.2f AU",
+		"overview.dist_km": "%.1f km",
+		"overview.dist_m": "%.0f m",
+		"overview.selected_none": "Kein Ziel ausgewählt",
+		"overview.action_soon": "(demnächst)",
+		"overview.empty": "Keine Ziele im aktuellen System",
+		"overview.speed_static": "—",
+		"overview.menu_approach": "Anfliegen",
+		"overview.menu_orbit": "Im Orbit (%s)",
+		"overview.menu_keep": "Halteposition (%s)",
+		"overview.menu_warp_zero": "Zu Ziel warpen (0)",
+		"overview.menu_warp_range": "Warp (%s)",
+		"overview.menu_align": "Ausrichten",
+		"overview.menu_jump": "Springen",
+		"overview.menu_dock": "Andocken",
+		"overview.menu_lock": "Ziel aufschalten",
+		"overview.menu_bookmark_add": "Bookmark setzen",
+		"overview.menu_bookmark_remove": "Bookmark entfernen",
+		"overview.range_500m": "500 m",
+		"overview.range_1km": "1 km",
+		"overview.range_2_5km": "2,5 km",
+		"overview.range_5km": "5 km",
+		"overview.range_10km": "10 km",
+		"overview.range_20km": "20 km",
+		"overview.range_30km": "30 km",
+		"overview.range_50km": "50 km",
+		"overview.range_70km": "70 km",
+		"overview.range_100km": "100 km",
+		"overview.type_ship": "Schiff",
+		"overview.type_asteroid": "Asteroid",
+		"overview.type_wreck": "Wrack",
+		"overview.type_station": "Station",
+		"overview.type_stargate": "Sprungtor",
+		"overview.type_planet": "Planet",
+		"overview.type_moon": "Mond",
+		"overview.type_star": "Stern",
+		"overview.type_asteroid_belt": "Gürtel",
+		"overview.type_beacon": "Boje",
+		"overview.type_bookmark": "Bookmark",
+		"overview.name_asteroid": "Asteroid #%d",
+		"overview.name_wreck": "Wrack #%d",
+		"overview.bookmark_added": "Bookmark gesetzt: %s",
+		"overview.bookmark_removed": "Bookmark entfernt: %s",
+	},
+	"en": {
+		"overview.title": "Overview (O)",
+		"overview.tab_all": "All",
+		"overview.tab_combat": "Combat",
+		"overview.tab_mining": "Mining",
+		"overview.tab_navigation": "Navigation",
+		"overview.tab_bookmarks": "Bookmarks",
+		"overview.col_name": "Name",
+		"overview.col_type": "Type",
+		"overview.col_distance": "Distance",
+		"overview.col_speed": "Speed",
+		"overview.dist_au": "%.2f AU",
+		"overview.dist_km": "%.1f km",
+		"overview.dist_m": "%.0f m",
+		"overview.selected_none": "No target selected",
+		"overview.action_soon": "(coming soon)",
+		"overview.empty": "No objects in the current system",
+		"overview.speed_static": "—",
+		"overview.menu_approach": "Approach",
+		"overview.menu_orbit": "Orbit (%s)",
+		"overview.menu_keep": "Keep (%s)",
+		"overview.menu_warp_zero": "Warp to target (0)",
+		"overview.menu_warp_range": "Warp (%s)",
+		"overview.menu_align": "Align",
+		"overview.menu_jump": "Jump",
+		"overview.menu_dock": "Dock",
+		"overview.menu_lock": "Lock target",
+		"overview.menu_bookmark_add": "Add bookmark",
+		"overview.menu_bookmark_remove": "Remove bookmark",
+		"overview.range_500m": "500 m",
+		"overview.range_1km": "1 km",
+		"overview.range_2_5km": "2.5 km",
+		"overview.range_5km": "5 km",
+		"overview.range_10km": "10 km",
+		"overview.range_20km": "20 km",
+		"overview.range_30km": "30 km",
+		"overview.range_50km": "50 km",
+		"overview.range_70km": "70 km",
+		"overview.range_100km": "100 km",
+		"overview.type_ship": "Ship",
+		"overview.type_asteroid": "Asteroid",
+		"overview.type_wreck": "Wreck",
+		"overview.type_station": "Station",
+		"overview.type_stargate": "Stargate",
+		"overview.type_planet": "Planet",
+		"overview.type_moon": "Moon",
+		"overview.type_star": "Star",
+		"overview.type_asteroid_belt": "Belt",
+		"overview.type_beacon": "Beacon",
+		"overview.type_bookmark": "Bookmark",
+		"overview.name_asteroid": "Asteroid #%d",
+		"overview.name_wreck": "Wreck #%d",
+		"overview.bookmark_added": "Bookmark added: %s",
+		"overview.bookmark_removed": "Bookmark removed: %s",
+	},
+}
+
+
+## Merged die Fallback-Texte der aktiven Sprache in `table` (Ueberschreiben
+## erlaubt — die JSON-Keys existieren normalerweise nicht).
+static func apply_for(lang: String, table: Dictionary) -> void:
+	if not _applied.has(lang):
+		var fallback: Dictionary = TABLES.get(lang, {})
+		if not fallback.is_empty():
+			table.merge(fallback, true)
+			_applied[lang] = true

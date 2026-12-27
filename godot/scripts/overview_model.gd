@@ -1,0 +1,382 @@
+extends RefCounted
+## Overview-Modell (Prompt 6.6, v0.1.6.7) — reine Datenlogik fuer das
+## Uebersichts-Panel (scripts/overview_panel.gd) und die 3D-Ziel-Brackets
+## (scripts/space_brackets.gd). Keine Node-/GUI-Abhaengigkeit.
+##
+## Datenquellen:
+##   * WorldSnapshot (30 Hz, godot_bridge.rs): ships/asteroids/wrecks mit
+##     f32-Positionen (`position`), Schiffe zusaetzlich `velocity`;
+##   * `network.get_space_objects()` (space_bridge.rs): Katalog-Objekte
+##     (Stern/Planet/Mond/Guertel/Station/Sprungtor/Boje) mit f64-Positionen
+##     (`position_m_f64`, Fallback `grid_center_m_f64`);
+##   * Session-Bookmarks: rein client-lokal und speicherbasiert.
+##
+## Zwei-Ebenen-Regel: Distanzen werden in f64 gerechnet (GDScript-`float`
+## == f64); f32-Snapshot-Positionen sind eine dokumentierte
+## Praezisionsgrenze ab ~1e8 m (der Server bleibt die f64-Autoritaet).
+## Die Brackets konvertieren f64 -> f32 fuer `Camera3D.unproject_position()`
+## (explizite Floating-Origin-Transformation).
+##
+## Anti-Jitter: neu sortiert wird fruehestens nach RESORT_INTERVAL_S und
+## nur wenn weder eine Zeile gehovert wird noch ein Kontextmenue offen ist
+## (set_hover/set_menu_open) — sonst springt die Liste waehrend des Klicks.
+##
+## Distanz-Format (feste Reihenfolge, keine Luecken): >= 0,1 AU -> AU,
+## >= 10 km -> km, sonst -> m (Locale-Schluessel overview.dist_*).
+##
+## Kein `class_name` (headless-freundlich, gleiches Muster wie locales.gd).
+
+const LOCALES := preload("res://scripts/locales.gd")
+
+const AU_M := 149_597_870_700.0
+## Untergrenze fuer das AU-Format: 0,1 AU (ROADMAP 6.6).
+const AU_THRESHOLD_M := 0.1 * AU_M
+## Untergrenze fuer das km-Format (darunter Meter).
+const KM_THRESHOLD_M := 10_000.0
+
+## Unter dieser Distanz bietet das Kontextmenue die "im Grid"-Aktionen
+## (Approach/Orbit/Keep/Jump/Dock), darueber die Warp-Aktionen.
+const GRID_MENU_THRESHOLD_M := 150_000.0
+## Jump/Dock-Gate (ROADMAP 6.6): nur unterhalb dieser Distanz angeboten.
+const DOCK_JUMP_GATE_M := 2_500.0
+
+## Mindest-Abstand zweier automatischer Re-Sorts (Anti-Jitter).
+const RESORT_INTERVAL_S := 0.5
+
+## Filter-Tabs (Reihenfolge = Anzeige im Panel).
+const FILTERS := ["all", "combat", "mining", "navigation", "bookmarks"]
+## Arten unter "Navigation" (Stationen/Gates/Planeten + Monde/Bojen).
+const NAVIGATION_KINDS := ["station", "stargate", "planet", "moon", "beacon"]
+
+## Alle Zeilen (Unsortiert), pro Feed neu aufgebaut.
+var rows: Array = []
+## Sichtbare Zeilen (gefiltert + sortiert) — lesen Panel und Brackets.
+var visible_rows: Array = []
+## Filter-/Sortier-/Auswahl-Zustand.
+var filter_name: String = "all"
+var sort_column: String = "dist_m"
+var sort_asc: bool = true
+var selected_row_id: String = ""
+## Hover-/Menue-Pausen-Flags (Anti-Jitter).
+var hover_paused: bool = false
+var menu_open: bool = false
+## Session-Bookmarks (speicherbasiert): [{row_id, name, kind, pos_f64}].
+var bookmarks: Array = []
+## Ursprung (eigene Position, f64) des letzten Feeds — add_bookmark materialisiert
+## die Bookmark-Zeile sofort mit diesem Ursprung (Distanz), sonst tauchte sie
+## erst beim naechsten Feed auf.
+var _last_origin: PackedFloat64Array = PackedFloat64Array([0.0, 0.0, 0.0])
+
+var _last_sort_ms: int = 0
+
+
+## Baut die Zeilen aus Snapshot + SpaceObjects neu auf; das eigene Schiff
+## (own_entity_id) und Objekte fremder Systeme werden uebersprungen.
+func feed(system_id: String, snapshot: Dictionary, space_objects: Array, own_entity_id: int) -> void:
+	rows.clear()
+	var origin := _own_position_f64(snapshot, own_entity_id)
+	_last_origin = origin
+	for entry in snapshot.get("ships", []):
+		var entity_id := int(entry.get("entity_id", -1))
+		if entity_id == own_entity_id:
+			continue
+		var velocity: Vector3 = entry.get("velocity", Vector3.ZERO)
+		rows.append(_make_row(
+			"ship:%d" % entity_id, "ship", "ship",
+			str(entry.get("ship_template_id", "")),
+			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			velocity.length(), entity_id, true))
+	for entry in snapshot.get("asteroids", []):
+		var entity_id := int(entry.get("entity_id", -1))
+		rows.append(_make_row(
+			"asteroid:%d" % entity_id, "asteroid", "asteroid",
+			LOCALES.t("overview.name_asteroid", [entity_id]),
+			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			-1.0, entity_id, true))
+	for entry in snapshot.get("wrecks", []):
+		var entity_id := int(entry.get("entity_id", -1))
+		rows.append(_make_row(
+			"wreck:%d" % entity_id, "wreck", "wreck",
+			LOCALES.t("overview.name_wreck", [entity_id]),
+			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			-1.0, entity_id, true))
+	for obj in space_objects:
+		if str(obj.get("system_id", "")) != system_id:
+			continue
+		rows.append(_make_row(
+			"obj:%s" % str(obj.get("id", "")), "space", str(obj.get("kind", "")),
+			str(obj.get("name", "")), _object_position_f64(obj), origin,
+			-1.0, -1, false))
+	for bookmark in bookmarks:
+		rows.append(_make_row(
+			str(bookmark.get("row_id", "")), "bookmark", "bookmark",
+			str(bookmark.get("name", "")),
+			bookmark.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0])),
+			origin, -1.0, -1, false))
+	_rebuild_visible(false)
+
+
+## Eigene Position (f64) aus dem Snapshot; Null-Vektor wenn das eigene
+## Schiff (noch) nicht im Snapshot steht.
+func _own_position_f64(snapshot: Dictionary, own_entity_id: int) -> PackedFloat64Array:
+	for entry in snapshot.get("ships", []):
+		if int(entry.get("entity_id", -1)) == own_entity_id:
+			return _to_f64(entry.get("position", Vector3.ZERO))
+	return PackedFloat64Array([0.0, 0.0, 0.0])
+
+
+## SpaceObject-Position in f64: `position_m_f64`, Fallback
+## `grid_center_m_f64` (z. B. Stationen mit Centered-Anker).
+func _object_position_f64(obj: Dictionary) -> PackedFloat64Array:
+	var pos: Variant = obj.get("position_m_f64", null)
+	if pos == null:
+		pos = obj.get("grid_center_m_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
+	return _to_f64(pos)
+
+
+func _to_f64(v: Variant) -> PackedFloat64Array:
+	if v is Vector3:
+		var vec: Vector3 = v
+		return PackedFloat64Array([vec.x, vec.y, vec.z])
+	if v is PackedFloat64Array:
+		return v
+	if v is Array:
+		var src: Array = v
+		var arr := PackedFloat64Array()
+		arr.resize(src.size())
+		for i in src.size():
+			arr[i] = float(src[i])
+		return arr
+	return PackedFloat64Array([0.0, 0.0, 0.0])
+
+
+func _make_row(
+	row_id: String, category: String, kind: String, display_name: String,
+	pos_f64: PackedFloat64Array, origin: PackedFloat64Array,
+	speed_mps: float, entity_id: int, lockable: bool
+) -> Dictionary:
+	return {
+		"row_id": row_id,
+		"category": category,
+		"kind": kind,
+		"name": display_name,
+		"type_key": "type_" + kind,
+		"pos_f64": pos_f64,
+		"dist_m": _distance_m(origin, pos_f64),
+		"speed_mps": speed_mps,
+		"entity_id": entity_id,
+		"lockable": lockable,
+	}
+
+
+## f64-Distanz (Zwei-Ebenen-Regel: Distanzberechnung bleibt f64).
+func _distance_m(a: PackedFloat64Array, b: PackedFloat64Array) -> float:
+	var dx := float(a[0]) - float(b[0])
+	var dy := float(a[1]) - float(b[1])
+	var dz := float(a[2]) - float(b[2])
+	return sqrt(dx * dx + dy * dy + dz * dz)
+
+
+## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m.
+func format_distance(meters: float) -> String:
+	if meters >= AU_THRESHOLD_M:
+		return LOCALES.t("overview.dist_au", [meters / AU_M])
+	if meters >= KM_THRESHOLD_M:
+		return LOCALES.t("overview.dist_km", [meters / 1000.0])
+	return LOCALES.t("overview.dist_m", [meters])
+
+
+## True, wenn die Zeile unterhalb der Grid-Menu-Schwelle liegt (Kontext-
+## menue: im Grid -> Approach/Orbit/Keep/Jump/Dock; sonst Warp-Aktionen).
+func is_in_grid(row: Dictionary) -> bool:
+	return float(row.get("dist_m", 0.0)) < GRID_MENU_THRESHOLD_M
+
+
+func _matches_filter(row: Dictionary) -> bool:
+	match filter_name:
+		"combat":
+			return str(row.get("category", "")) == "ship"
+		"mining":
+			var category := str(row.get("category", ""))
+			return category == "asteroid" or category == "wreck"
+		"navigation":
+			return str(row.get("category", "")) == "space" and \
+				NAVIGATION_KINDS.has(str(row.get("kind", "")))
+		"bookmarks":
+			return str(row.get("category", "")) == "bookmark"
+	return true
+
+
+## Sichtbare Menge neu aufbauen; Sortieren nur wenn erlaubt (Anti-Jitter)
+## oder erzwungen (force_sort: Filter-/Sortier-Wechsel, erster Feed).
+func _rebuild_visible(force_sort: bool = false) -> void:
+	visible_rows = rows.filter(_matches_filter)
+	var now_ms := Time.get_ticks_msec()
+	var may_sort: bool = force_sort or (
+		not hover_paused and not menu_open
+		and now_ms - _last_sort_ms >= int(RESORT_INTERVAL_S * 1000.0)
+	)
+	if may_sort:
+		visible_rows.sort_custom(_row_less)
+		_last_sort_ms = now_ms
+
+
+## Stabiler Comparator: aktivierte Spalte (Tie-Break row_id lexikalisch).
+func _row_less(a: Dictionary, b: Dictionary) -> bool:
+	var va: Variant = a.get(sort_column, 0)
+	var vb: Variant = b.get(sort_column, 0)
+	if typeof(va) == TYPE_STRING and typeof(vb) == TYPE_STRING:
+		var cmp: int = (va as String).nocasecmp_to(vb as String)
+		if cmp != 0:
+			return (cmp < 0) == sort_asc
+	elif va != vb:
+		return (va < vb) == sort_asc
+	return str(a.get("row_id", "")) < str(b.get("row_id", ""))
+
+
+func set_filter(name: String) -> void:
+	filter_name = name
+	_rebuild_visible(true)
+
+
+## Klick auf eine Kopfzeilen-Spalte: gleicher Spaltenwechsel dreht die
+## Richtung, sonst aufsteigend neu sortiert.
+func set_sort(column: String) -> void:
+	if sort_column == column:
+		sort_asc = not sort_asc
+	else:
+		sort_column = column
+		sort_asc = true
+	_rebuild_visible(true)
+
+
+func select_row(row_id: String) -> void:
+	selected_row_id = row_id
+
+
+func set_hover(row_id: String) -> void:
+	set_hover_paused(not row_id.is_empty())
+
+
+## Pausiert das Re-Sortieren, solange irgendetwo gehovert wird (Zeilenliste
+## ODER 3D-Bracket); das Panel ruft das mit dem Aggregat beider Hover-Quellen auf.
+func set_hover_paused(paused: bool) -> void:
+	hover_paused = paused
+
+
+func set_menu_open(open: bool) -> void:
+	menu_open = open
+
+
+## Ausgewaehlte Zeile (auch wenn der Filter sie gerade versteckt);
+## leeres Dictionary = keine Auswahl.
+func selected_row() -> Dictionary:
+	for row in rows:
+		if str(row.get("row_id", "")) == selected_row_id:
+			return row
+	return {}
+
+
+## Session-Bookmark aus einer Zeile anlegen (speicherbasiert). Die
+## Bookmark-Zeile wird sofort in `rows` materialisiert (Distanz gegen den
+## Ursprung des letzten Feeds), damit der Bookmarks-Tab sie ohne den naechsten
+## Feed zeigt; der naechste Feed rebuilt `rows` aus `bookmarks` (ohne Duplikate).
+func add_bookmark(row: Dictionary) -> void:
+	var bm_id := "bm:%d" % bookmarks.size()
+	var bm_pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
+	bookmarks.append({
+		"row_id": bm_id,
+		"name": str(row.get("name", "")),
+		"kind": str(row.get("kind", "")),
+		"pos_f64": bm_pos,
+	})
+	rows.append(_make_row(
+		bm_id, "bookmark", "bookmark",
+		str(row.get("name", "")), bm_pos, _last_origin, -1.0, -1, false))
+	_rebuild_visible(true)
+
+
+func remove_bookmark(row_id: String) -> void:
+	for i in range(bookmarks.size() - 1, -1, -1):
+		if str(bookmarks[i].get("row_id", "")) == row_id:
+			bookmarks.remove_at(i)
+	for i in range(rows.size() - 1, -1, -1):
+		if str(rows[i].get("row_id", "")) == row_id:
+			rows.remove_at(i)
+	_rebuild_visible(true)
+
+
+## Verbindung getrennt: Zeilen leeren (Bookmarks bleiben — Session-Wissen).
+func reset() -> void:
+	rows.clear()
+	visible_rows.clear()
+	selected_row_id = ""
+	hover_paused = false
+	menu_open = false
+
+
+# ---------------------------------------------------------------------------
+# Selbst-Test (Env RAGESPACE_OVERVIEW_SELFTEST=1, aufrufbar aus dem Panel;
+# uebt Zeilenbau, Distanz-Format, Filter, Sortierung, Gates und Bookmarks —
+# Codepfade, die ein geschlossenes Panel headless nie erreicht).
+# ---------------------------------------------------------------------------
+
+func self_test() -> int:
+	var errors := 0
+	var snapshot := {
+		"system_id": "selftest",
+		"ships": [
+			{"entity_id": 1, "ship_template_id": "own", "position": Vector3.ZERO, "velocity": Vector3.ZERO},
+			{"entity_id": 2, "ship_template_id": "test_hauler", "position": Vector3(1000.0, 0.0, 0.0), "velocity": Vector3(30.0, 0.0, 0.0)},
+		],
+		"asteroids": [{"entity_id": 3, "position": Vector3(0.0, 0.0, 200_000.0)}],
+		"wrecks": [{"entity_id": 4, "position": Vector3(0.0, 0.0, 0.0)}],
+	}
+	var objects := [
+		{"id": "st_station", "name": "Test Station", "system_id": "selftest", "kind": "station", "position_m_f64": PackedFloat64Array([1.6e9, 0.0, 0.0])},
+		{"id": "other_sys", "name": "Fremd", "system_id": "anders", "kind": "station", "position_m_f64": PackedFloat64Array([0.0, 0.0, 0.0])},
+	]
+	feed("selftest", snapshot, objects, 1)
+	# Eigenes Schiff (id 1) und Fremd-System-Objekt ausgeschlossen -> 4 Zeilen.
+	errors += _check(rows.size() == 4, "Zeilenanzahl 4")
+	# Distanz-Format an den Grenzen (0,1 AU / 10 km).
+	errors += _check(format_distance(AU_THRESHOLD_M).ends_with("AU"), "AU-Format an 0,1 AU")
+	errors += _check(format_distance(AU_THRESHOLD_M - 1.0).ends_with("km"), "km-Format unter 0,1 AU")
+	errors += _check(format_distance(KM_THRESHOLD_M).ends_with("km"), "km-Format an 10 km")
+	errors += _check(format_distance(9999.0).ends_with("m"), "m-Format unter 10 km")
+	# Filter-Zaehler.
+	set_filter("combat")
+	errors += _check(visible_rows.size() == 1, "Kampf-Filter = 1 Schiff")
+	set_filter("mining")
+	errors += _check(visible_rows.size() == 2, "Mining-Filter = 2")
+	set_filter("navigation")
+	errors += _check(visible_rows.size() == 1, "Navigations-Filter = 1 Station")
+	set_filter("all")
+	errors += _check(visible_rows.size() == 4, "Alle-Filter = 4")
+	# Sortierung Distanz aufsteigend: engstes Ziel (Wrack, 0 m) zuerst.
+	errors += _check(str(visible_rows[0].get("row_id", "")) == "wreck:4", "Sortierung Distanz")
+	# Grid-Gates.
+	set_filter("mining")
+	errors += _check(is_in_grid(visible_rows[0]), "Wrack im Grid (<150 km)")
+	set_filter("all")
+	var station_row: Dictionary = {}
+	for row in rows:
+		if str(row.get("row_id", "")) == "obj:st_station":
+			station_row = row
+	errors += _check(not is_in_grid(station_row), "Station ausserhalb Grid (1,6e9 m)")
+	# Bookmarks: setzen + eigener Tab-Zeiger + entfernen.
+	add_bookmark(station_row)
+	set_filter("bookmarks")
+	errors += _check(visible_rows.size() == 1, "Bookmark-Tab = 1")
+	remove_bookmark("bm:0")
+	errors += _check(visible_rows.is_empty(), "Bookmark entfernt")
+	set_filter("all")
+	print("[OVERVIEW-SELFTEST] Fehler: %d" % errors)
+	return errors
+
+
+func _check(condition: bool, label: String) -> int:
+	if not condition:
+		print("[OVERVIEW-SELFTEST] FEHLER: %s" % label)
+		return 1
+	return 0

@@ -1,0 +1,371 @@
+extends Control
+## Uebersichts-Panel (Prompt 6.6, v0.1.6.7) — rechts angedockt, NON-MODAL
+## Zieluebersicht: Filter-Tabs, sortierbare Spalten, Auswahl-Box,
+## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
+## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
+## fitting_window.gd -> fitting_module_list.gd).
+##
+## Daten: overview_model.gd (Zeilen/Distanzen/Filter/Bookmarks), gespiest
+## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
+## `network.get_space_objects()` (space_bridge.rs).
+##
+## Rahmen-Asset `assets_data/ui/hud/overview_frame.png` (1344x756 RGBA,
+## zentrierter Rahmen auf transparentem Grund): Pfad-Aufloesung wie in
+## locales.gd (globalize_path + exists()-Guard); FRAME_REGION croppt die
+## Rahmen-Region (AtlasTexture), Content-Insets meiden den eingebrannten
+## Titelbalken. Fehlt das Asset: prozeduraler StyleBoxFlat-Rahmen.
+##
+## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
+## (network.lock_target; Server-Quittung per combat_result_received) und
+## die Session-Bookmarks. Alle weiteren Aktionen erscheinen disabled mit
+## „(demnaechst)""-Suffix (overview.action_soon).
+##
+## Kein `class_name` (headless-freundlich, gleiches Muster wie
+## fitting_window.gd).
+
+const LOCALES := preload("res://scripts/locales.gd")
+const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
+const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
+
+## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass (Aspekt ~640:600).
+const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
+const FRAME_REGION := Rect2(400.0, 80.0, 640.0, 600.0)
+const PANEL_W := 500.0
+const PANEL_H := 470.0
+
+## Auswahl-Box Schnellaktionen (Reihenfolge) + Basis-Locale-Schluessel.
+const QUICK_BASE_KEYS := ["menu_align", "menu_approach", "menu_orbit", "menu_keep", "menu_lock", "menu_jump"]
+
+## Sortierbare Kopfzeilen-Spalten: [Schluessel, Locale-Schluessel].
+const HEADER_COLUMNS := [
+	["dist_m", "col_distance"],
+	["name", "col_name"],
+	["type_key", "col_type"],
+	["speed_mps", "col_speed"],
+]
+
+## NetworkNode-Referenz (einmalig via setup()); ungetypt, weil die
+## GDExtension-Klasse keinen class_name hat.
+var _network: Node = null
+var _model = OVERVIEW_MODEL_SCRIPT.new()
+var _row_list
+## Zuletzt empfangener Snapshot ( fuer Re-Feed beim Oeffnen des Panels).
+var _snapshot: Dictionary = {}
+var _own_entity_id: int = -1
+## Hover-Quellen fuer den Anti-Jitter (Zeile und Bracket getrennt).
+var _hover_row: String = ""
+var _hover_bracket: String = ""
+
+# --- UI-Referenzen (werden in _ready aufgebaut) ---
+var _frame_bg: Control
+var _title_label: Label
+var _selected_label: Label
+var _tab_buttons: Array = []
+var _quick_buttons: Array = []
+var _header_buttons: Array = []
+var _empty_label: Label
+
+
+func _ready() -> void:
+	# Full-Rect im Parent (Hud-CanvasLayer) + Mouse-Passthrough: das Panel ist
+	# NON-MODAL (ROADMAP 6.6) — leere/flaechige Bereiche lassen Klicks zum
+	# 3D-Raum durch, nur Widgets (Buttons/Zeilen) fangen Input. Anker auf
+	# Viewport, damit die zentrierte Frame-Box korrekt layoutet (wie AimOverlay).
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_frame()
+	_build_ui()
+	# Selbst-Test (nur mit Env RAGESPACE_OVERVIEW_SELFTEST): uebt die
+	# Panel-Pfade headless (Zeilenbau, Tabs, Menue, oeffnen/schliessen).
+	if OS.get_environment("RAGESPACE_OVERVIEW_SELFTEST") != "":
+		if _model.self_test() != 0:
+			push_warning("RageSpace: Overview-Selftest fehlgeschlagen.")
+		open_window()
+		close_window()
+
+
+## Setzt die Netzwerk-Referenz (main.gd ruft das einmalig in _ready).
+func setup(network: Node) -> void:
+	_network = network
+
+
+## main.gd speist pro WorldSnapshot: solange das Panel offen ist, wird das
+## Modell gefuettert und die Liste neu gebaut; sonst nur zwischengelegt
+## (das Oeffnen selbst feedet).
+func feed_snapshot(snapshot: Dictionary, own_entity_id: int) -> void:
+	_snapshot = snapshot
+	_own_entity_id = own_entity_id
+	if not visible:
+		return
+	_feed_model()
+	_refresh()
+
+
+func _feed_model() -> void:
+	var space_objects: Array = []
+	if _network != null:
+		space_objects = _network.get_space_objects()
+	_model.feed(str(_snapshot.get("system_id", "")), _snapshot, space_objects, _own_entity_id)
+
+
+func open_window() -> void:
+	visible = true
+	_feed_model()
+	_refresh()
+
+
+func close_window() -> void:
+	visible = false
+	_model.set_menu_open(false)
+	_model.set_hover("")
+	_hover_row = ""
+	_hover_bracket = ""
+
+
+## Verbindung getrennt (main._clear_ships): Zeilen leer, Auswahl zurueck;
+## Bookmarks bleiben (Session-Wissen).
+func reset() -> void:
+	_model.reset()
+	_snapshot = {}
+	_own_entity_id = -1
+	if visible:
+		_refresh()
+
+
+## Bracket-Ziele (liest space_brackets.gd pro Frame): Zeilen-ID +
+## Weltposition. Die f64->f32-Umrechnung passiert hier (explizite
+## Floating-Origin-Transformation; unproject_position verlangt f32).
+## Leeres Array, solange das Panel geschlossen ist.
+func get_bracket_targets() -> Array:
+	var targets: Array = []
+	if not visible:
+		return targets
+	for row in _model.visible_rows:
+		var pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array())
+		var row_id := str(row.get("row_id", ""))
+		targets.append({
+			"row_id": row_id,
+			"pos": Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
+			"selected": row_id == _model.selected_row_id,
+		})
+	return targets
+
+
+## Hover-Melden (Zeilen per Signal, Brackets per Aufruf bei Wechsel):
+## beide Quellen pausieren den Re-Sort, solange irgendwo gehovert wird.
+func _on_row_hover(row_id: String) -> void:
+	_hover_row = row_id
+	_update_hover_pause()
+
+
+func set_bracket_hover(row_id: String) -> void:
+	_hover_bracket = row_id
+	_update_hover_pause()
+
+
+## Aggregat beider Hover-Quellen (Zeilenliste + Bracket) ins Modell spiegeln.
+func _update_hover_pause() -> void:
+	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
+
+
+## Rahmen: Asset-first (AtlasTexture-Crop von overview_frame.png) mit
+## prozeduralem StyleBoxFlat-Fallback; mouse_filter IGNORE, damit der
+## Rahmen nie die Maus blockiert.
+func _build_frame() -> void:
+	var abs_path := ProjectSettings.globalize_path("res://" + FRAME_PATH)
+	var tex: Texture2D = null
+	if ResourceLoader.exists(abs_path):
+		tex = ResourceLoader.load(abs_path)
+	if tex != null:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = tex
+		atlas.region = FRAME_REGION
+		var rect := TextureRect.new()
+		rect.texture = atlas
+		rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		rect.expand = true
+		_frame_bg = rect
+	else:
+		var panel := Panel.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color("#0a1420")
+		sb.border_color = Color("#7fd4ff")
+		sb.set_border_width_all(2)
+		sb.set_corner_radius_all(6)
+		panel.add_theme_stylebox_override("panel", sb)
+		_frame_bg = panel
+	_frame_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_frame_bg)
+	_frame_bg.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_frame_bg.offset_left = -PANEL_W * 0.5
+	_frame_bg.offset_top = -PANEL_H * 0.5
+	_frame_bg.offset_right = PANEL_W * 0.5
+	_frame_bg.offset_bottom = PANEL_H * 0.5
+
+
+## Content: Titelzeile, Tabs, Auswahl-Box, Kopfzeile, Zeilenliste. Insets
+## meiden bei Assets den eingebrannten Titelbalken.
+func _build_ui() -> void:
+	var content := MarginContainer.new()
+	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var asset_path: bool = _frame_bg is TextureRect
+	# Godot 4: MarginContainerInsets laufen ueber Theme-Konstanten (wie in
+	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
+	if asset_path:
+		content.add_theme_constant_override("margin_left", 26)
+		content.add_theme_constant_override("margin_top", 48)
+		content.add_theme_constant_override("margin_right", 26)
+		content.add_theme_constant_override("margin_bottom", 22)
+	else:
+		content.add_theme_constant_override("margin_left", 14)
+		content.add_theme_constant_override("margin_top", 12)
+		content.add_theme_constant_override("margin_right", 14)
+		content.add_theme_constant_override("margin_bottom", 12)
+	add_child(content)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 6)
+	content.add_child(vbox)
+	# Titelzeile: lokalisierter Titel + funktionierender Schliessen-Knopf.
+	# Im Asset-Pfad zeigt der eingebrannte Balken "OVERVIEW" — der eigene
+	# Titel bleibt dort verborgen, der Close-Knopf bleibt-functional.
+	var title_row := HBoxContainer.new()
+	_title_label = Label.new()
+	_title_label.text = LOCALES.t("overview.title")
+	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_label.add_theme_font_size_override("font_size", 16)
+	_title_label.visible = not asset_path
+	title_row.add_child(_title_label)
+	var close_button := Button.new()
+	close_button.text = "X"
+	close_button.pressed.connect(close_window)
+	title_row.add_child(close_button)
+	vbox.add_child(title_row)
+	# Filter-Tabs (exklusive Gruppe).
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 4)
+	var group := ButtonGroup.new()
+	for filter_name in OVERVIEW_MODEL_SCRIPT.FILTERS:
+		var button := Button.new()
+		button.text = LOCALES.t("overview.tab_" + filter_name)
+		button.toggle_mode = true
+		button.button_group = group
+		button.pressed.connect(_on_tab_pressed.bind(filter_name))
+		tab_row.add_child(button)
+		_tab_buttons.append(button)
+	vbox.add_child(tab_row)
+	_tab_buttons[0].button_pressed = true
+	# Auswahl-Box: Zielname + Distanz + Schnellaktionen.
+	_selected_label = Label.new()
+	_selected_label.text = LOCALES.t("overview.selected_none")
+	_selected_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_selected_label)
+	var quick_row := HBoxContainer.new()
+	quick_row.add_theme_constant_override("separation", 4)
+	for i in QUICK_BASE_KEYS.size():
+		var button := Button.new()
+		button.disabled = true
+		button.text = LOCALES.t("overview." + QUICK_BASE_KEYS[i])
+		button.pressed.connect(_on_quick_pressed.bind(i))
+		quick_row.add_child(button)
+		_quick_buttons.append(button)
+	vbox.add_child(quick_row)
+	# Kopfzeile: vier sortierbare Spalten.
+	var header_row := HBoxContainer.new()
+	for i in HEADER_COLUMNS.size():
+		var button := Button.new()
+		button.text = LOCALES.t("overview." + HEADER_COLUMNS[i][1])
+		button.pressed.connect(_on_header_pressed.bind(HEADER_COLUMNS[i][0]))
+		header_row.add_child(button)
+		_header_buttons.append(button)
+	vbox.add_child(header_row)
+	# Zeilenliste (ScrollContainer) + Leer-Hinweis.
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+	_row_list = OVERVIEW_ROW_LIST_SCRIPT.new()
+	_row_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_row_list.setup(self, _model)
+	scroll.add_child(_row_list)
+	_empty_label = Label.new()
+	_empty_label.text = LOCALES.t("overview.empty")
+	_empty_label.visible = false
+	vbox.add_child(_empty_label)
+	_row_list.set_empty_label(_empty_label)
+
+
+# ---------------------------------------------------------------------------
+# Refresh + Eingaben (Tabs, Kopfzeile, Schnellaktionen)
+# ---------------------------------------------------------------------------
+
+func _refresh() -> void:
+	_row_list.refresh()
+	_refresh_selected()
+	_refresh_header()
+
+
+func _refresh_selected() -> void:
+	var row := _model.selected_row()
+	if row.is_empty():
+		_selected_label.text = LOCALES.t("overview.selected_none")
+	else:
+		_selected_label.text = "%s — %s" % [
+			str(row.get("name", "")),
+			_model.format_distance(float(row.get("dist_m", 0.0))),
+		]
+	# Schnellaktionen: nur "Ziel aufschalten" ist live (ROADMAP 6.6),
+	# der Rest bleibt disabled mit "(demnaechst)"-Suffix.
+	var lockable: bool = not row.is_empty() and bool(row.get("lockable", false))
+	var soon := " " + LOCALES.t("overview.action_soon")
+	for i in _quick_buttons.size():
+		var button: Button = _quick_buttons[i]
+		if i == 4:
+			button.disabled = not lockable
+			button.text = LOCALES.t("overview.menu_lock")
+		else:
+			button.disabled = true
+			button.text = LOCALES.t("overview." + QUICK_BASE_KEYS[i]) + soon
+	_row_list.style_selected(_model.selected_row_id)
+
+
+func _refresh_header() -> void:
+	for i in _header_buttons.size():
+		var button: Button = _header_buttons[i]
+		var column: String = HEADER_COLUMNS[i][0]
+		var suffix := ""
+		if _model.sort_column == column:
+			suffix = " ▲" if _model.sort_asc else " ▼"
+		button.text = LOCALES.t("overview." + HEADER_COLUMNS[i][1]) + suffix
+
+
+func _on_tab_pressed(filter_name: String) -> void:
+	_model.set_filter(filter_name)
+	_refresh()
+
+
+func _on_header_pressed(column: String) -> void:
+	_model.set_sort(column)
+	_refresh()
+
+
+func _on_quick_pressed(index: int) -> void:
+	# Nur Index 4 ("Ziel aufschalten") ist live; der Rest ist disabled.
+	if index != 4:
+		return
+	var row := _model.selected_row()
+	if not row.is_empty():
+		_request_lock(row)
+
+
+## Einzige live verdrahtete Server-Aktion (ROADMAP 6.6): Ziel ueber die
+## Bridge sperren; der Server quittiert per combat_result_received
+## (main.gd zeigt die Meldung im HUD).
+func _request_lock(row: Dictionary) -> void:
+	var entity_id := int(row.get("entity_id", -1))
+	if _network == null or entity_id < 0:
+		print("RageSpace: Ziel-Lock nicht moeglich (kein Netzwerk/Ziel).")
+		return
+	if _network.lock_target(entity_id):
+		print("RageSpace: Ziel-Lock angefordert: entity_id=%d." % entity_id)
+	else:
+		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % entity_id)

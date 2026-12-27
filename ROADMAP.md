@@ -223,7 +223,7 @@
 ### Phase B: Gameplay-Systeme & Abnahme (`v0.1.6.7` – `v0.1.6.14`)
 > **⚠️ Hinweis zur Informationslage & Ausarbeitung:** Für alle Punkte ab **6.6** wird die genaue Informationslage (bestehende UI-Nodes, Netzwerk-Payloads, Ship-Snapshots und Grid-Übergänge aus Phase A) nach Abschluss von **Prompt 6.4a** nachgereicht und jeder Punkt vor seiner Umsetzung präzise in Einzelschritte und Akzeptanzkriterien aufgeschlüsselt. **Noch nicht vorab implementieren.** Für **6.6** und **6.8** liegt die Detail-Spezifikation bereits vor (siehe Unterpunkte); die Umsetzung bleibt bis Abschluss von **6.4a** gesperrt.
 
-- [ ] **6.6 Overview** *(Grobziel: `TargetRef`-Umstellung, Spalten, Filter-Tabs, Rechtsklick-Kontextmenü & Session-Bookmarks — Detail-Spezifikation liegt vor; Umsetzung erst nach 6.4a)*
+- [x] **6.6 Overview** *(Grobziel: `TargetRef`-Umstellung, Spalten, Filter-Tabs, Rechtsklick-Kontextmenü & Session-Bookmarks — umgesetzt in v0.1.6.7; nur Ziel-Lock & Session-Bookmarks live, weitere Aktionen disabled mit `(demnächst)`)*
   - **Detail-Spezifikation — Daten-Zusammenführung (`godot/scripts/overview_model.gd`, < 450 Zeilen):**
     - Kombiniert systemweite `SpaceObject`s (`network.get_space_objects()` gefiltert auf aktives `system_id`) und lokale Grid-Entitäten aus dem Server-Snapshot.
     - Exakte `f64`-Distanzberechnung (`my_world_pos_f64` vs. Ziel) mit dynamischer Einheitenformatierung in **fester Auswertungsreihenfolge** (erst `AU`, dann `km`, dann `m` — keine Schwellen-Lücken): `>= 0,1 AU` -> `AU`, `>= 10.000 m` -> `km`, darunter -> `m`.

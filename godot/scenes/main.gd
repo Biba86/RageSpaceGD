@@ -1,7 +1,7 @@
 extends Node3D
 ## Client-Einstiegspunkt (Prompt 3.3, v0.3.2; v0.4.2 = Prompt 4.3;
 ## v0.5.4 = Prompt 5.5 Freelancer-Steuerung; v0.1.5.5 = Prompt 5.6
-## Lokalisierung DE/EN):
+## Lokalisierung DE/EN; v0.1.6.7 = Prompt 6.6 Uebersichts-Panel):
 ## startet beim Spielstart den dedizierten Server ueber den ServerLauncher,
 ## verbindet sich mit Retry-Logik, visualisiert die 30-Hz-World-Snapshots
 ## als 3D-Szene (Sternenhimmel, Verfolgekamera, Platzhalter-Schiffe aus
@@ -42,7 +42,8 @@ extends Node3D
 ##   B / M                  Bergbau ein/aus (Ziel muss ein Asteroid sein)
 ##   I / Tab                Fitting-Fenster ein/aus (Drag-and-drop)
 ##   F1                     Steuerungs-Menü (Belegung + Optionen)
-##   ESC                    Fitting-Fenster / Steuerungs-Menü schliessen
+##   O                      Uebersichts-Panel ein/aus (Prompt 6.6)
+##   ESC                    Fitting-Fenster / Steuerungs-Menü / Overview zu
 ##   ENTER                  Verbindung toggeln (im Fitting-Fenster: zu)
 ##
 ## Joystick (Twin-Stick, Deadzone konfigurierbar): linker Stick = Schub +
@@ -67,6 +68,9 @@ const CELESTIAL_RENDERER_SCRIPT: GDScript = preload("res://scripts/celestial_ren
 ## Platzhalter fuer Stationen/Sprungtore/Bojen + MultiMeshInstance3D-
 ## Asteroidenguertel an den Katalog-Positionen.
 const SPACE_STRUCTURE_RENDERER_SCRIPT: GDScript = preload("res://scripts/space_structure_renderer.gd")
+## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel + 3D-Ziel-Brackets.
+const OVERVIEW_PANEL_SCRIPT: GDScript = preload("res://scripts/overview_panel.gd")
+const SPACE_BRACKETS_SCRIPT: GDScript = preload("res://scripts/space_brackets.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -160,6 +164,9 @@ const ASTEROID_MAX_RADIUS: float = 11.0
 var celestial_renderer = null
 ## v0.1.6.5 (Prompt 6.1c): Struktur-Renderer-Instanz (wird in _ready erzeugt).
 var space_structure_renderer = null
+## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel (non-modal) + 3D-Ziel-Brackets.
+var overview_panel = null
+var space_brackets = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -270,6 +277,16 @@ func _ready() -> void:
 	space_structure_renderer = SPACE_STRUCTURE_RENDERER_SCRIPT.new()
 	add_child(space_structure_renderer)
 	space_structure_renderer.setup(network, $SpaceEnvironment)
+	# v0.1.6.7 (Prompt 6.6): Uebersichts-Panel (NON-MODAL) + 3D-Ziel-
+	# Brackets erzeugen und UNTERS Hud-CanvasLayer haengen (wie AimOverlay —
+	# Full-Rect-Anker gelten dann fuer den Viewport) und verdrahten.
+	overview_panel = OVERVIEW_PANEL_SCRIPT.new()
+	$Hud.add_child(overview_panel)
+	overview_panel.setup(network)
+	overview_panel.visible = false
+	space_brackets = SPACE_BRACKETS_SCRIPT.new()
+	$Hud.add_child(space_brackets)
+	space_brackets.setup(overview_panel, camera)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -999,6 +1016,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if controls_menu.visible:
 		return
 	# System-Tasten (ENTER/ESC) — auch bei offenem Fitting-Fenster.
+	# v0.1.6.7 (Prompt 6.6): ESC schliesst das Uebersichts-Panel (letzter
+	# Rang hinter Steuerungs-Menue und Fitting-Fenster).
 	if event is InputEventKey and event.pressed and not event.echo:
 		match (event as InputEventKey).keycode:
 			KEY_ENTER:
@@ -1011,7 +1030,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if fitting_window.visible:
 					fitting_window.close_window()
+				elif overview_panel.visible:
+					overview_panel.close_window()
 		return
+	# v0.1.6.7 (Prompt 6.6): "O" toggelt das Uebersichts-Panel (non-modal;
+	# ESC schliesst es als letzter Rang).
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (event as InputEventKey).keycode == KEY_O:
+			if overview_panel.visible:
+				overview_panel.close_window()
+			else:
+				overview_panel.open_window()
+			get_viewport().set_input_as_handled()
+			return
 	# Das (modale) Fitting-Fenster frisst die Maus ohnehin ueber sein
 	# GUI; hier zusaetzlich absichernd keine Flug-/Kamera-Steuerung.
 	if fitting_window.visible:
@@ -1127,6 +1158,9 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 
 	# v0.1.6.4 (Prompt 6.1b): System-Kontext fuer den Sky-Renderer aus dem
 	# Snapshot uebernehmen (der Snapshot traegt system_id/zone_id der
+	# v0.1.6.7 (Prompt 6.6): Uebersichts-Panel mit dem Snapshot fuettern
+	# (non-modal; Tab/ESC/„X" schliessen es).
+	overview_panel.feed_snapshot(snapshot, own_entity_id)
 	# AOI-Zone; der Renderer filtert seine Himmels-Proxye daraufhin).
 	if celestial_renderer != null:
 		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
@@ -1180,6 +1214,9 @@ func _update_space_structures() -> void:
 	if space_structure_renderer == null:
 		return
 	space_structure_renderer.update(get_process_delta_time())
+	# v0.1.6.7 (Prompt 6.6): Ziel-Brackets nachziehen (liest das Panel;
+	# No-op, solange das Panel geschlossen ist).
+	space_brackets.update()
 
 
 ## Entfernt alle Schiffsknoten (bei Verbindungsabbruch ist der Weltzustand
@@ -1196,6 +1233,8 @@ func _clear_ships() -> void:
 	# v0.1.6.6 (Prompt 6.4a): Grid-Spiegel zuruecksetzen (Weltzustand
 	# ist nicht mehr aktuell).
 	_current_grid_id = ""
+	# v0.1.6.7 (Prompt 6.6): Uebersichts-Zeilen leeren (Bookmarks bleiben).
+	overview_panel.reset()
 	_own_hp = {}
 	_mining_active = false
 	# v0.1.5.6: Cruise-Spiegelung zuruecksetzen — haelt die Taste nach der

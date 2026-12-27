@@ -40,6 +40,11 @@ const SUPPORTED_LANGUAGES := ["de", "en"]
 ## bzw. zu `mods/<mod_id>/`).
 const LOCALES_SUBDIR := "locales"
 
+## v0.1.6.7 (Prompt 6.6): Built-in Uebersichts-Texte (Fallback, falls die
+## Basis-JSONs fehlen/defekt sind) — separates Skript, damit locales.gd
+## unter dem 450-Zeilen-Limit bleibt.
+const OVERVIEW_FALLBACK_SCRIPT := preload("res://scripts/overview_locale_fallback.gd")
+
 ## Basistabellen: eine Ebene ueber dem Godot-Projekt (res:// == godot/,
 ## gleiche Pfad-Aufloesung wie MODS_DIR in main.gd).
 const BASE_DIR := "../assets_data/locales"
@@ -88,6 +93,12 @@ static func _ensure_base() -> void:
 			push_warning("RageSpace: Lokalisierung '%s' fehlt/defekt — Fallback auf Schluessel-Anzeige." % path)
 			continue
 		_tables[lang] = table
+	# v0.1.6.7 (Prompt 6.6): Built-in Uebersichts-Texte nachreichen — deckt
+	# fehlende/defekte Basis-Keys ab; Mod-Overlays mergen spaeter drauf.
+	for lang in SUPPORTED_LANGUAGES:
+		if not _tables.has(lang):
+			_tables[lang] = {}
+		OVERVIEW_FALLBACK_SCRIPT.apply_for(lang, _tables[lang])
 	print("RageSpace: Lokalisierung geladen — Sprachen: %s" % (", ".join(languages())))
 
 
