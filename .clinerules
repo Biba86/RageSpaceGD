@@ -5,6 +5,7 @@
 
 # Architektur- & Code-Disziplin (RageSpace)
 - **Dateigrößen-Limit & Refactoring:** Halte einzelne Code-Dateien (`.rs`, `.gd`) bei maximal **450 Zeilen Produktionscode** (exklusive `#[cfg(test)]`-Blöcke und `.ron`-Datendateien).
+  - **Ausnahme (vom Nutzer festgelegt, 28.12.2026):** `godot/scripts/controls_config.gd` darf bis **500 Zeilen** wachsen (Bindings-Tabellen sind Daten-lastig und ihr Aufsplitten erzeugt nur Kunststruktur).
   - Neue Features ab dieser Grenze direkt in fokussierte Submodule (z. B. `space/mod.rs` + `space/validation.rs`) oder kleine Godot-Teilkomponenten aufteilen.
   - Wenn eine bestehende Datei durch eine Änderung über ~500 Zeilen Produktionscode wächst: **nicht ungefragt mitten im Feature refaktorieren** (Prompt-Größenlimit beachten!), sondern am Ende des Abschlussberichts explizit darauf hinweisen, damit ein eigener Refactoring-Prompt eingeplant werden kann.
 - **Zwei-Ebenen-Koordinaten & Einheiten:** Welt-/Navigations-Koordinaten, Himmelskörper, Bookmarks und `WarpPlan` strikt in `f64` Metern (`*_m`, `*_mps`, `*_per_s`); Grid-Simulation, Snapshots und Godot-Nodes strikt in `f32` (Floating Origin). Niemals `f64` und `f32` ohne explizite Floating-Origin-Transformation mischen.
