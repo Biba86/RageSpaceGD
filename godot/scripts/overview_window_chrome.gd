@@ -37,7 +37,7 @@ const PROCEDURAL_BAND_H := 44.0
 const FALLBACK_BUTTON_SIZE := Vector2(28.0, 24.0)
 const FALLBACK_BUTTON_GAP := 40.0
 const FALLBACK_BUTTON_MARGIN := 10.0
-const BASE_H := 541.0
+const BASE_H := 640.0
 const GRIP_SIZE := 16.0
 ## v0.1.6.16 (6.6d): Min-Breite 200 (proportionale Spalten skalieren bis dahin).
 const MIN_SIZE := Vector2(200.0, 300.0)
@@ -124,8 +124,12 @@ func set_panel_size(width: float, height: float) -> void:
 
 func _apply_panel_box() -> void:
 	if _floating:
-		_panel_box.offset_right = _panel_w
-		_panel_box.offset_bottom = _panel_h
+		# v0.1.6.23: Floating-Offsets relativ zum TOP_LEFT-Anker:
+		# offset_right = x + Breite (vorher reine Breite ⇒ invertierte Box).
+		var ox := _panel_box.offset_left
+		var oy := _panel_box.offset_top
+		_panel_box.offset_right = ox + _panel_w
+		_panel_box.offset_bottom = oy + _panel_h
 	else:
 		_panel_box.offset_left = -_panel_w * 0.5
 		_panel_box.offset_top = -_panel_h * 0.5

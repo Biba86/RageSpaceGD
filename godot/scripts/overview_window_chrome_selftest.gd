@@ -44,7 +44,7 @@ func run() -> int:
 	_chrome._float_panel_box()
 	errors += _check(_chrome._floating, "Chrome: Floating (TOP_LEFT)")
 	var golden: Rect2 = _chrome._default_rect_for(Vector2(1920.0, 1080.0))
-	errors += _check(round(golden.position.x) == 1381.0 and round(golden.position.y) == 108.0 and golden.size == Vector2(520.0, 541.0), "Chrome: Goldwerte 1920x1080 -> (1381, 108) + 520x541")
+	errors += _check(round(golden.position.x) == 1141.0 and round(golden.position.y) == 108.0 and golden.size == Vector2(760.0, 640.0), "Chrome: Goldwerte 1920x1080 -> (1141, 108) + 760x640")
 
 	# 1920x1080 erzwingen (headless kann es ignorieren — dann laufen die Live-
 	# Checks mit dem echten Viewport; die Goldwerte oben nailen die Formel ab).
@@ -55,9 +55,9 @@ func run() -> int:
 	var expected: Rect2 = _chrome._default_rect_for(vp)
 	print("[OVERVIEW-CHROME-SELFTEST] Viewport: %dx%d" % [int(vp.x), int(vp.y)])
 	if vp == Vector2(1920.0, 1080.0):
-		errors += _check(round(expected.position.x) == 1381.0 and round(expected.position.y) == 108.0, "Chrome: Live-Viewport 1920x1080")
+		errors += _check(round(expected.position.x) == 1141.0 and round(expected.position.y) == 108.0, "Chrome: Live-Viewport 1920x1080")
 
-	# Szenario 1: Oeffnen => Default-Platzierung (Pos ±2 px, Groesse 520x541).
+	# Szenario 1: Oeffnen => Default-Platzierung (Pos ±2 px, Groesse 760x640).
 	if _chrome._panel != null:
 		_chrome._panel.open_window()
 	await _chrome.get_tree().process_frame

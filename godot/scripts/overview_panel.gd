@@ -36,8 +36,8 @@ const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
 
 ## Rahmen (v0.1.6.22): SVG-Asset verworfen — der Look kommt jetzt vom
 ## prozeduralen Builder im ZIELENSENSOREN-Stil (dunkelblau + 1-px-Akzentrand).
-const PANEL_W := 520.0
-const PANEL_H := 541.0
+const PANEL_W := 760.0
+const PANEL_H := 640.0
 
 ## Auswahl-Box Schnellaktionen (Reihenfolge) + Basis-Locale-Schluessel.
 const QUICK_BASE_KEYS := ["menu_align", "menu_approach", "menu_orbit", "menu_keep", "menu_lock", "menu_jump"]
@@ -68,7 +68,6 @@ var _hover_bracket: String = ""
 ## Zentrierte Panel-Box (Bugfix v0.1.6.9): traegt Rahmen + Content.
 var _panel_box: Control
 var _frame_bg: Control
-var _title_label: Label
 var _selected_label: Label
 var _tab_buttons: Array = []
 var _quick_buttons: Array = []
@@ -241,14 +240,8 @@ func _build_ui() -> void:
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
-	# Titelzeile (v0.1.6.22: immer sichtbar; das ✕ sitzt als Chrome-Overlay).
-	var title_row := HBoxContainer.new()
-	_title_label = Label.new()
-	_title_label.text = LOCALES.t("overview.title")
-	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_label.add_theme_font_size_override("font_size", 16)
-	title_row.add_child(_title_label)
-	vbox.add_child(title_row)
+	# Titel lebt im 44-px-Band des Frame-Builders (kein zweites Titel-Label
+	# im Content — v0.1.6.23: Doppel-Titel raus).
 	# Filter-Tabs (exklusive Gruppe).
 	var tab_row := HBoxContainer.new()
 	tab_row.add_theme_constant_override("separation", 4)
@@ -277,6 +270,13 @@ func _build_ui() -> void:
 		var button := Button.new()
 		button.disabled = true
 		button.text = LOCALES.t("overview." + QUICK_BASE_KEYS[i])
+		# v0.1.6.23: Buttons dürfen schrumpfen (kein Min-Overrun des Rahmens):
+		# clip_text lässt den Button unter seiner Textbreite wachsen/schrumpfen
+		# (Godot 4.8: ohne clip_text ist der Button immer textbreit); der volle
+		# Text bleibt im Tooltip.
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.custom_minimum_size = Vector2.ZERO
+		button.clip_text = true
 		button.pressed.connect(_on_quick_pressed.bind(i))
 		button.tooltip_text = button.text + (lock_hint if QUICK_BASE_KEYS[i] == "menu_lock" else "")
 		TOOLTIP_STYLE_SCRIPT.apply(button, tip_font)
@@ -291,6 +291,10 @@ func _build_ui() -> void:
 	for i in HEADER_COLUMNS.size():
 		var button := Button.new()
 		button.text = LOCALES.t("overview." + HEADER_COLUMNS[i][1])
+		# v0.1.6.23: clip_text — sonst propapiert der Button seine TEXT-min
+		# zusaetzlich zur Spaltenbreite und der Content ueberlaeuft den
+		# Rahmen um wenige px.
+		button.clip_text = true
 		button.pressed.connect(_on_header_pressed.bind(HEADER_COLUMNS[i][0]))
 		header_row.add_child(button)
 		_header_buttons.append(button)
@@ -402,6 +406,16 @@ func _request_lock(row: Dictionary) -> void:
 func _on_row_list_columns_resized(avail: float) -> void:
 	if _header_buttons.is_empty() or _header_spacer == null or avail <= 0.0:
 		return
+	# v0.1.6.23: Feedback-Brecher — die Kopfzeile liegt AUSSENN des Scrolls
+	# und liefert ihren Min-Width an den Content; würde sie aus der
+	# MESSUNG wachsen, skaliert der Content bei jedem Layout-Pass um
+	# 4×Separation hoch (Runaway ⇒ Zeilen ragen rechts über den Rahmen).
+	# Quelle ist deshalb die autoritative Zielbreite (Box − Margins), nicht
+	# die gemessene Breite.
+	if _panel_box != null:
+		# −36 statt −28: Margin-Paare (28) + Ceil-Spiel der HBox-Kinder (~5) +
+		# Reserve; sonst uebersteht der Content den Rahmen um 3 px.
+		avail = minf(avail, maxf(_panel_box.size.x - 36.0, 0.0))
 	var widths: Array = OVERVIEW_ROW_LIST_SCRIPT.column_widths(avail)
 	_header_spacer.custom_minimum_size.x = float(widths[0])
 	for i in _header_buttons.size():
