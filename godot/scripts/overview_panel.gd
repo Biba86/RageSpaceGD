@@ -12,10 +12,10 @@ extends Control
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
-## Rahmen: Default ist der SVG-Vektor-Rahmen `assets/ui/overview_frame.svg`
-## (aus assets_data/ui/hud/ui.svg verschoben, v0.1.6.16/6.6c; FRAME_REGION =
-## gemessene Inhalts-BBox 494x514 ab (8,8)). Der prozedurale StyleBoxFlat-
-## Rahmen (overview_frame_builder.gd, 6.11) bleibt als Fallback erhalten.
+## Rahmen (v0.1.6.22): der SVG-Vektor-Rahmen ist verworfen; der Look kommt
+## vom prozeduralen Builder (overview_frame_builder.gd) im
+## ZIELENSENSOREN-Stil — dunkelblaue Fläche + 1-px-Akzentrand (#155382 @58 %
+## / #29c5ff, gespiegelt aus cockpit_hud.gd PANEL_FILL/ACCENT).
 ## Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
@@ -34,10 +34,8 @@ const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_
 const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
 const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
 
-## Rahmen-Asset (6.6c): Crop-Aspekt 494:514 (aspect-true); Startgroesse owns die Chrome live.
-const USE_FRAME_ASSET := true
-const FRAME_PATH := "res://assets/ui/overview_frame.svg"
-const FRAME_REGION := Rect2(8.0, 8.0, 494.0, 514.0)
+## Rahmen (v0.1.6.22): SVG-Asset verworfen — der Look kommt jetzt vom
+## prozeduralen Builder im ZIELENSENSOREN-Stil (dunkelblau + 1-px-Akzentrand).
 const PANEL_W := 520.0
 const PANEL_H := 541.0
 
@@ -206,7 +204,8 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
-## Rahmen: SVG-Asset ist Default (6.6c); prozeduraler StyleBoxFlat bleibt der Fallback (mouse_filter IGNORE).
+## Rahmen (v0.1.6.22): prozedural im ZIELENSENSOREN-Look (Fill + 1-px-
+## Akzentrand); der SVG-Asset-Pfad ist verworfen. mouse_filter IGNORE.
 func _build_frame() -> void:
 	_panel_box = Control.new()
 	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -216,38 +215,10 @@ func _build_frame() -> void:
 	_panel_box.offset_top = -PANEL_H * 0.5
 	_panel_box.offset_right = PANEL_W * 0.5
 	_panel_box.offset_bottom = PANEL_H * 0.5
-	# Asset-Ladung (USE_FRAME_ASSET=true): SVG liegt seit v0.1.6.16 in res://
-	# und wird zum CompressedTexture2D importiert — load() genuegt (der
-	# FileAccess-Workaround v0.1.6.9 galt fuer das alte PNG ausserhalb res://).
-	# Fallback: prozeduraler Rahmen bei fehlendem/kaputtem Import.
-	var tex: Texture2D = null
-	if USE_FRAME_ASSET:
-		if ResourceLoader.exists(FRAME_PATH):
-			tex = load(FRAME_PATH) as Texture2D
-		else:
-			push_warning("overview_panel: Rahmen-Asset fehlt — prozeduraler Fallback (Godot einmal mit --import starten?)")
-	if tex != null:
-		var atlas := AtlasTexture.new()
-		atlas.atlas = tex
-		atlas.region = FRAME_REGION
-		var rect := TextureRect.new()
-		rect.texture = atlas
-		# Aspect der Box == Aspect des Crops: STRETCH_SCALE fuellt exakt,
-		# ohne Letterboxing und ohne Verzerrung.
-		rect.stretch_mode = TextureRect.STRETCH_SCALE
-		rect.expand = true
-		# Parenting wie der prozedurale Builder (Mouse-Passthrough, add_child
-		# VOR dem Anker-Preset): ohne add_child bliebe die Box ein Verwaister
-		# — Rahmen unsichtbar + RID-/Textur-Leak beim Beenden.
-		rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_panel_box.add_child(rect)
-		rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_frame_bg = rect
-	else:
-		# Prozedural-Pfad (Default): Builder haengt Haupt-Rahmen + 44-px-
-		# Titelband + Eckwinkel an _panel_box; das Haupt-Panel kommt zurueck
-		# (Full-Rect + mouse_filter IGNORE setzt der Builder selbst).
-		_frame_bg = OVERVIEW_FRAME_BUILDER_SCRIPT.build(_panel_box)
+	# Builder haengt Haupt-Rahmen + 44-px-Titelband an _panel_box; das
+	# Haupt-Panel kommt zurueck (Full-Rect + mouse_filter IGNORE setzt der
+	# Builder selbst).
+	_frame_bg = OVERVIEW_FRAME_BUILDER_SCRIPT.build(_panel_box)
 
 
 ## Content: Titelzeile (nur Asset-Pfad), Tabs, Auswahl-Box, Kopfzeile,
@@ -259,38 +230,25 @@ func _build_frame() -> void:
 func _build_ui() -> void:
 	var content := MarginContainer.new()
 	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var asset_path: bool = _frame_bg is TextureRect
 	# Godot 4: MarginContainerInsets laufen ueber Theme-Konstanten (wie in
 	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
-	if asset_path:
-		content.add_theme_constant_override("margin_left", 16)
-		content.add_theme_constant_override("margin_top", 88)
-		content.add_theme_constant_override("margin_right", 16)
-		content.add_theme_constant_override("margin_bottom", 16)
-	else:
-		# Prozedural: oben = 44-px-Titelband + 8 px Puffer (fix, kein
-		# Resize-Skalen; das skaliert nur den Asset-Pfad).
-		content.add_theme_constant_override("margin_left", 14)
-		content.add_theme_constant_override("margin_top", 52)
-		content.add_theme_constant_override("margin_right", 14)
-		content.add_theme_constant_override("margin_bottom", 12)
+	# Oben = 44-px-Titelband + 8 px Puffer (fix).
+	content.add_theme_constant_override("margin_left", 14)
+	content.add_theme_constant_override("margin_top", 52)
+	content.add_theme_constant_override("margin_right", 14)
+	content.add_theme_constant_override("margin_bottom", 12)
 	_panel_box.add_child(content)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
-	if asset_path:
-		# Titelzeile im Asset-Pfad sichtbar (v0.1.6.16: das SVG hat keinen
-		# eingebrannten Titel — anders als das alte PNG; das ✕ sitzt als
-		# Overlay-Button der Chrome; ESC/O schliessen). Im Prozedural-Pfad
-		# lebt das OVERVIEW-Label im Titelband des Frame-Builders.
-		var title_row := HBoxContainer.new()
-		_title_label = Label.new()
-		_title_label.text = LOCALES.t("overview.title")
-		_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_title_label.add_theme_font_size_override("font_size", 16)
-		_title_label.visible = true
-		title_row.add_child(_title_label)
-		vbox.add_child(title_row)
+	# Titelzeile (v0.1.6.22: immer sichtbar; das ✕ sitzt als Chrome-Overlay).
+	var title_row := HBoxContainer.new()
+	_title_label = Label.new()
+	_title_label.text = LOCALES.t("overview.title")
+	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_label.add_theme_font_size_override("font_size", 16)
+	title_row.add_child(_title_label)
+	vbox.add_child(title_row)
 	# Filter-Tabs (exklusive Gruppe).
 	var tab_row := HBoxContainer.new()
 	tab_row.add_theme_constant_override("separation", 4)
@@ -353,11 +311,10 @@ func _build_ui() -> void:
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
-	# Fenster-Chrome (v0.1.6.10) zuletzt erzeugt (Input-Prioritaet). Margin:
-	# Asset 88 (skalierend, 6.6c), Prozedural 52.
+	# Fenster-Chrome (v0.1.6.10) zuletzt erzeugt (Input-Prioritaet).
 	_window_chrome = OVERVIEW_WINDOW_CHROME_SCRIPT.new()
 	_panel_box.add_child(_window_chrome)
-	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 88 if asset_path else 52, asset_path)
+	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 52, false)
 
 
 # ---------------------------------------------------------------------------
