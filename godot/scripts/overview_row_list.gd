@@ -316,9 +316,16 @@ func _ensure_popup() -> void:
 ## Das Popup ist weg (Klick ausserhalb / Auswahl / hide) — das Orbit-Gate
 ## wieder freiraeumen. Gemeinsames Ziel mit dem Safety-Net
 ## sync_menu_open_flag() (eine Source of Truth fuer menu_open).
+## v0.1.6.32 (Bugfix): `_menu_row` wird hier bewusst NICHT mehr geleert.
+## WHY: Godot 4.8 `PopupMenu::activate_item()` ruft `hide()` (-> `popup_hide`)
+## VOR dem Emit von `id_pressed`. Wuerde `_menu_row` hier geleert, saehe der
+## Aktions-Handler (`_on_menu_action`) eine leere Zeile und feeschlnuege mit
+## "kein Ziel" (Warp/Align/Lock/Bookmark waaren alle tot). `_menu_row` wird
+## bei jedem `_open_context_menu` neu gesetzt; `id_pressed` feuert nur bei
+## offenem Menue — ein veralteter Wert ist harmlos (nur bei offenem Menue
+## lesbar, und das Menue ist nur via `_open_context_menu` offenbar).
 func _on_menu_popup_hide() -> void:
 	_model.set_menu_open(false)
-	_menu_row = {}
 
 
 ## v0.1.6.31 (Bugfix, Safety-Net): Orbit-Gate nachziehen — laeuft aus
