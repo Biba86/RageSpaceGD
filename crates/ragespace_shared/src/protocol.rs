@@ -18,6 +18,11 @@
 //! Feld `grid_id` (objekt-abgeleitete AOI-Basis; Grid-Zuordnung pro
 //! Empfänger) — das Wire-Format ändert sich, `PROTOCOL_ID` steigt von
 //! 1 auf 2.
+//!
+//! v0.1.6.26 (Prompt 6.8): Server-authoritativer 4-Phasen-Warp mit neuen
+//! Client-/Server-Nachrichten (`WarpToCommand`, `AlignToCommand`,
+//! `CancelWarpCommand`, `WarpTelemetry`) — `PROTOCOL_ID` steigt von
+//! 2 auf 3.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -26,7 +31,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 2;
+pub const PROTOCOL_ID: u64 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -39,6 +44,9 @@ mod tests {
         // und in der VERSION.md begründen.
         // v0.1.6.6 (Prompt 6.4a): 1 -> 2, weil `WorldSnapshot` das
         // Feld `grid_id` erhält (objekt-abgeleitete AOI-Basis).
-        assert_eq!(PROTOCOL_ID, 2);
+        // v0.1.6.26 (Prompt 6.8): 2 -> 3, weil Warp-Kommandos/Telemetrie
+        // (WarpToCommand/AlignToCommand/CancelWarpCommand/WarpTelemetry)
+        // das Wire-Format erweitern.
+        assert_eq!(PROTOCOL_ID, 3);
     }
 }

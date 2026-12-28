@@ -1151,6 +1151,16 @@ fn handle_raw_message(
             let result = handle_hangar_transfer(ctx, client_id, &item_id, quantity, to_hangar);
             send_hangar_result(server, client_id, &result);
         }
+        Ok(
+            ClientMessage::WarpToCommand { .. }
+            | ClientMessage::AlignToCommand { .. }
+            | ClientMessage::CancelWarpCommand,
+        ) => {
+            // v0.1.6.26 (Prompt 6.8, Increment 1 / A2): Warp-Runtime-Stub.
+            // Die Verarbeitung des 4-Phasen-Warps (Align-Prüfung, Ticking,
+            // Broadcast, Energie-Abzug) folgt in A3/A4; das Skeleton-Modul
+            // `warp_runtime` ist bereits angelegt.
+        }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
         }

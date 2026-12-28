@@ -70,6 +70,31 @@ pub struct WarpProfile {
     pub max_subwarp_speed_mps: f64,
     /// Minimaler Austrittsradius in Metern.
     pub min_exit_radius_m: f64,
+    /// Align-Schwellenwinkel in Grad: ein Warp startet erst, wenn die
+    /// Peilung zum Ziel innerhalb dieses Winkels liegt.
+    #[serde(default = "default_align_angle_deg")]
+    pub align_angle_deg: f64,
+    /// Anteil von `v_max_mps`, der für das Align-Manöver erreicht sein muss.
+    #[serde(default = "default_align_speed_frac")]
+    pub align_speed_frac: f64,
+    /// Energiekosten des Warp-Eintritts in GJ (Capacitor-Abzug serverseitig).
+    #[serde(default = "default_warp_entry_cost_gj")]
+    pub warp_entry_cost_gj: f64,
+}
+
+/// Default für [`WarpProfile::align_angle_deg`] (Grad).
+fn default_align_angle_deg() -> f64 {
+    5.0
+}
+
+/// Default für [`WarpProfile::align_speed_frac`] (Anteil von `v_max_mps`).
+fn default_align_speed_frac() -> f64 {
+    0.75
+}
+
+/// Default für [`WarpProfile::warp_entry_cost_gj`] (GJ).
+fn default_warp_entry_cost_gj() -> f64 {
+    10.0
 }
 
 /// Momentaufnahme eines [`WarpPlan`] zur Zeit `elapsed_s`
@@ -133,7 +158,8 @@ pub struct WarpPlan {
 impl WarpPlan {
     /// Berechnet den Warp-Plan für `profile` über die Distanz `distance_m`.
     ///
-    /// Validiert das Profil (alle Felder endlich und `> 0.0`) sowie
+    /// Validiert das Profil (Drive-Felder endlich und `> 0.0`, Align-Winkel
+    /// und Kosten `>= 0.0`, Align-Anteil in `0.0 ..= 1.0`) sowie
     /// `distance_m >= MIN_WARP_DISTANCE_M` (finite), entscheidet dann das
     /// Regime (Cruise vs. Kurzstrecke mit 64-Schritt-Bisektion über
     /// `v_peak_mps`) und leitet alle Phasendauern ab.
@@ -151,6 +177,24 @@ impl WarpPlan {
         if !profile.min_exit_radius_m.is_finite() || profile.min_exit_radius_m <= 0.0 {
             return Err(WarpPlanError::InvalidProfile(
                 "min_exit_radius_m muss endlich und > 0 sein",
+            ));
+        }
+        if !profile.align_angle_deg.is_finite() || profile.align_angle_deg < 0.0 {
+            return Err(WarpPlanError::InvalidProfile(
+                "align_angle_deg muss endlich und >= 0 sein",
+            ));
+        }
+        if !profile.align_speed_frac.is_finite()
+            || profile.align_speed_frac <= 0.0
+            || profile.align_speed_frac > 1.0
+        {
+            return Err(WarpPlanError::InvalidProfile(
+                "align_speed_frac muss endlich und in (0, 1] sein",
+            ));
+        }
+        if !profile.warp_entry_cost_gj.is_finite() || profile.warp_entry_cost_gj < 0.0 {
+            return Err(WarpPlanError::InvalidProfile(
+                "warp_entry_cost_gj muss endlich und >= 0 sein",
             ));
         }
         if !distance_m.is_finite() || distance_m < MIN_WARP_DISTANCE_M {
@@ -284,7 +328,39 @@ mod tests {
             warp_speed_au_s: 3.0,
             max_subwarp_speed_mps: 250.0,
             min_exit_radius_m: DEFAULT_MIN_EXIT_RADIUS_M,
+            align_angle_deg: 5.0,
+            align_speed_frac: 0.75,
+            warp_entry_cost_gj: 10.0,
         }
+    }
+
+    #[test]
+    fn warp_profile_serde_defaults_fuer_alt_profile() {
+        // v0.1.6.26 (Prompt 6.8): Ein Altdatensatz ohne die drei neuen Felder
+        // muss dank #[serde(default = "...")] weiterladbar bleiben.
+        let alt = r#"{"warp_speed_au_s": 3.0, "max_subwarp_speed_mps": 250.0, "min_exit_radius_m": 100.0}"#;
+        let profil: WarpProfile = serde_json::from_str(alt).expect("serde-Defaults gelten");
+        assert_rel_eq(
+            profil.align_angle_deg,
+            5.0,
+            1e-12,
+            "align_angle_deg-Default",
+        );
+        assert_rel_eq(
+            profil.align_speed_frac,
+            0.75,
+            1e-12,
+            "align_speed_frac-Default",
+        );
+        assert_rel_eq(
+            profil.warp_entry_cost_gj,
+            10.0,
+            1e-12,
+            "warp_entry_cost_gj-Default",
+        );
+        let voll = serde_json::to_string(&fregatte()).expect("Serialisierung");
+        let zurueck: WarpProfile = serde_json::from_str(&voll).expect("Roundtrip");
+        assert_eq!(zurueck, fregatte());
     }
 
     /// Relative Gleichheitsprüfung für f64-Golden-Values.

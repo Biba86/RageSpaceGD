@@ -64,6 +64,9 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// serverautoritär in `combat::CombatWorld`; die aktuelle Phase kommt
 /// asynchron mit [`ServerMessage::WorldSnapshot`] (`cruise_state`)
 /// zurück, nicht als direkte 1:1-Antwort.
+///
+/// v0.1.6.26 (Prompt 6.8): [`ClientMessage::WarpToCommand`],
+/// [`ClientMessage::AlignToCommand`] und [`ClientMessage::CancelWarpCommand`] liefern `None` — der serverautoritative 4-Phasen-Warp läuft in `warp_runtime` (Server); die Phase kommt asynchron mit [`ServerMessage::WarpTelemetry`] zurück.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {
@@ -79,6 +82,9 @@ pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
         ClientMessage::ActivateStargate { .. } => None,
         ClientMessage::HangarTransfer { .. } => None,
         ClientMessage::ToggleCruise { .. } => None,
+        ClientMessage::WarpToCommand { .. } => None,
+        ClientMessage::AlignToCommand { .. } => None,
+        ClientMessage::CancelWarpCommand => None,
     }
 }
 
@@ -142,5 +148,26 @@ mod tests {
             respond(&ClientMessage::ToggleCruise { active: false }),
             None
         );
+    }
+
+    #[test]
+    fn warp_kommandos_liefern_keine_direkte_antwort() {
+        // v0.1.6.26 (Prompt 6.8): Warp-Kommandos werden serverautoritär in der
+        // Warp-Runtime verarbeitet; die Phase kommt asynchron mit
+        // ServerMessage::WarpTelemetry zurück — keine direkte 1:1-Antwort.
+        use ragespace_shared::TargetRef;
+        assert_eq!(
+            respond(&ClientMessage::WarpToCommand {
+                target: TargetRef::Object("Station".into())
+            }),
+            None
+        );
+        assert_eq!(
+            respond(&ClientMessage::AlignToCommand {
+                target: TargetRef::Entity(7)
+            }),
+            None
+        );
+        assert_eq!(respond(&ClientMessage::CancelWarpCommand), None);
     }
 }

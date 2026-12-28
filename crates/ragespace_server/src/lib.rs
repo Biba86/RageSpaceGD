@@ -46,6 +46,10 @@
 //! (`SpaceObject` mit `grid_radius_m > 0`), Hysterese über das
 //! Vor-Tick-Grid und DeepSpace-Fallback; es ist die AOI-Basis des
 //! grid-gefilterten `WorldSnapshot`-Broadcasts in [`net`].
+//!
+//! v0.1.6.26 (Prompt 6.8): Das Modul [`warp_runtime`] traegt die
+//! server-authoritative Warp-Runtime (4-Phasen-Warp) — Skeleton in
+//! Increment 1 (A2); Phasen-Ticking und Energie-Abzug folgen in A3/A4.
 
 pub mod admin;
 pub mod combat;
@@ -53,3 +57,4 @@ pub mod grid_state;
 pub mod net;
 pub mod persistence;
 pub mod warp_mode;
+pub mod warp_runtime;

@@ -8,6 +8,8 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::fitting::{EffectiveShipStats, ShipFitting};
+use crate::space::TargetRef;
+use crate::warp::WarpPhase;
 
 /// Nachricht vom Client zum Server.
 //
@@ -23,6 +25,8 @@ use crate::fitting::{EffectiveShipStats, ShipFitting};
 // `ActivateStargate` (8) hängen dahinter an.
 // v0.5.2 (Prompt 5.3): `HangarTransfer` (Index 9) hängt dahinter an.
 // v0.1.5.6 (Prompt 5.7): `ToggleCruise` (Index 10) hängt dahinter an.
+// v0.1.6.26 (Prompt 6.8): `WarpToCommand` (Index 11), `AlignToCommand`
+// (12) und `CancelWarpCommand` (13) hängen dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -135,6 +139,18 @@ pub enum ClientMessage {
         /// `true` = Taste gedrückt gehalten, `false` = Taste gelöst.
         active: bool,
     },
+    /// v0.1.6.26 (Prompt 6.8): Warp-Kommando zum Ziel (serverautoritär).
+    WarpToCommand {
+        /// Ziel-Referenz des Warps.
+        target: TargetRef,
+    },
+    /// v0.1.6.26 (Prompt 6.8): Align-Kommando (Peilung vor Warp-Start).
+    AlignToCommand {
+        /// Ziel-Referenz für das Align-Manöver.
+        target: TargetRef,
+    },
+    /// v0.1.6.26 (Prompt 6.8): Aktiven Warp abbrechen.
+    CancelWarpCommand,
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -219,6 +235,46 @@ pub struct WreckSnapshot {
     pub contents: Vec<String>,
 }
 
+/// Wire-Phase der Warp-Telemetrie ([`ServerMessage::WarpTelemetry::phase`]).
+///
+/// Ehrliche 6+1 Zustände für den Client: `Idle` (kein Warp aktiv),
+/// `Aligning` (Peilung vor Warp-Start), `Dropout` (Auslauf-Fenster nach
+/// dem Warp) sowie die vier Flug-Phasen des Warp-Plans (`Accelerating`,
+/// `Cruising`, `Decelerating`, `Done`). Bewusst ein EIGENSTÄNDIGES
+/// Wire-Enum und keine Überladung von [`WarpPhase`]: [`WarpPhase`] bleibt
+/// reine WarpPlan-Mathematik und unangetastet. Das verlustfreie Mapping
+/// von [`WarpPhase`] auf dieses Wire-Enum erfolgt über `From<WarpPhase>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WarpTelemetryPhase {
+    /// Kein Warp aktiv.
+    Idle,
+    /// Peilung/Align-Manöver vor dem Warp-Start.
+    Aligning,
+    /// Exponentielle Annäherung an das Peak-Tempo.
+    Accelerating,
+    /// Konstantes Volllast-Tempo (nur Langstrecken-Plan).
+    Cruising,
+    /// Abbremsung unter der Decel-Invariante bis zum Austrittsradius.
+    Decelerating,
+    /// Auslauf-Fenster nach dem Warp (Dropout).
+    Dropout,
+    /// Plan abgeschlossen (Restdistanz = `exit_radius_m`).
+    Done,
+}
+
+impl From<WarpPhase> for WarpTelemetryPhase {
+    /// Verlustfreies Mapping: jede [`WarpPhase`]-Variante hat exakt
+    /// dasselbebenanntes [`WarpTelemetryPhase`]-Gegenstück.
+    fn from(phase: WarpPhase) -> Self {
+        match phase {
+            WarpPhase::Accelerating => WarpTelemetryPhase::Accelerating,
+            WarpPhase::Cruising => WarpTelemetryPhase::Cruising,
+            WarpPhase::Decelerating => WarpTelemetryPhase::Decelerating,
+            WarpPhase::Done => WarpTelemetryPhase::Done,
+        }
+    }
+}
+
 /// Nachricht vom Server zum Client.
 //
 // v0.2.2: `Eq` wurde entfernt, weil [`ServerMessage::WorldSnapshot`]
@@ -238,6 +294,7 @@ pub struct WreckSnapshot {
 // `system_id`/`zone_id` (zone-filterter Broadcast).
 // v0.5.2 (Prompt 5.3): `HangarResult` (Index 5) und `Broadcast`
 // (Index 6) hängen dahinter an.
+// v0.1.6.26 (Prompt 6.8): `WarpTelemetry` (Index 7) hängt dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
     /// Antwort auf [`ClientMessage::Ping`].
@@ -351,6 +408,19 @@ pub enum ServerMessage {
     Broadcast {
         /// Broadcast-Text (nicht leer).
         message: String,
+    },
+    /// v0.1.6.26 (Prompt 6.8): Warp-Telemetrie (Phase, Tempo, Restdistanz,
+    /// Fortschritt) — vom Server während des 4-Phasen-Warps gesendet.
+    WarpTelemetry {
+        /// Aktuelle Warp-Phase (Wire-Enum [`WarpTelemetryPhase`], nicht das
+        /// reine WarpPlan-Mathematik-Enum [`WarpPhase`]).
+        phase: WarpTelemetryPhase,
+        /// Aktuelle Geschwindigkeit in m/s.
+        speed_mps: f64,
+        /// Restdistanz zum Ziel in Metern.
+        remaining_m: f64,
+        /// Fortschritt 0.0..=1.0.
+        progress: f64,
     },
 }
 
@@ -862,5 +932,52 @@ mod tests {
         assert_eq!(&bytes_off[4..5], &[0u8]);
         let decoded_off: ClientMessage = bincode::deserialize(&bytes_off).unwrap();
         assert_eq!(msg_off, decoded_off);
+    }
+
+    #[test]
+    fn warp_to_command_wire_format_index_elf() {
+        // v0.1.6.26 (Prompt 6.8): `WarpToCommand` ist Varianten-Index 11.
+        let msg = ClientMessage::WarpToCommand {
+            target: crate::space::TargetRef::Object("Station".into()),
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &11u32.to_le_bytes());
+        let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn align_to_command_wire_format_index_zwoelf() {
+        let msg = ClientMessage::AlignToCommand {
+            target: crate::space::TargetRef::Entity(42),
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &12u32.to_le_bytes());
+        let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn cancel_warp_command_wire_format_index_dreizehn() {
+        let msg = ClientMessage::CancelWarpCommand;
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &13u32.to_le_bytes());
+        assert_eq!(bytes.len(), 4);
+        let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn warp_telemetry_wire_format_index_sieben() {
+        let msg = ServerMessage::WarpTelemetry {
+            phase: WarpTelemetryPhase::Cruising,
+            speed_mps: 1.0,
+            remaining_m: 2.0,
+            progress: 0.5,
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &7u32.to_le_bytes());
+        let decoded: ServerMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
     }
 }

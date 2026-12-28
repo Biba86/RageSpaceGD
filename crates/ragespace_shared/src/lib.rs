@@ -92,7 +92,8 @@ pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFittin
 pub use grid::{resolve_grid, GridAssignment, DEEP_SPACE_GRID_ID, GRID_HYSTERESIS_M};
 pub use locales::{LocaleCatalog, LocaleError, DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES};
 pub use messages::{
-    AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WreckSnapshot,
+    AsteroidSnapshot, ClientMessage, EntityId, ServerMessage, ShipSnapshot, WarpTelemetryPhase,
+    WreckSnapshot,
 };
 pub use physics::{
     step_ship_physics, CruiseController, CruisePhase, FlightInput, ShipPhysicsState,
