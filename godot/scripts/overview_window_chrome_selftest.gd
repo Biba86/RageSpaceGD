@@ -8,8 +8,9 @@ extends RefCounted
 ##
 ## Das Ausgabe-Format ist stabil: "[OVERVIEW-CHROME-SELFTEST] Fehler: N"
 ## (Bestandenes Log-Scraping). Deckt ab: Clamp/Pin-Logik, Default-
-## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation sowie den
-## Prozedural-Pfad-Smoke (44-px-Band, fixe Content-Margins, Button-Clamp).
+## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation, den
+## Prozedural-Pfad-Smoke (synthetische Instanz, 44-px-Band) sowie die
+## Asset-Pfad-Checks (Titelband-Fraktion, Icon-Buttons im Band).
 ##
 ## Kein `class_name` (headless-freundlich, Muster wie overview_model.gd).
 
@@ -27,7 +28,7 @@ func setup(chrome) -> void:
 ## Layout valide ist). Szenarien (Prompt 6.11 Pkt. 5): Goldwerte-Formel,
 ## Default-Platzierung (live), Drag -> zu -> auf => Default, Drag+Resize+Pin
 ## -> zu -> auf => exakter Fix-State (Grip/Leiste gesperrt), Unpin -> auf;
-## danach Prozedural-Pfad-Smoke (6.11 Follow-up).
+## danach Prozedural-Pfad-Smoke (synthetische Instanz) + Asset-Checks.
 func run() -> int:
 	var errors := 0
 	_chrome.set_panel_size(100.0, 100.0)
@@ -41,7 +42,7 @@ func run() -> int:
 	_chrome._float_panel_box()
 	errors += _check(_chrome._floating, "Chrome: Floating (TOP_LEFT)")
 	var golden: Rect2 = _chrome._default_rect_for(Vector2(1920.0, 1080.0))
-	errors += _check(round(golden.position.x) == 1401.0 and round(golden.position.y) == 108.0 and golden.size == Vector2(500.0, 541.0), "Chrome: Goldwerte 1920x1080 -> (1401, 108) + 500x541")
+	errors += _check(round(golden.position.x) == 1381.0 and round(golden.position.y) == 108.0 and golden.size == Vector2(520.0, 541.0), "Chrome: Goldwerte 1920x1080 -> (1381, 108) + 520x541")
 
 	# 1920x1080 erzwingen (headless kann es ignorieren — dann laufen die Live-
 	# Checks mit dem echten Viewport; die Goldwerte oben nailen die Formel ab).
@@ -52,9 +53,9 @@ func run() -> int:
 	var expected: Rect2 = _chrome._default_rect_for(vp)
 	print("[OVERVIEW-CHROME-SELFTEST] Viewport: %dx%d" % [int(vp.x), int(vp.y)])
 	if vp == Vector2(1920.0, 1080.0):
-		errors += _check(round(expected.position.x) == 1401.0 and round(expected.position.y) == 108.0, "Chrome: Live-Viewport 1920x1080")
+		errors += _check(round(expected.position.x) == 1381.0 and round(expected.position.y) == 108.0, "Chrome: Live-Viewport 1920x1080")
 
-	# Szenario 1: Oeffnen => Default-Platzierung (Pos ±2 px, Groesse 500x541).
+	# Szenario 1: Oeffnen => Default-Platzierung (Pos ±2 px, Groesse 520x541).
 	if _chrome._panel != null:
 		_chrome._panel.open_window()
 	await _chrome.get_tree().process_frame
@@ -95,24 +96,42 @@ func run() -> int:
 	await _chrome.get_tree().process_frame
 	errors += _assert_default("Chrome: Reopen nach Unpin => Default", expected)
 
-	# Szenario 5 (6.11 Follow-up): Prozedural-Pfad-Smoke — Strip = 44 px
-	# fest, Fallback-Buttons im Band-Rechteck geclampt (auch bei Min/Max),
-	# margin_top fix (set_panel_size skaliert nur den Asset-Pfad). Laeuft
-	# nur solange USE_FRAME_ASSET=false; der Asset-Pfad skaliert bewusst.
+	# Szenario 5 (6.11 Follow-up, seit 6.6c synthetisch): Prozedural-Pfad-
+	# Smoke auf einer zweiten Chrome-Instanz (asset_path=false) — unabhaengig
+	# vom aktiven Pfad der Live-Chrome. Strip = 44 px fest, Fallback-Buttons
+	# im Band-Rechteck geclampt (auch bei Min/Max), margin_top fix.
+	var proc := CHROME.new()
+	var proc_box := Control.new()
+	var proc_content := MarginContainer.new()
+	_chrome.add_child(proc)
+	proc.build(null, proc_box, proc_content, 520.0, CHROME.BASE_H, 52, false)
+	proc.set_panel_size(700.0, 700.0)
+	errors += _check(proc._strip.size.y == CHROME.PROCEDURAL_BAND_H, "Chrome: Prozedural-Strip 44 px fest")
+	errors += _check(_buttons_inside_band(proc), "Chrome: Fallback-Buttons im Titelband (700 px)")
+	var margin_fixed: int = proc_content.get_theme_constant("margin_top")
+	proc.set_panel_size(CHROME.MIN_SIZE.x, CHROME.MIN_SIZE.y)
+	errors += _check(_buttons_inside_band(proc), "Chrome: Fallback-Buttons im Titelband (Min-Clamp)")
+	proc.set_panel_size(CHROME.MAX_SIZE.x, CHROME.MAX_SIZE.y)
+	errors += _check(_buttons_inside_band(proc), "Chrome: Fallback-Buttons im Titelband (Max-Clamp)")
+	errors += _check(proc_content.get_theme_constant("margin_top") == margin_fixed, "Chrome: Prozedural margin_top fix (kein Resize-Skalen)")
+	_chrome.remove_child(proc)
+	proc.free()
+	# build() parentet Box/Content nicht — die Orphans hier selbst freeen.
+	proc_box.free()
+	proc_content.free()
+
+	# Szenario 6 (v0.1.6.16/6.6c): Asset-Pfad — der Drag-Strip folgt der
+	# Titelband-Fraktion (skaliert mit der Hoehe), die Icon-Buttons liegen
+	# vollstaendig darin. Laeuft nur, wenn das SVG-Asset wirklich lud.
 	if not _chrome._procedural_frame:
-		_chrome.set_panel_size(700.0, 700.0)
-		errors += _check(_chrome._strip.size.y == CHROME.PROCEDURAL_BAND_H, "Chrome: Prozedural-Strip 44 px fest")
-		errors += _check(_buttons_inside_band(), "Chrome: Fallback-Buttons im Titelband (700 px)")
-		var margin_fixed: int = _chrome._content.get_theme_constant_override("margin_top")
-		_chrome.set_panel_size(CHROME.MIN_SIZE.x, CHROME.MIN_SIZE.y)
-		errors += _check(_buttons_inside_band(), "Chrome: Fallback-Buttons im Titelband (Min-Clamp)")
-		_chrome.set_panel_size(CHROME.MAX_SIZE.x, CHROME.MAX_SIZE.y)
-		errors += _check(_buttons_inside_band(), "Chrome: Fallback-Buttons im Titelband (Max-Clamp)")
-		errors += _check(_chrome._content.get_theme_constant_override("margin_top") == margin_fixed, "Chrome: Prozedural margin_top fix (kein Resize-Skalen)")
+		errors += _check(absf(_chrome._strip.size.y - _chrome._panel_h * CHROME.TITLE_BAND_FRAC) < 0.5, "Chrome: Asset-Strip = Titelband-Fraktion")
+		errors += _check(_chrome._pin_button.position.y + _chrome._pin_button.size.y <= _chrome._strip.size.y + 0.5 and _chrome._close_button.position.y + _chrome._close_button.size.y <= _chrome._strip.size.y + 0.5, "Chrome: Icon-Buttons im Asset-Titelband")
+	else:
+		print("[OVERVIEW-CHROME-SELFTEST] Hinweis: SVG-Frame nicht geladen (Import fehlt?) — Szenario 6 (Asset-Pfad) uebersprungen")
 
 	if _chrome._panel != null:
 		_chrome._panel.close_window()
-	_chrome.set_panel_size(500.0, CHROME.BASE_H)
+	_chrome.set_panel_size(520.0, CHROME.BASE_H)
 	print("[OVERVIEW-CHROME-SELFTEST] Fehler: %d" % errors)
 	return errors
 
@@ -132,11 +151,11 @@ func _assert_default(label: String, expected: Rect2) -> int:
 	return _check(near and sized, label)
 
 
-## Prueft: beide Fallback-Buttons liegen vollstaendig im Titelband-Rechteck
-## (0..Panelbreite x 0..44 px; rechtsbuendig + vertikal zentriert).
-func _buttons_inside_band() -> bool:
-	var width: float = _chrome._panel_w
-	for button in [_chrome._pin_button, _chrome._close_button]:
+## Prueft: beide Fallback-Buttons der uebergebenen Chrome liegen vollstaendig
+## im Titelband-Rechteck (0..Panelbreite x 0..44 px; rechtsbuendig + zentriert).
+func _buttons_inside_band(chrome) -> bool:
+	var width: float = chrome._panel_w
+	for button in [chrome._pin_button, chrome._close_button]:
 		if button.position.x < 0.0 or button.position.y < 0.0:
 			return false
 		if button.position.x + button.size.x > width + 0.5:

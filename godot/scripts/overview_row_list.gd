@@ -6,7 +6,8 @@ extends VBoxContainer
 ## Abhaengigen Aktionen (ROADMAP 6.6: im Grid Approach/Orbit/Keep/Jump/
 ## Dock, darueber Warp/Align; Live nur Ziel-Lock + Bookmarks).
 ##
-## v0.1.6.10: feste Spaltenbreiten (Name ist die einzige expandierende
+## v0.1.6.10: feste Spaltenbreiten; v0.1.6.16 (6.6d): proportionale
+## Fraktionen statt fixer px (Name bleibt die einzige expandierende
 ## Spalte, clip_text verhindert Ueberstehung ueber den Rahmen) und
 ## In-Place-Refresh (Zeilenknoten werden pro row_id wiederverwendet, nur
 ## Label-Texte aktualisiert, Reihenfolge per move_child korrigiert — kein
@@ -18,13 +19,33 @@ extends VBoxContainer
 const LOCALES := preload("res://scripts/locales.gd")
 const MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 
-## Spaltenbreiten (px) fuer Zeilen: fest + Name als einzige expandierende
-## Spalte; Summe der Fixspalten (~244 + 4x4 Separation) bleibt innerhalb
-## der Frame-Innenbreite (~448 px) — kein Ueberstehen mehr (v0.1.6.10).
-const COL_GLYPH_W := 20.0
-const COL_DIST_W := 96.0
-const COL_TYPE_W := 72.0
-const COL_SPEED_W := 56.0
+## v0.1.6.16 (Prompt 6.6d): Die Zeilenliste teilt ihre Live-Breite der
+## Panel-Kopfzeile mit (Spalten bleiben beim Fenster-Resize deckungsgleich).
+signal columns_resized(avail: float)
+
+## Spaltenbreiten als Anteile der Listenbreite: proportional statt fixer
+## px — die Zeilen skalieren mit der Fensterbreite (Chrome-Clamp 400-900),
+## der Name federt als einzige expandierende Spalte. COL_SEP matched den
+## HBox-Separation von Zeilen UND Kopfzeile, damit die Summe exakt die
+## Listenbreite fuellt — kein Ueberstehen bei jeder Breite.
+const COL_GLYPH_FRAC := 0.06
+const COL_DIST_FRAC := 0.19
+const COL_TYPE_FRAC := 0.15
+const COL_SPEED_FRAC := 0.13
+const COL_DIST_MIN_W := 56.0
+const COL_SEP := 4.0
+
+## Spaltenbreiten (px) fuer eine Listenbreite — Reihenfolge: Glyph |
+## Distanz | Name | Typ | Tempo. Geteilt mit der Panel-Kopfzeile (6.6d).
+## Der Name federt: Summe = avail - 4 Separationen; negative Restbreiten
+## (unterhalb ~110 px) klemmen auf 0.
+static func column_widths(avail: float) -> Array:
+	var glyph := avail * COL_GLYPH_FRAC
+	var dist := maxf(avail * COL_DIST_FRAC, COL_DIST_MIN_W)
+	var type_w := avail * COL_TYPE_FRAC
+	var speed_w := avail * COL_SPEED_FRAC
+	var name_w := avail - 4.0 * COL_SEP - glyph - dist - type_w - speed_w
+	return [glyph, dist, maxf(name_w, 0.0), type_w, speed_w]
 
 ## Zeilen-Glyphe je Art (Fallback fuer unbekannte Arten: "?").
 const GLYPHS := {
@@ -67,6 +88,26 @@ func setup(panel, model) -> void:
 
 func set_empty_label(label: Label) -> void:
 	_empty_label = label
+
+
+func _ready() -> void:
+	# v0.1.6.16 (6.6d): proportionale Spalten bei Breitenanderung nachziehen
+	# (Resize/Clamp des Fensters) — Zellen + Kopfzeile ohne Rebuild.
+	resized.connect(_relayout_columns)
+
+
+## Setzt die Fixzellen-Breiten neu und meldet die Live-Breite der Kopfzeile.
+func _relayout_columns() -> void:
+	if size.x <= 0.0:
+		return
+	var widths: Array = column_widths(size.x)
+	for node_id in _row_nodes:
+		var nodes: Dictionary = _row_nodes[node_id]
+		nodes["glyph"].custom_minimum_size.x = float(widths[0])
+		nodes["dist"].custom_minimum_size.x = float(widths[1])
+		nodes["type"].custom_minimum_size.x = float(widths[3])
+		nodes["speed"].custom_minimum_size.x = float(widths[4])
+	columns_resized.emit(size.x)
 
 
 ## In-Place-Refresh (v0.1.6.10): vorhandene Zeilenknoten pro row_id
@@ -114,20 +155,22 @@ func _make_row_nodes(row: Dictionary) -> Dictionary:
 	panel.mouse_entered.connect(_panel._on_row_hover.bind(row_id))
 	panel.mouse_exited.connect(_panel._on_row_hover.bind(""))
 	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", COL_SEP)
 	panel.add_child(hbox)
-	var glyph := _make_cell(hbox, COL_GLYPH_W, false)
-	var dist := _make_cell(hbox, COL_DIST_W, true)
+	var widths: Array = column_widths(size.x)
+	var glyph := _make_cell(hbox, float(widths[0]), false)
+	var dist := _make_cell(hbox, float(widths[1]), true)
 	var name_label := Label.new()
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_label.clip_text = true
 	hbox.add_child(name_label)
-	var type_label := _make_cell(hbox, COL_TYPE_W, false)
-	var speed := _make_cell(hbox, COL_SPEED_W, true)
+	var type_label := _make_cell(hbox, float(widths[3]), false)
+	var speed := _make_cell(hbox, float(widths[4]), true)
 	return {"panel": panel, "glyph": glyph, "dist": dist, "name": name_label, "type": type_label, "speed": speed}
 
 
-## Fixspalten-Zelle: feste Breite + clip_text + SHRINK_BEGIN, damit die
-## Zeile innerhalb des Rahmens bleibt (nur der Name expandiert).
+## Fixspalten-Zelle: Breite aus column_widths + clip_text + SHRINK_BEGIN,
+## damit die Zeile innerhalb des Rahmens bleibt (nur der Name expandiert).
 func _make_cell(hbox: HBoxContainer, width: float, right_aligned: bool) -> Label:
 	var label := Label.new()
 	label.custom_minimum_size.x = width

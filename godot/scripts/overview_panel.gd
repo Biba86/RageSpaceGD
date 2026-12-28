@@ -12,14 +12,11 @@ extends Control
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
-## Rahmen: Default ist der PROZEDURALE StyleBoxFlat-Rahmen aus
-## overview_frame_builder.gd (6.11 Follow-up; USE_FRAME_ASSET=false — der
-## PNG-Rahmen via STRETCH_SCALE verzerrte beim Resize/Drag). Der Asset-
-## Lade-Zweig fuer `assets_data/ui/hud/overview_frame.png` (1344x756 RGBA;
-## Pfad liegt außerhalb von res://, deshalb FileAccess.file_exists +
-## Image.load_from_file + ImageTexture.create_from_image, Bugfix v0.1.6.9;
-## FRAME_REGION = gemessene Alpha-BBox) bleibt fuer den SVG-Nachfolger
-## erhalten. Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
+## Rahmen: Default ist der SVG-Vektor-Rahmen `assets/ui/overview_frame.svg`
+## (aus assets_data/ui/hud/ui.svg verschoben, v0.1.6.16/6.6c; FRAME_REGION =
+## gemessene Inhalts-BBox 494x514 ab (8,8)). Der prozedurale StyleBoxFlat-
+## Rahmen (overview_frame_builder.gd, 6.11) bleibt als Fallback erhalten.
+## Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
 ## (network.lock_target; Server-Quittung per combat_result_received) und
@@ -36,17 +33,12 @@ const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_ch
 const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_chrome_selftest.gd")
 const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
 
-## Rahmen-Asset + Region auf dem Canvas; Panel-Innenmass matcht das Crop-
-## Aspekt (561:607 = gemessene Alpha-BBox) — kein Letterboxing, keine
-## Verzerrung bei STRETCH_SCALE. PANEL_W/PANEL_H sind die Start- und
-## Default-Groesse (v0.1.6.11: Default-Platzierung); die live Groesse
-## (+ Clamp/Resize/Fix-State) owns die Fenster-Chrome (v0.1.6.10/6.11).
-## PNG-Rahmen deaktiviert (6.11 Follow-up): Default ist der prozedurale
-## StyleBoxFlat-Rahmen (overview_frame_builder.gd); Asset-Zweig bleibt.
-const USE_FRAME_ASSET := false
-const FRAME_PATH := "../assets_data/ui/hud/overview_frame.png"
-const FRAME_REGION := Rect2(392.0, 75.0, 561.0, 607.0)
-const PANEL_W := 500.0
+## Rahmen-Asset (6.6c): Panel-Innenmass = Crop-Aspekt 494:514 (aspect-true,
+## kein Letterboxing); Start-/Default-Groesse, die live Groesse owns die Chrome.
+const USE_FRAME_ASSET := true
+const FRAME_PATH := "res://assets/ui/overview_frame.svg"
+const FRAME_REGION := Rect2(8.0, 8.0, 494.0, 514.0)
+const PANEL_W := 520.0
 const PANEL_H := 541.0
 
 ## Auswahl-Box Schnellaktionen (Reihenfolge) + Basis-Locale-Schluessel.
@@ -82,6 +74,8 @@ var _title_label: Label
 var _selected_label: Label
 var _tab_buttons: Array = []
 var _quick_buttons: Array = []
+## Kopfzeilen-Spalten breiten sich proportional zur Zeilenliste auf (6.6d).
+var _header_spacer: Control
 var _header_buttons: Array = []
 var _empty_label: Label
 
@@ -182,8 +176,17 @@ func get_bracket_targets() -> Array:
 			"row_id": row_id,
 			"pos": Vector3(float(pos[0]), float(pos[1]), float(pos[2])),
 			"selected": row_id == _model.selected_row_id,
+			"entity_id": int(row.get("entity_id", -1)),
 		})
 	return targets
+
+
+## v0.1.6.16 (Prompt 6.6d): Weltraumbereich des Fensters (Viewport-Px) —
+## main.gd clamped das Mausrad daran: Zeiger ueber dem Panel => GUI scrollt.
+func window_rect() -> Rect2:
+	if _panel_box == null:
+		return Rect2()
+	return _panel_box.get_global_rect()
 
 
 ## Hover-Melden (Zeilen per Signal, Brackets per Aufruf bei Wechsel):
@@ -203,8 +206,8 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
-## Rahmen: Prozedural-Pfad ist Default (overview_frame_builder.gd,
-## USE_FRAME_ASSET=false); Asset-first bleibt als Zweig erhalten.
+## Rahmen: SVG-Asset ist Default (v0.1.6.16/6.6c); der prozedurale
+## StyleBoxFlat-Rahmen (overview_frame_builder.gd) bleibt der Fallback.
 ## mouse_filter IGNORE, damit der Rahmen nie die Maus blockiert.
 func _build_frame() -> void:
 	# Zentrierte Panel-Box (Muster fitting_window.gd: zentrale Box mit
@@ -220,21 +223,15 @@ func _build_frame() -> void:
 	_panel_box.offset_top = -PANEL_H * 0.5
 	_panel_box.offset_right = PANEL_W * 0.5
 	_panel_box.offset_bottom = PANEL_H * 0.5
-	# Asset-Ladung (nur mit USE_FRAME_ASSET=true): FRAME_PATH liegt
-	# außerhalb von res:// — ResourceLoader exists()/load() kennen solche
-	# Pfade nicht (Bugfix v0.1.6.9). Deshalb globalize_path +
-	# FileAccess.file_exists; in Godot 4.8 gibt Image.load_from_file das
-	# geladene Image zurueck (bei Fehler null/leer) => Guards, dann
-	# ImageTexture als Atlas-Quelle. Fallback bleibt für fehlende/
-	# beschaedigte PNGs.
+	# Asset-Ladung (USE_FRAME_ASSET=true): Das SVG liegt seit v0.1.6.16 in
+	# res:// (assets/ui/overview_frame.svg) und wird vom Godot-4.8-Import zur
+	# CompressedTexture2D — ResourceLoader.exists()/load() genuegen (der
+	# FileAccess-Workaround v0.1.6.9 galt fuer das alte PNG ausserhalb res://).
+	# Fallback bleibt der prozedurale Rahmen (fehlender/kaputter Import).
 	var tex: Texture2D = null
 	if USE_FRAME_ASSET:
-		var abs_path := ProjectSettings.globalize_path("res://" + FRAME_PATH)
-		if FileAccess.file_exists(abs_path):
-			var img := Image.new()
-			var loaded: Image = img.load_from_file(abs_path)
-			if loaded != null and not loaded.is_empty():
-				tex = ImageTexture.create_from_image(loaded)
+		if ResourceLoader.exists(FRAME_PATH):
+			tex = load(FRAME_PATH) as Texture2D
 	if tex != null:
 		var atlas := AtlasTexture.new()
 		atlas.atlas = tex
@@ -245,6 +242,12 @@ func _build_frame() -> void:
 		# ohne Letterboxing und ohne Verzerrung.
 		rect.stretch_mode = TextureRect.STRETCH_SCALE
 		rect.expand = true
+		# Parenting wie der prozedurale Builder (Mouse-Passthrough, add_child
+		# VOR dem Anker-Preset): ohne add_child bliebe die Box ein Verwaister
+		# — Rahmen unsichtbar + RID-/Textur-Leak beim Beenden.
+		rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_panel_box.add_child(rect)
+		rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_frame_bg = rect
 	else:
 		# Prozedural-Pfad (Default): Builder haengt Haupt-Rahmen + 44-px-
@@ -266,10 +269,10 @@ func _build_ui() -> void:
 	# Godot 4: MarginContainerInsets laufen ueber Theme-Konstanten (wie in
 	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
 	if asset_path:
-		content.add_theme_constant_override("margin_left", 26)
-		content.add_theme_constant_override("margin_top", 100)
-		content.add_theme_constant_override("margin_right", 26)
-		content.add_theme_constant_override("margin_bottom", 22)
+		content.add_theme_constant_override("margin_left", 16)
+		content.add_theme_constant_override("margin_top", 88)
+		content.add_theme_constant_override("margin_right", 16)
+		content.add_theme_constant_override("margin_bottom", 16)
 	else:
 		# Prozedural: oben = 44-px-Titelband + 8 px Puffer (fix, kein
 		# Resize-Skalen; das skaliert nur den Asset-Pfad).
@@ -282,16 +285,16 @@ func _build_ui() -> void:
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
 	if asset_path:
-		# Titelzeile nur im Asset-Pfad (unsichtbar — der Titel ist ins PNG
-		# eingebrannt; das ✕ sitzt als Overlay-Button der Chrome; ESC/O
-		# schliessen). Im Prozedural-Pfad lebt das OVERVIEW-Label im
-		# Titelband des Frame-Builders.
+		# Titelzeile im Asset-Pfad sichtbar (v0.1.6.16: das SVG hat keinen
+		# eingebrannten Titel — anders als das alte PNG; das ✕ sitzt als
+		# Overlay-Button der Chrome; ESC/O schliessen). Im Prozedural-Pfad
+		# lebt das OVERVIEW-Label im Titelband des Frame-Builders.
 		var title_row := HBoxContainer.new()
 		_title_label = Label.new()
 		_title_label.text = LOCALES.t("overview.title")
 		_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_title_label.add_theme_font_size_override("font_size", 16)
-		_title_label.visible = false
+		_title_label.visible = true
 		title_row.add_child(_title_label)
 		vbox.add_child(title_row)
 	# Filter-Tabs (exklusive Gruppe).
@@ -323,8 +326,11 @@ func _build_ui() -> void:
 		quick_row.add_child(button)
 		_quick_buttons.append(button)
 	vbox.add_child(quick_row)
-	# Kopfzeile: vier sortierbare Spalten.
+	# Kopfzeile: vier sortierbare Spalten + Glyph-Spacer der Zeilenliste.
 	var header_row := HBoxContainer.new()
+	header_row.add_theme_constant_override("separation", OVERVIEW_ROW_LIST_SCRIPT.COL_SEP)
+	_header_spacer = Control.new()
+	header_row.add_child(_header_spacer)
 	for i in HEADER_COLUMNS.size():
 		var button := Button.new()
 		button.text = LOCALES.t("overview." + HEADER_COLUMNS[i][1])
@@ -340,18 +346,18 @@ func _build_ui() -> void:
 	_row_list = OVERVIEW_ROW_LIST_SCRIPT.new()
 	_row_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_row_list.setup(self, _model)
+	_row_list.columns_resized.connect(_on_row_list_columns_resized)
 	scroll.add_child(_row_list)
 	_empty_label = Label.new()
 	_empty_label.text = LOCALES.t("overview.empty")
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
-	# Fenster-Chrome (v0.1.6.10): Drag-Leiste, Pin/Close-Overlay, Resize-
-	# Grip — zuletzt erzeugt, damit sie ueber dem Content liegen (Input-
-	# Prioritaet). Margin-Base: Asset 100 (skalierend), Prozedural 52 (fix).
+	# Fenster-Chrome (v0.1.6.10) zuletzt erzeugt (Input-Prioritaet). Margin:
+	# Asset 88 (skalierend, 6.6c), Prozedural 52.
 	_window_chrome = OVERVIEW_WINDOW_CHROME_SCRIPT.new()
 	_panel_box.add_child(_window_chrome)
-	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 100 if asset_path else 52, asset_path)
+	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 88 if asset_path else 52, asset_path)
 
 
 # ---------------------------------------------------------------------------
@@ -433,3 +439,13 @@ func _request_lock(row: Dictionary) -> void:
 		print("RageSpace: Ziel-Lock angefordert: entity_id=%d." % entity_id)
 	else:
 		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % entity_id)
+
+
+## v0.1.6.16 (6.6d): Kopfzeilen-Spalten proportional — folgt dem Resize live.
+func _on_row_list_columns_resized(avail: float) -> void:
+	if _header_buttons.is_empty() or _header_spacer == null or avail <= 0.0:
+		return
+	var widths: Array = OVERVIEW_ROW_LIST_SCRIPT.column_widths(avail)
+	_header_spacer.custom_minimum_size.x = float(widths[0])
+	for i in _header_buttons.size():
+		_header_buttons[i].custom_minimum_size.x = float(widths[i + 1])

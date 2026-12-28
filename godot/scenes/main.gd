@@ -1002,7 +1002,8 @@ func _try_connect(attempt: int) -> void:
 ## und ohne Orbit-Modus, solange weder das Fitting-Fenster noch das
 ## Steuerungs-Menü sichtbar ist. Die geklemmte Distanz `_orbit_distance`
 ## teilen sich Orbit- und Verfolgekamera, daher zoomt das Rad in beiden
-## Kameramodi sichtbar.
+## Kameramodi sichtbar. v0.1.6.16 (6.6d): Zeiger ueber dem Uebersichts-
+## Panel => das Rad scrollt die Zeilenliste (GUI), nicht mehr zoomen.
 func _input(event: InputEvent) -> void:
 	# Modale Fenster haben das Eingabe-Fokus — dort soll das GUI scrollen.
 	if controls_menu.visible or fitting_window.visible:
@@ -1014,6 +1015,11 @@ func _input(event: InputEvent) -> void:
 		return
 	match button.button_index:
 		MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+			# v0.1.6.16 (6.6d): Zeiger im Panel-Rect => GUI-Scroll. Event
+			# NICHT konsumieren — die Control-Kette scrollt die Zeilenliste.
+			var over_panel: bool = overview_panel != null and overview_panel.visible and overview_panel.window_rect().has_point(button.global_position)
+			if over_panel:
+				return
 			var direction := 1.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
 			if bool(CONTROLS.get_option("wheel_controls_throttle")):
 				# Optional-Modus (Option im Steuerungs-Menü, F1): Rad = Throttle.

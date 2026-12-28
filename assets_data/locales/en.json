@@ -38,6 +38,7 @@
   "hud.speed_au": "%.2f AU/s",
   "hud.speed_km": "%.1f km/s",
   "hud.speed_m": "%.0f m/s",
+  "hud.tactical_locked": "LOCKED",
   "hud.thrust": "Thrust",
   "hud.thrust_active": "active",
   "hud.thrust_cooldown": "spooling down",

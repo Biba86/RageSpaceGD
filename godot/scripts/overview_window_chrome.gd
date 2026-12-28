@@ -5,9 +5,9 @@ extends Control
 ## Overlay-Buttons, Resize-Grip unten-rechts sowie Besitze der Panel-Box-
 ## Geometrie (Groesse + Clamp + Platzierung beim Oeffnen).
 ##
-## Zwei Pfade (6.11 Follow-up): Asset-Pfad (PNG-Titelbalken, Crop
-## Rect2(392,75,561,607); skaliert proportional) und Prozedural-Pfad
-## (Default): festes 44-px-Band, Buttons rechts darin.
+## Zwei Pfade (6.11 Follow-up): Asset-Pfad (SVG-Rahmen ui.svg seit v0.1.6.16,
+## Crop Rect2(8,8,494,514); skaliert proportional) und Prozedural-Pfad
+## (Fallback): festes 44-px-Band, Buttons rechts darin.
 ##
 ## Drag/Resize-Motion laeuft in _input() (Node-Ebene), damit die Geste auch
 ## dann laeuft, wenn der Zeiger Leiste/Grip verlaesst. Gepinnt: Leiste UND
@@ -19,16 +19,18 @@ extends Control
 ##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie overview_panel.gd).
 
-const CROP_SIZE := Vector2(561.0, 607.0)
-## Icon-Boxen im Frame-Crop (PNG -> Crop-Ursprung 392,75): Pin-Gruppe und
-## Close-✕. Das eingebrannte Minus bleibt Deko (kein Button darauf).
-const PIN_ICON_BOX := Rect2(408.0, 31.0, 48.0, 26.0)
-const CLOSE_ICON_BOX := Rect2(502.0, 33.0, 20.0, 22.0)
+const CROP_SIZE := Vector2(494.0, 514.0)
+## Icon-Boxen im Frame-Crop (SVG-Viewbox 510x530 -> Crop-Ursprung 8,8; seit
+## v0.1.6.16/6.6c aus ui.svg vermessen): Pin-Gruppe (Klammern + Pin-Glyphe,
+## Welt y 29-43) und Close-✕ (Welt x 462-472, y 31-41).
+const PIN_ICON_BOX := Rect2(402.0, 21.0, 32.0, 14.0)
+const CLOSE_ICON_BOX := Rect2(453.0, 22.0, 12.0, 12.0)
 ## Klick-Polster um die Icon-Boxen (Crop-px, skaliert mit dem Panel mit).
 const ICON_HIT_PADDING := 4.0
-## Der Titelbalken belegt ~100 px bei Panel-Hoehe 541; die Frame-Art wird per
-## STRETCH_SCALE gestreckt, daher skaliert Balken (und Leiste) proportional.
-const TITLE_BAND_FRAC := 100.0 / 541.0
+## Der Titelbereich (Frame-Oberkante Welt y=18 bis Suchleisten-Unterkante
+## y=85) belegt im Crop 0..77; die Frame-Art wird per STRETCH_SCALE
+## gestreckt, daher skaliert Balken (und Leiste) proportional.
+const TITLE_BAND_FRAC := 77.0 / 514.0
 ## Prozedural-Pfad (6.11 Follow-up): festes 44-px-Band (skaliert NICHT mit
 ## der Hoehe) + Fallback-Buttons rechts darin (28x24, 40 px Center, 10 px Rand).
 const PROCEDURAL_BAND_H := 44.0
@@ -37,12 +39,13 @@ const FALLBACK_BUTTON_GAP := 40.0
 const FALLBACK_BUTTON_MARGIN := 10.0
 const BASE_H := 541.0
 const GRIP_SIZE := 16.0
-const MIN_SIZE := Vector2(400.0, 360.0)
+## v0.1.6.16 (6.6d): Min-Breite 200 (proportionale Spalten skalieren bis dahin).
+const MIN_SIZE := Vector2(200.0, 300.0)
 const MAX_SIZE := Vector2(900.0, 800.0)
 ## Default-Platzierung (Prompt 6.11 Pkt. 5): Rechter Rand 1 % der Viewport-
 ## Breite vom rechten Rand entfernt, Oberkante 10 % der Viewport-Hoehe unter
-## der Oberkante; Startgroesse aus den build()-Args (500x541). Bei 1920x1080:
-## x = 1920 - 500 - 19,2 = 1400,8 (~1401), y = 108.
+## der Oberkante; Startgroesse aus den build()-Args (520x541 seit 6.6c).
+## Bei 1920x1080: x = 1920 - 520 - 19,2 = 1380,8 (~1381), y = 108.
 const DEFAULT_RIGHT_MARGIN_FRAC := 0.01
 const DEFAULT_TOP_FRAC := 0.10
 
