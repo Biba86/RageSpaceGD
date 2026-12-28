@@ -34,6 +34,9 @@ const TEX_W := 1040.0
 const TEX_H := 116.0
 ## Konsolen-Breite als Anteil der Viewport-Breite (monoton skalierend).
 const CONSOLE_W_FRAC := 0.62
+## v0.1.6.18 (6.7b/T2): Unterrand-Marge — hebt die Konsole vom Viewport-Boden
+## (vorher buendig; bei 1080p: 21,6 px Luft unter der Konsole).
+const CONSOLE_BOTTOM_MARGIN_FRAC := 0.02
 ## SVG-Regionen der hud.svg: Inhalt-Boxen (Sicherheitsrechtecke in den
 ## schraegen Trapazen — die volle BBox 226-406 / 634-814 liesse Text aus
 ## dem Rand laufen) + Hauptpanel (Velocity-/Thrust-Zentrum, Text zentriert).
@@ -132,11 +135,12 @@ func _build_console() -> void:
 
 ## Konsolen-Rect fuer einen Viewport (PURE Funktion — nutzt _relayout und
 ## der Selbst-Test): Breite = CONSOLE_W_FRAC * viewport.x, Hoehe aus dem
-## SVG-Aspekt 1040:116, horizontal zentriert, am Viewport-Boden.
+## SVG-Aspekt 1040:116, horizontal zentriert, mit Unterrand-Marge (6.7b).
 func console_rect(viewport: Vector2) -> Rect2:
 	var w := viewport.x * CONSOLE_W_FRAC
 	var h := w * TEX_H / TEX_W
-	return Rect2(Vector2((viewport.x - w) * 0.5, viewport.y - h), Vector2(w, h))
+	var margin := viewport.y * CONSOLE_BOTTOM_MARGIN_FRAC
+	return Rect2(Vector2((viewport.x - w) * 0.5, viewport.y - margin - h), Vector2(w, h))
 
 
 ## Viewport-Resize: Konsolen-Rect (console_rect) + Trapez-Spalten, Zentrum

@@ -38,7 +38,7 @@ func run() -> int:
 	var golden: Rect2 = _hud.console_rect(Vector2(1920.0, 1080.0))
 	errors += _check(_hud.CONSOLE_W_FRAC == 0.62 and _hud.TEX_W == 1040.0 and _hud.TEX_H == 116.0, "HUD: CONSOLE_W_FRAC 0.62, ViewBox 1040x116")
 	errors += _check(absf(golden.size.x - 1190.4) <= 0.01 and absf(golden.position.x - 364.8) <= 0.01, "HUD: Konsole 1920x1080 -> Breite 1190,4, x 364,8 (unten zentriert)")
-	errors += _check(absf(golden.size.y - golden.size.x * _hud.TEX_H / _hud.TEX_W) <= 0.001 and absf(golden.position.y - (1080.0 - golden.size.y)) <= 0.001, "HUD: Hoehe = Breite * 116/1040, am Viewport-Boden")
+	errors += _check(absf(golden.size.y - golden.size.x * _hud.TEX_H / _hud.TEX_W) <= 0.001 and absf(golden.position.y - (1080.0 - _hud.CONSOLE_BOTTOM_MARGIN_FRAC * 1080.0 - golden.size.y)) <= 0.001, "HUD: Hoehe = Breite * 116/1040, mit Unterrand-Marge (6.7b)")
 	# (3) Palette = hex-Werte aus der hud.svg (Epsilon 1/255 pro Kanal).
 	errors += _check(_color_eq(_hud.ACCENT, "#29c5ff"), "HUD: ACCENT = #29c5ff")
 	errors += _check(_color_eq(_hud.ACCENT2, "#8ce4ff"), "HUD: ACCENT2 = #8ce4ff")
@@ -62,6 +62,12 @@ func run() -> int:
 	var rect: Rect2 = _hud.console_rect(vp)
 	print("[HUD-SELFTEST] Viewport: %dx%d" % [int(vp.x), int(vp.y)])
 	errors += _check(_hud._console_bg.position.distance_to(rect.position) <= 1.0 and _hud._console_bg.size.distance_to(rect.size) <= 1.0, "HUD: Konsole live = console_rect(viewport) (+-1 px)")
+	# (6) v0.1.6.18 (6.7b): Sensors-Panel startet im Leerzustand (kein Ziel).
+	var sensors_mod = _hud._sensors_mod
+	if sensors_mod == null or not sensors_mod._sensors.has("none"):
+		errors += _check(false, "HUD: Sensors-Modul initialisiert")
+	else:
+		errors += _check(bool(sensors_mod._sensors["none"].visible), "HUD: Sensors-Panel im Leerzustand (none-Label sichtbar)")
 	var s: float = rect.size.x / _hud.TEX_W
 	var slot0: Rect2 = _hud.SLOT_RECTS[0]
 	var want: Vector2 = rect.position + slot0.position * s

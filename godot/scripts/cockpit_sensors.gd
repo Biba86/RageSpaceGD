@@ -81,6 +81,9 @@ func build(root: Control) -> void:
 		row.add_child(bar)
 		_sensor_hidden.append(row)
 		_sensor_bars[key] = {"bar": bar, "label": label, "segments": 0}
+	# v0.1.6.18 (6.7b/T3): Initialzustand = Leerzustand (kein Ziel) — sonst
+	# waeren vor dem ersten feed() alle Detailzeilen + Balken leer sichtbar.
+	clear()
 
 
 ## Statische Locale-Texte neu setzen (Sprachwechsel live, wie 6.12).
