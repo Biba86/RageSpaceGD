@@ -18,3 +18,5 @@ ragespace_world.db
 /mods/**/*.pck
 # Godot-Laufzeit-Logs/-Userdata (lokal, nicht versionskontrollieren)
 .local/
+# Godot-Editor-Lokale Einstellungen (lokal, nicht versionskontrollieren)
+.config/
