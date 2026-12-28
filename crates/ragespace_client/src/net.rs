@@ -391,12 +391,17 @@ impl NetClient {
     }
 
     /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::WarpToCommand
-    /// { target }` auf den **zuverlässig sortierten** Channel ein (Flush
-    /// erst im nächsten [`NetClient::update`]).
+    /// { target, range_m }` auf den **zuverlässig sortierten** Channel ein
+    /// (Flush erst im nächsten [`NetClient::update`]).
+    ///
+    /// v0.1.6.29 (Prompt 6.8d): `range_m` ist die gewünschte
+    /// Ankunftsdistanz zum Ziel in Metern (0 = direkt am Ziel bzw. am
+    /// Standoff-Clamp). Der Server streut deterministisch in einer Kugel
+    /// um das Ziel (Radius `range_m` + Streu-Kugel).
     ///
     /// Server-Autorität: Der serverautoritative 4-Phasen-Warp
-    /// (`warp_runtime`) prüft Zielauflösung, Align-Bedingungen und
-    /// Entry-Kosten; die Phase läuft dem Client als
+    /// (`warp_runtime`) prüft Zielauflösung, Align-Bedingungen, Reichweite
+    /// und Entry-Kosten; die Phase läuft dem Client als
     /// [`ServerMessage::WarpTelemetry`] zurück, Fehler als
     /// [`ServerMessage::WarpResult`]. Der Befehl ist zustandsbehaftet und
     /// darf nicht verloren gehen, daher zuverlässiger Channel (gleiches
@@ -404,8 +409,33 @@ impl NetClient {
     pub fn send_warp_to_target(
         &mut self,
         target: TargetRef,
+        range_m: f64,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = encode(&ClientMessage::WarpToCommand { target })?;
+        let bytes = encode(&ClientMessage::WarpToCommand { target, range_m })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.1.6.29 (Prompt 6.8d): Reiht `ClientMessage::WarpToPositionCommand
+    /// { position_m_f64, range_m }` auf den **zuverlässig sortierten**
+    /// Channel ein (Bookmark-Warp zu einer reinen Welt-Position).
+    ///
+    /// Server-Autorität: Der Server streut deterministisch in einer Kugel
+    /// um die Position (Radius `range_m` + Streu-Kugel) und lehnt nicht-
+    /// finite Koordinaten ab; eine Ziel-Auflösung entfällt. Phase via
+    /// [`ServerMessage::WarpTelemetry`], Fehler via
+    /// [`ServerMessage::WarpResult`]. zustandsbehaftet => zuverlässiger
+    /// Channel (gleiches Muster wie [`NetClient::send_warp_to_target`]).
+    pub fn send_warp_to_position(
+        &mut self,
+        position_m: [f64; 3],
+        range_m: f64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::WarpToPositionCommand {
+            position_m_f64: position_m,
+            range_m,
+        })?;
         self.client
             .send_message(DefaultChannel::ReliableOrdered, bytes);
         Ok(())

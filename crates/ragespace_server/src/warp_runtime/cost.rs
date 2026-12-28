@@ -49,6 +49,17 @@ pub enum WarpRuntimeError {
         /// Maximal erlaubter Winkel in Grad.
         max_deg: f64,
     },
+    /// Gewuenschte Warp-Reichweite ungueltig (v0.1.6.29, Prompt 6.8d).
+    ///
+    /// `range_m` ist entweder nicht endlich, negativ oder oberhalb
+    /// [`MAX_WARP_RANGE_M`]; serverautoritaet abgelehnt, bevor Distance/
+    /// Energie geprueft werden.
+    RangeTooLarge {
+        /// Angeforderte Reichweite in Metern.
+        range_m: f64,
+        /// Maximal erlaubte Reichweite in Metern.
+        max_m: f64,
+    },
 }
 
 impl WarpRuntimeError {
@@ -67,6 +78,9 @@ impl WarpRuntimeError {
             WarpRuntimeError::NotAligned { angle_deg, max_deg } => format!(
                 "Nicht ausgerichtet: {angle_deg:.3} Grad > {max_deg:.3} Grad Align-Schwelle"
             ),
+            WarpRuntimeError::RangeTooLarge { range_m, max_m } => {
+                format!("Warp-Reichweite ungueltig: {range_m} m ausserhalb [0, {max_m:.0}] m")
+            }
         }
     }
 }
@@ -83,6 +97,33 @@ pub fn check_entry_cost(capacitor_gj: f64, profile: &WarpProfile) -> Result<(), 
         Err(WarpRuntimeError::InsufficientEnergy {
             required_gj: required,
             available_gj: capacitor_gj,
+        })
+    }
+}
+
+/// Maximale gueltige Warp-Reichweite in Metern (v0.1.6.29, Prompt 6.8d).
+///
+/// Obergrenze gegen Missbrauchs-Skalierung: Reichweiten ueber diesem Wert
+/// werden serverautoritaet abgelehnt (siehe [`validate_warp_range`]).
+pub const MAX_WARP_RANGE_M: f64 = 1_000_000.0;
+
+/// Prueft die gewuenschte Warp-Reichweite (v0.1.6.29, Prompt 6.8d).
+///
+/// Gueltig ist `range_m`, wenn es **endlich**, `>= 0.0` und `<=
+/// [`MAX_WARP_RANGE_M`]` ist. `0.0` bedeutet "Ankunft direkt am Ziel bzw.
+/// am Standoff-Clamp" (Bestandsverhalten vor 6.8d). Verstoesse liefern
+/// [`WarpRuntimeError::RangeTooLarge`].
+///
+/// Reine Funktion (kein IO) — aufgerufen von [`super::WarpRuntime::start`]
+/// (Timed-Pfad) und der Kommando-Verdrahtung in `crate::net` (bedeckt
+/// damit auch der Instant-Pfad).
+pub fn validate_warp_range(range_m: f64) -> Result<(), WarpRuntimeError> {
+    if range_m.is_finite() && (0.0..=MAX_WARP_RANGE_M).contains(&range_m) {
+        Ok(())
+    } else {
+        Err(WarpRuntimeError::RangeTooLarge {
+            range_m,
+            max_m: MAX_WARP_RANGE_M,
         })
     }
 }
@@ -112,5 +153,25 @@ mod tests {
             }
         );
         assert!(err.message().contains("Energie"));
+    }
+
+    #[test]
+    fn validate_warp_range_grenzen() {
+        // v0.1.6.29 (Prompt 6.8d): gueltige Reichweiten.
+        assert!(validate_warp_range(0.0).is_ok());
+        assert!(validate_warp_range(MAX_WARP_RANGE_M / 2.0).is_ok());
+        assert!(validate_warp_range(MAX_WARP_RANGE_M).is_ok());
+        // Ungueltige Reichweiten: negativ, NaN, unendlich, ueber Obergrenze.
+        for range_m in [-1.0, f64::NAN, f64::INFINITY, MAX_WARP_RANGE_M + 1.0] {
+            let err = validate_warp_range(range_m).expect_err("muss ablehnen");
+            assert!(
+                matches!(err, WarpRuntimeError::RangeTooLarge { .. }),
+                "range_m={range_m} muss RangeTooLarge liefern"
+            );
+        }
+        assert!(validate_warp_range(-5.0)
+            .expect_err("muss ablehnen")
+            .message()
+            .contains("Reichweite"));
     }
 }

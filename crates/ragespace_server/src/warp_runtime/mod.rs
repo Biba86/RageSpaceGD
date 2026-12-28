@@ -34,8 +34,13 @@ use ragespace_shared::messages::WarpTelemetryPhase;
 use ragespace_shared::space::{SpaceObject, TargetRef, MIN_WARP_DISTANCE_M};
 use ragespace_shared::warp::{WarpPhase, WarpPlan, WarpProfile};
 
-pub use cost::{check_entry_cost, default_warp_profile, WarpRuntimeError};
-pub use seed::{dropout_position, fnv1a64, target_seed, SplitMix64, DROPOUT_SCATTER_RADIUS_M};
+pub use cost::{
+    check_entry_cost, default_warp_profile, validate_warp_range, WarpRuntimeError, MAX_WARP_RANGE_M,
+};
+pub use seed::{
+    dropout_position, fnv1a64, position_seed, ranged_dropout_position, target_seed, SplitMix64,
+    DROPOUT_SCATTER_RADIUS_M,
+};
 pub use telemetry::{WarpTelemetrySnapshot, TELEMETRY_INTERVAL_S};
 pub use tick::{WarpShipState, WarpTickOutcome, DROPOUT_WINDOW_S};
 
@@ -104,7 +109,11 @@ pub struct WarpRuntime {
     profile: WarpProfile,
     plan: Option<WarpPlan>,
     aim: Option<WarpAim>,
-    target: TargetRef,
+    /// v0.1.6.29 (Prompt 6.8d): Gewuenschte Ankunftsdistanz (Reichweite,
+    /// Range) in Metern. Der Dropout-Streu-Punkt liegt mindestens so weit
+    /// vom Ziel entfernt (siehe `warp_runtime::ranged_dropout_position`).
+    /// `0.0` = Bestandsverhalten (Standoff-Clamp allein entscheidet).
+    range_m: f64,
     approach_dir: DVec3,
     warp_start_s: Option<f64>,
     dropout_start_s: Option<f64>,
@@ -125,7 +134,7 @@ impl WarpRuntime {
             profile: default_warp_profile(),
             plan: None,
             aim: None,
-            target: TargetRef::Entity(u64::MAX),
+            range_m: 0.0,
             approach_dir: DVec3::X,
             warp_start_s: None,
             dropout_start_s: None,
@@ -150,18 +159,32 @@ impl WarpRuntime {
 
     /// Startet einen Warp (oder Align-Manöver ohne `auto_warp`).
     ///
-    /// Prueft Distanz (>= [`MIN_WARP_DISTANCE_M`]) und — falls `auto_warp` —
-    /// die Eintrittskosten gegen `capacitor_gj`. Der eigentliche Abzug
-    /// erfolgt beim Gate-Pass (siehe [`Self::tick`]), nicht hier.
+    /// `seed` bestimmt den deterministischen Dropout-Streu-Punkt (frueher
+    /// intern aus dem [`TargetRef`] abgeleitet — v0.1.6.29/6.8d vom Caller
+    /// uebergeben, damit auch reine Positions-Warps streuen koennen).
+    /// `range_m` (v0.1.6.29) ist die gewuenschte Ankunftsdistanz in Metern
+    /// (siehe [`validate_warp_range`]).
+    ///
+    /// Prueft zuerst die Reichweite, dann die Distanz (>=
+    /// [`MIN_WARP_DISTANCE_M`]) und — falls `auto_warp` — die
+    /// Eintrittskosten gegen `capacitor_gj`. Der eigentliche Abzug erfolgt
+    /// beim Gate-Pass (siehe [`Self::tick`]), nicht hier.
+    // 6.8d fügte `seed` + `range_m` hinzu (8 Args inkl. `self`); ein
+    // Param-Bundle ist ein eigener Refactor-Task, hier nur unterdrueckt.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         profile: WarpProfile,
-        target: TargetRef,
+        seed: u64,
         aim: WarpAim,
+        range_m: f64,
         ship_position_m: DVec3,
         capacitor_gj: f64,
         auto_warp: bool,
     ) -> Result<(), WarpRuntimeError> {
+        // Command-Valideitaet (v0.1.6.29): Reichweite zuerst pruefen —
+        // unabhaengig von Ziel/Distanz/Energie.
+        validate_warp_range(range_m)?;
         let delta = aim.target_position_m - ship_position_m;
         let distance_m = delta.length();
         if !distance_m.is_finite() || distance_m < MIN_WARP_DISTANCE_M {
@@ -182,8 +205,8 @@ impl WarpRuntime {
         self.profile = profile;
         self.plan = Some(plan);
         self.aim = Some(aim);
-        self.seed = target_seed(&target);
-        self.target = target;
+        self.seed = seed;
+        self.range_m = range_m;
         self.approach_dir = delta / distance_m;
         self.warp_start_s = None;
         self.dropout_start_s = None;
@@ -253,6 +276,9 @@ mod tests {
     use super::testutil::test_profil;
     use super::*;
 
+    /// Minimaler Test-Seed (Determinismus wird separat in `seed.rs` getestet).
+    const TEST_SEED: u64 = 42;
+
     #[test]
     fn start_lehnt_zu_nahes_ziel_ab() {
         let aim = WarpAim {
@@ -263,8 +289,9 @@ mod tests {
         let err = rt
             .start(
                 test_profil(),
-                TargetRef::Object("X".into()),
+                TEST_SEED,
                 aim,
+                0.0,
                 DVec3::ZERO,
                 1000.0,
                 false,
@@ -281,14 +308,7 @@ mod tests {
         };
         let mut rt = WarpRuntime::new();
         let err = rt
-            .start(
-                test_profil(),
-                TargetRef::Object("X".into()),
-                aim,
-                DVec3::ZERO,
-                5.0,
-                true,
-            )
+            .start(test_profil(), TEST_SEED, aim, 0.0, DVec3::ZERO, 5.0, true)
             .expect_err("zu wenig Energie muss ablehnen");
         assert!(matches!(err, WarpRuntimeError::InsufficientEnergy { .. }));
     }
@@ -302,8 +322,9 @@ mod tests {
         let mut rt = WarpRuntime::new();
         rt.start(
             test_profil(),
-            TargetRef::Object("X".into()),
+            TEST_SEED,
             aim,
+            0.0,
             DVec3::ZERO,
             1000.0,
             true,
@@ -337,5 +358,34 @@ mod tests {
             resolve_object_target(&objekte, &TargetRef::Object("gibts_nicht".into())).is_none()
         );
         assert!(resolve_object_target(&objekte, &TargetRef::Entity(1)).is_none());
+    }
+
+    #[test]
+    fn start_lehnt_ungueltige_reichweite_ab() {
+        // v0.1.6.29 (Prompt 6.8d): negative/NaN/unendliche/ueber hoehlte
+        // Reichweiten werden abgelehnt (RangeTooLarge), bevor Distanz/
+        // Energie geprueft werden.
+        let aim = WarpAim {
+            target_position_m: DVec3::new(1.5e11, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        for range_m in [-1.0, f64::NAN, f64::INFINITY, MAX_WARP_RANGE_M + 1.0] {
+            let err = rt
+                .start(
+                    test_profil(),
+                    TEST_SEED,
+                    aim,
+                    range_m,
+                    DVec3::ZERO,
+                    1000.0,
+                    true,
+                )
+                .expect_err("ungueltige Reichweite muss ablehnen");
+            assert!(
+                matches!(err, WarpRuntimeError::RangeTooLarge { .. }),
+                "range_m={range_m} muss RangeTooLarge liefern"
+            );
+        }
     }
 }

@@ -72,6 +72,12 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// Kommandos via zuverlässiger Channel (`send_warp_to_target` /
 /// `send_align_to_target` / `send_cancel_warp`); [`godot_bridge::NetworkNode`]
 /// leitet die Phase als Signal `warp_telemetry_received` an GDScript weiter.
+///
+/// v0.1.6.29 (Prompt 6.8d): [`ClientMessage::WarpToPositionCommand`]
+/// (Bookmark-Warp zu einer reinen Welt-Position) liefert ebenfalls
+/// `None`; [`net::NetClient::send_warp_to_position`] sendet es via
+/// zuverlässiger Channel. `WarpToCommand` trägt zusätzlich `range_m`
+/// (gewünschte Ankunftsdistanz) — serverautoritär validiert.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {
@@ -90,6 +96,7 @@ pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
         ClientMessage::WarpToCommand { .. } => None,
         ClientMessage::AlignToCommand { .. } => None,
         ClientMessage::CancelWarpCommand => None,
+        ClientMessage::WarpToPositionCommand { .. } => None,
     }
 }
 
@@ -163,7 +170,8 @@ mod tests {
         use ragespace_shared::TargetRef;
         assert_eq!(
             respond(&ClientMessage::WarpToCommand {
-                target: TargetRef::Object("Station".into())
+                target: TargetRef::Object("Station".into()),
+                range_m: 0.0,
             }),
             None
         );
@@ -174,5 +182,13 @@ mod tests {
             None
         );
         assert_eq!(respond(&ClientMessage::CancelWarpCommand), None);
+        // v0.1.6.29 (Prompt 6.8d): Bookmark-Warp zu einer reinen Position.
+        assert_eq!(
+            respond(&ClientMessage::WarpToPositionCommand {
+                position_m_f64: [1.0, 2.0, 3.0],
+                range_m: 0.0,
+            }),
+            None
+        );
     }
 }

@@ -10,7 +10,9 @@ use glam::DVec3;
 use ragespace_shared::messages::WarpTelemetryPhase;
 use ragespace_shared::warp::WarpPhase;
 
-use super::{dropout_position, WarpAim, WarpRuntime, WarpRuntimePhase, WarpTelemetrySnapshot};
+use super::{
+    ranged_dropout_position, WarpAim, WarpRuntime, WarpRuntimePhase, WarpTelemetrySnapshot,
+};
 
 /// Dauer des Dropout-Auslauf-Fensters (Sekunden).
 ///
@@ -105,8 +107,12 @@ impl WarpRuntime {
         let warp_start_s = self.warp_start_s.unwrap_or(now_s);
         let sample = plan.sample(now_s - warp_start_s);
         if sample.phase == WarpPhase::Done {
-            let scatter =
-                dropout_position(self.seed, aim.target_position_m, aim.exclusion_radius_m);
+            let scatter = ranged_dropout_position(
+                self.seed,
+                aim.target_position_m,
+                aim.exclusion_radius_m,
+                self.range_m,
+            );
             self.dropout_position_m = Some(scatter);
             self.dropout_start_s = Some(now_s);
             self.phase = WarpRuntimePhase::Dropout;
@@ -213,10 +219,9 @@ impl WarpRuntime {
 
 #[cfg(test)]
 mod tests {
-    use ragespace_shared::space::TargetRef;
     use ragespace_shared::warp::WarpPlan;
 
-    use crate::warp_runtime::testutil::test_profil;
+    use crate::warp_runtime::{testutil::test_profil, DROPOUT_SCATTER_RADIUS_M};
 
     use super::*;
 
@@ -232,15 +237,8 @@ mod tests {
             exclusion_radius_m: 0.0,
         };
         let mut rt = WarpRuntime::new();
-        rt.start(
-            profil,
-            TargetRef::Object("Test".into()),
-            aim,
-            DVec3::ZERO,
-            1000.0,
-            true,
-        )
-        .expect("Start");
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
         let ship = WarpShipState {
             position_m: DVec3::ZERO,
             velocity_mps: DVec3::X * 250.0,
@@ -267,5 +265,43 @@ mod tests {
         assert!(out_end.finished, "Dropout endet nach dem Fenster");
         assert!(matches!(rt.phase(), WarpRuntimePhase::Idle));
         assert!(!rt.is_active());
+    }
+
+    #[test]
+    fn dropout_respektiert_warp_range() {
+        // v0.1.6.29 (Prompt 6.8d): Mit range_m > 0 landet der Dropout-Punkt
+        // mindestens `range_m` vom Ziel entfernt (Streuung obendrauf, bis
+        // +DROPOUT_SCATTER_RADIUS_M). Exklusion 0 => kein Clamp nach oben.
+        let profil = test_profil();
+        let distance_m = 1.5e11;
+        let plan = WarpPlan::new(&profil, distance_m).expect("Plan");
+        let total = plan.total_duration_s;
+        let range_m = 10_000.0;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, range_m, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        let ship = WarpShipState {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::X * 250.0,
+            forward: DVec3::X,
+        };
+        // Gate-Pass -> Warping (Streuung spaeter mit range_m).
+        rt.tick(&ship, 0.0);
+        // Done -> Dropout; Streu-Punkt wird mit self.range_m berechnet.
+        let done_t = total + 1.0;
+        rt.tick(&ship, done_t);
+        // Erster Dropout-Tick (elapsed 0): Position == Streu-Punkt.
+        let out = rt.tick(&ship, done_t);
+        let scatter = out.position_m.expect("Dropout liefert Position");
+        let d = (scatter - aim.target_position_m).length();
+        assert!(
+            d >= range_m - 1e-6 && d <= range_m + DROPOUT_SCATTER_RADIUS_M + 1e-6,
+            "Ankunftsdistanz {d} ausserhalb [{range_m}, {}]",
+            range_m + DROPOUT_SCATTER_RADIUS_M
+        );
     }
 }

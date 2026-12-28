@@ -128,8 +128,8 @@ use crate::grid_state::{is_visible_to, GridState};
 use crate::persistence::SharedStore;
 use crate::warp_mode::WarpMode;
 use crate::warp_runtime::{
-    default_warp_profile, dropout_position, resolve_object_target, target_seed, WarpAim,
-    WarpRuntime, WarpRuntimePhase, WarpShipState,
+    default_warp_profile, position_seed, ranged_dropout_position, resolve_object_target,
+    target_seed, validate_warp_range, WarpAim, WarpRuntime, WarpRuntimePhase, WarpShipState,
 };
 
 /// Server-Tickrate in Hertz.
@@ -1336,18 +1336,33 @@ fn handle_raw_message(
             let result = handle_hangar_transfer(ctx, client_id, &item_id, quantity, to_hangar);
             send_hangar_result(server, client_id, &result);
         }
-        Ok(ClientMessage::WarpToCommand { target }) => {
+        Ok(ClientMessage::WarpToCommand { target, range_m }) => {
             // v0.1.6.27 (Prompt 6.8b): Warp-Kommando — im `Timed`-Modus
             // startet es die Warp-Runtime (Align -> Warp -> Dropout), im
             // `Instant`-Modus springt das Schiff sofort an den
             // deterministischen Streu-Punkt (siehe `handle_warp_command`).
-            let result = handle_warp_command(ctx, client_id, target, true);
+            // v0.1.6.29 (Prompt 6.8d): `range_m` ist die gewünschte
+            // Ankunftsdistanz zum Ziel (0 = Bestandsverhalten/Standoff).
+            let result = handle_warp_command(ctx, client_id, target, true, range_m);
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::AlignToCommand { target }) => {
             // v0.1.6.27 (Prompt 6.8b): Align-Manöver ohne Auto-Warp — die
             // Runtime peilt das Ziel an, warpt aber nicht automatisch.
-            let result = handle_warp_command(ctx, client_id, target, false);
+            // v0.1.6.29 (Prompt 6.8d): Align-Manöver haben keine
+            // Reichweite (0.0 = Ankunft am Standoff-Clamp).
+            let result = handle_warp_command(ctx, client_id, target, false, 0.0);
+            send_warp_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::WarpToPositionCommand {
+            position_m_f64,
+            range_m,
+        }) => {
+            // v0.1.6.29 (Prompt 6.8d): Warp zu einer reinen Welt-Position
+            // (f64-Meter, z. B. aus einem Bookmark) — ohne `TargetRef`.
+            // Nicht-finite Koordinaten und ungültige Reichweiten werden
+            // serverautoritär abgelehnt (siehe `handle_warp_to_position`).
+            let result = handle_warp_to_position(ctx, client_id, position_m_f64, range_m);
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::CancelWarpCommand) => {
@@ -1371,47 +1386,132 @@ fn handle_raw_message(
     }
 }
 
-/// v0.1.6.27 (Prompt 6.8b): Verarbeitet die Warp-Kommandos
-/// (`WarpToCommand`/`AlignToCommand`) serverautoritär und liefert die
-/// `WarpResult`-Antwort zurück (das Senden übernimmt der Caller —
-/// gleiches Muster wie [`handle_hangar_transfer`]).
+/// v0.1.6.27 (Prompt 6.8b) / v0.1.6.29 (Prompt 6.8d): Verarbeitet ein
+/// Warp-Ziel-Kommando (`WarpToCommand`/`AlignToCommand`) serverautoritär
+/// und liefert die `WarpResult`-Antwort zurück (das Senden übernimmt der
+/// Caller — gleiches Muster wie [`handle_hangar_transfer`]).
+///
+/// `range_m` (v0.1.6.29) ist die gewünschte Ankunftsdistanz zum Ziel in
+/// Metern: der Dropout-Streu-Punkt liegt mindestens `range_m` vom Ziel
+/// entfernt (auf diese Distanz addiert die deterministische Streu-Kugel
+/// bis zu `DROPOUT_SCATTER_RADIUS_M`). `0.0` reproduziert das
+/// Bestandsverhalten (der Standoff-Clamp allein entscheidet).
 ///
 /// [`WarpMode::Instant`]: sofortiger Sprung an den deterministischen
-/// Dropout-Streu-Punkt (Kugel um das Ziel, Radius
-/// `DROPOUT_SCATTER_RADIUS_M`), Physik danach im Ruhezustand — keine
-/// Runtime, keine Energie-Abbuchung.
+/// Dropout-Streu-Punkt, Physik danach im Ruhezustand — keine Runtime,
+/// keine Energie-Abbuchung.
 ///
 /// [`WarpMode::Timed`]: (1) ein laufender Warp in Phase
 /// `Warping`/`Dropout` wird nicht überschrieben (erst `CancelWarpCommand`
 /// oder Abschluss); (2) Ziel-Auflösung via [`resolve_warp_aim`]; (3)
-/// [`WarpRuntime::start`] prüft Mindest-Warprdistanz und — bei
-/// `auto_warp` — die Eintrittskosten gegen den Capacitor. Bei einer
+/// [`WarpRuntime::start`] prüft Reichweite, Mindest-Warprdistanz und —
+/// bei `auto_warp` — die Eintrittskosten gegen den Capacitor. Bei einer
 /// Ablehnung bleibt kein Registry-Eintrag zurück.
 fn handle_warp_command(
     ctx: &mut MessageContext<'_>,
     client_id: EntityId,
     target: TargetRef,
     auto_warp: bool,
+    range_m: f64,
+) -> ServerMessage {
+    // Command-Validität (v0.1.6.29): Reichweite zuerst prüfen —
+    // unabhängig von Ziel, Distanz und Energie.
+    if let Err(err) = validate_warp_range(range_m) {
+        return warp_result_err(err.message());
+    }
+    // Ziel-Auflösung (Katalog bzw. Physik-States) + deterministischer
+    // Streu-Seed (wie vor 6.8d aus dem TargetRef abgeleitet).
+    let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
+        return warp_target_missing(&target);
+    };
+    let seed = target_seed(&target);
+    handle_resolved_warp(
+        ctx,
+        client_id,
+        aim,
+        seed,
+        range_m,
+        auto_warp,
+        format!("{target:?}"),
+    )
+}
+
+/// v0.1.6.29 (Prompt 6.8d): Verarbeitet `WarpToPositionCommand` — einen
+/// Warp zu einer reinen Welt-Position (f64-Meter, z. B. aus einem
+/// Bookmark) ohne [`TargetRef`].
+///
+/// Nicht-finite Koordinaten werden abgelehnt (Wire-Validität vor Physik).
+/// Die Exklusions-Sphäre ist `0.0` (eine reine Position hat keinen
+/// Standoff-Radius); der Streu-Seed stammt aus [`position_seed`], damit
+/// Bookmark-Warps deterministisch reproduzierbar streuen.
+fn handle_warp_to_position(
+    ctx: &mut MessageContext<'_>,
+    client_id: EntityId,
+    position_m_f64: [f64; 3],
+    range_m: f64,
+) -> ServerMessage {
+    if let Err(err) = validate_warp_range(range_m) {
+        return warp_result_err(err.message());
+    }
+    if !position_m_f64.iter().all(|value| value.is_finite()) {
+        return warp_result_err(
+            "Warp-Position muss finite Koordinaten (f64-Meter) enthalten".to_string(),
+        );
+    }
+    let aim = WarpAim {
+        target_position_m: DVec3::new(position_m_f64[0], position_m_f64[1], position_m_f64[2]),
+        exclusion_radius_m: 0.0,
+    };
+    let seed = position_seed(aim.target_position_m);
+    handle_resolved_warp(
+        ctx,
+        client_id,
+        aim,
+        seed,
+        range_m,
+        true,
+        format!("Position {:?}", aim.target_position_m),
+    )
+}
+
+/// v0.1.6.29 (Prompt 6.8d): Einheits-Helfer für eine abgelehnte
+/// `WarpResult`-Antwort (vermeidet wiederholtes Inline-Konstruieren).
+fn warp_result_err(error: String) -> ServerMessage {
+    ServerMessage::WarpResult {
+        ok: false,
+        error: Some(error),
+    }
+}
+
+/// v0.1.6.29 (Prompt 6.8d): Gemeinsamer Instant/Timed-Codepfad für einen
+/// aufgelösten Warp-Zielpunkt (`aim` + deterministischer `seed` +
+/// gewünschte `range_m`). `label` dient nur dem Logging (TargetRef bzw.
+/// Position).
+///
+/// Invariante: im `Instant`-Modus wird `auto_warp == true` erwartet
+/// (Align wird von [`handle_warp_command`] schon abgefangen); die
+/// defensive Prüfung unten bleibt als Schutz vor künftigen Callern.
+fn handle_resolved_warp(
+    ctx: &mut MessageContext<'_>,
+    client_id: EntityId,
+    aim: WarpAim,
+    seed: u64,
+    range_m: f64,
+    auto_warp: bool,
+    label: String,
 ) -> ServerMessage {
     // Zweig Instant: sofortiger Positionswechsel (Bestandsverhalten).
     if ctx.warp_mode == WarpMode::Instant {
         if !auto_warp {
-            return ServerMessage::WarpResult {
-                ok: false,
-                error: Some(
-                    "Align-Manöver erfordert WarpMode::Timed (Instant-Modus: kein Align-Fenster)"
-                        .to_string(),
-                ),
-            };
+            return warp_result_err(
+                "Align-Manöver erfordert WarpMode::Timed (Instant-Modus: kein Align-Fenster)"
+                    .to_string(),
+            );
         }
-        let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
-            return warp_target_missing(&target);
-        };
-        let scatter_m = dropout_position(
-            target_seed(&target),
-            aim.target_position_m,
-            aim.exclusion_radius_m,
-        );
+        // v0.1.6.29: Reichweiten-Offset — Ankunft in
+        // [range_m, range_m + DROPOUT_SCATTER_RADIUS_M] um das Ziel.
+        let scatter_m =
+            ranged_dropout_position(seed, aim.target_position_m, aim.exclusion_radius_m, range_m);
         if let Some(state) = ctx.ship_states.get_mut(&client_id) {
             *state = ShipPhysicsState::new();
             // f64 -> f32: explizite Floating-Origin-Konversion
@@ -1420,7 +1520,8 @@ fn handle_warp_command(
         }
         debug!(
             client_id,
-            ?target,
+            %label,
+            range_m,
             "Instant-Warp: Sprung an den deterministischen Streu-Punkt"
         );
         return ServerMessage::WarpResult {
@@ -1436,26 +1537,16 @@ fn handle_warp_command(
         Some(WarpRuntimePhase::Warping(_)) | Some(WarpRuntimePhase::Dropout)
     );
     if busy {
-        return ServerMessage::WarpResult {
-            ok: false,
-            error: Some(
-                "Warp läuft bereits — erst CancelWarpCommand senden oder Abschluss abwarten"
-                    .to_string(),
-            ),
-        };
+        return warp_result_err(
+            "Warp läuft bereits — erst CancelWarpCommand senden oder Abschluss abwarten"
+                .to_string(),
+        );
     }
-    // 2) Ziel-Auflösung (Katalog bzw. Physik-States).
-    let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
-        return warp_target_missing(&target);
-    };
-    // 3) Eigenen Physik-Zustand + Capacitorstand lesen.
+    // 2) Eigenen Physik-Zustand + Capacitorstand lesen.
     let ship_position_m = match ctx.ship_states.get(&client_id) {
         Some(state) => DVec3::from(state.position),
         None => {
-            return ServerMessage::WarpResult {
-                ok: false,
-                error: Some("Eigenes Schiff fehlt in der Physik-Registry".to_string()),
-            }
+            return warp_result_err("Eigenes Schiff fehlt in der Physik-Registry".to_string());
         }
     };
     let capacitor_gj = ctx.combat.capacitor_gj(client_id).map_or(0.0, f64::from);
@@ -1465,10 +1556,13 @@ fn handle_warp_command(
         let runtime = ctx.warp_runtimes.entry(client_id).or_default();
         runtime.start(
             default_warp_profile(),
-            // Clone: `start` besitzt das TargetRef; die zwei `debug!`-Aufrufe
-            // darunter loggen es noch (Ablehnungs- *und* Erfolgs-Pfad).
-            target.clone(),
+            // v0.1.6.29: `start` besitzt den Streu-Seed (u64, Copy) statt
+            // des TargetRef; `range_m` wurde bereits validiert (siehe
+            // `validate_warp_range`) und geht vor Distanz/Energie in die
+            // Start-Prüfung.
+            seed,
             aim,
+            range_m,
             ship_position_m,
             capacitor_gj,
             auto_warp,
@@ -1478,16 +1572,17 @@ fn handle_warp_command(
         ctx.warp_runtimes.remove(&client_id);
         debug!(
             client_id,
-            ?target, error = %err.message(), "Warp-Start abgelehnt"
+            %label,
+            range_m,
+            error = %err.message(),
+            "Warp-Start abgelehnt"
         );
-        return ServerMessage::WarpResult {
-            ok: false,
-            error: Some(err.message()),
-        };
+        return warp_result_err(err.message());
     }
     debug!(
         client_id,
-        ?target,
+        %label,
+        range_m,
         auto_warp,
         "Warp-Runtime gestartet (Phase Aligning)"
     );
@@ -2288,6 +2383,7 @@ mod tests {
         let capacitor_before = rig.combat.capacitor_gj(7);
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Entity(8),
+            range_m: 0.0,
         });
 
         // Runtime gestartet (Phase Aligning) — Position/Velocity des
@@ -2343,13 +2439,21 @@ mod tests {
             &target,
         )
         .expect("sol_alpha_p1 muss auflösbar sein");
-        let expected = dropout_position(
+        // v0.1.6.29 (Prompt 6.8d): `range_m == 0.0` reproduziert das
+        // Bestandsverhalten — `ranged_dropout_position` fällt dann exakt
+        // mit der alten `dropout_position` zusammen (Standoff-Clamp
+        // allein entscheidet).
+        let expected = ranged_dropout_position(
             target_seed(&target),
             aim.target_position_m,
             aim.exclusion_radius_m,
+            0.0,
         );
 
-        rig.send(&ClientMessage::WarpToCommand { target });
+        rig.send(&ClientMessage::WarpToCommand {
+            target,
+            range_m: 0.0,
+        });
         assert!(
             rig.warp_runtimes.is_empty(),
             "Instant-Modus darf keine Runtime anlegen"
@@ -2385,6 +2489,7 @@ mod tests {
         // Runtime, Position unangetastet.
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Object("gibts_nicht".into()),
+            range_m: 0.0,
         });
         assert!(rig.warp_runtimes.is_empty());
         assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
@@ -2393,9 +2498,125 @@ mod tests {
         // der Runtime-Eintrag wird wieder entfernt (keine Zombie-Runtime).
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Entity(7),
+            range_m: 0.0,
         });
         assert!(rig.warp_runtimes.is_empty());
         assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+    }
+
+    /// v0.1.6.29 (Prompt 6.8d): `Instant`-Warp mit Reichweite landet
+    /// mindestens `range_m` vom Ziel (`ranged_dropout_position`, wie der
+    /// Handler) — nicht am alten Standoff-Clamp.
+    #[test]
+    fn warp_instant_range_10km_streut_mindestens_so_weit_vom_ziel() {
+        let mut rig = WarpRig::new();
+        rig.warp_mode = WarpMode::Instant;
+        let target = TargetRef::Object("sol_alpha_p1".into());
+        let aim = resolve_object_target(
+            &rig.catalog
+                .system("sol_alpha")
+                .expect("System")
+                .space_objects,
+            &target,
+        )
+        .expect("sol_alpha_p1");
+        const RANGE_M: f64 = 10_000.0;
+        let expected = ranged_dropout_position(
+            target_seed(&target),
+            aim.target_position_m,
+            aim.exclusion_radius_m,
+            RANGE_M,
+        );
+        rig.send(&ClientMessage::WarpToCommand {
+            target,
+            range_m: RANGE_M,
+        });
+        let position = rig.ship_states[&7].position;
+        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+        assert!(
+            (position - expected_v3).length() < 0.5,
+            "Sprung an range-weiten Streu-Punkt: {position} vs {expected_v3}"
+        );
+        let distance_m = (DVec3::from(position) - aim.target_position_m).length();
+        assert!(
+            distance_m >= RANGE_M,
+            "Ankunft >= Range ({RANGE_M} m): {distance_m} m"
+        );
+        assert!(rig.warp_runtimes.is_empty(), "Instant: keine Runtime");
+    }
+
+    /// v0.1.6.29 (Prompt 6.8d): Command-Validität wird serverautoritär
+    /// abgelehnt, bevor ein Warp zustande kommt — negative/NaN/über-Cap
+    /// Reichweiten (`WarpToCommand`) und NaN-Koordinaten
+    /// (`WarpToPositionCommand`) lassen Physik + Registry unangetastet.
+    #[test]
+    fn warp_lehnt_ungueltige_reichweite_und_koordinaten_ab() {
+        let over_cap = crate::warp_runtime::MAX_WARP_RANGE_M + 1.0;
+        for range_m in [-1.0, f64::NAN, over_cap] {
+            let mut rig = WarpRig::new();
+            rig.warp_mode = WarpMode::Instant;
+            rig.send(&ClientMessage::WarpToCommand {
+                target: TargetRef::Object("sol_alpha_p1".into()),
+                range_m,
+            });
+            assert_eq!(rig.ship_states[&7].position, Vec3::ZERO, "Range {range_m}");
+            assert!(rig.warp_runtimes.is_empty(), "Range {range_m}");
+        }
+        let mut rig = WarpRig::new();
+        rig.warp_mode = WarpMode::Instant;
+        rig.send(&ClientMessage::WarpToPositionCommand {
+            position_m_f64: [f64::NAN, 0.0, 0.0],
+            range_m: 0.0,
+        });
+        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO, "NaN-Koordinate");
+        assert!(rig.warp_runtimes.is_empty());
+    }
+
+    /// v0.1.6.29 (Prompt 6.8d): `WarpToPositionCommand` im `Instant`-Modus
+    /// springt deterministisch an den `ranged_dropout_position`-Punkt um
+    /// die reine Welt-Position (Exklusions-Radius 0, `position_seed`).
+    /// Zwei frische Harness-Läufe liefern denselben Ankunftspunkt.
+    #[test]
+    fn warp_zu_position_instant_landet_deterministisch_am_streu_punkt() {
+        const POSITION_M: [f64; 3] = [1_000_000.0, 2_000_000.0, 3_000_000.0];
+        const RANGE_M: f64 = 5_000.0;
+        let position_m = DVec3::new(POSITION_M[0], POSITION_M[1], POSITION_M[2]);
+        let expected = ranged_dropout_position(position_seed(position_m), position_m, 0.0, RANGE_M);
+        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+
+        let mut rig_a = WarpRig::new();
+        rig_a.warp_mode = WarpMode::Instant;
+        rig_a.send(&ClientMessage::WarpToPositionCommand {
+            position_m_f64: POSITION_M,
+            range_m: RANGE_M,
+        });
+        let first = rig_a.ship_states[&7].position;
+        assert!(rig_a.warp_runtimes.is_empty());
+
+        let mut rig_b = WarpRig::new();
+        rig_b.warp_mode = WarpMode::Instant;
+        rig_b.send(&ClientMessage::WarpToPositionCommand {
+            position_m_f64: POSITION_M,
+            range_m: RANGE_M,
+        });
+        let second = rig_b.ship_states[&7].position;
+        assert!(rig_b.warp_runtimes.is_empty());
+
+        for position in [first, second] {
+            assert!(
+                (position - expected_v3).length() < 0.5,
+                "Positions-Warp an Streu-Punkt: {position} vs {expected_v3}"
+            );
+            let distance_m = (DVec3::from(position) - position_m).length();
+            assert!(
+                distance_m >= RANGE_M,
+                "Ankunft >= Range ({RANGE_M} m): {distance_m} m"
+            );
+        }
+        assert_eq!(
+            first, second,
+            "gleicher Seed => gleicher Punkt (Determinismus)"
+        );
     }
 
     /// v0.1.5.6 (Prompt 5.7): `ToggleCruise` fließt über den Message-

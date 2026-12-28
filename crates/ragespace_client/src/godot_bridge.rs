@@ -44,11 +44,13 @@
 //!   v0.1.6.3 (Prompt 6.1a.2): `get_space_objects()` (alle SpaceObjects
 //!   des Katalogs als VarArray aus Dictionaries — Key-Schema und
 //!   Projektion siehe [`crate::space_bridge`]).
-//!   v0.1.6.28 (Prompt 6.8c): `warp_to_target(entity_id)`,
-//!   `warp_to_object(object_id)`, `align_to_target(entity_id)`,
+//!   v0.1.6.28 (Prompt 6.8c): `warp_to_target(entity_id, range_m)`,
+//!   `warp_to_object(object_id, range_m)`, `align_to_target(entity_id)`,
 //!   `align_to_object(object_id)` und `cancel_warp()` (server-
 //!   autoritischer 4-Phasen-Warp; Phase via Signal
 //!   `warp_telemetry_received`, Fehler via `warp_result_received`).
+//!   v0.1.6.29 (Prompt 6.8d): `warp_to_position(position, range_m)`
+//!   (Bookmark-Warp zu einer reinen Welt-Position).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -478,34 +480,57 @@ impl NetworkNode {
     /// (`ClientMessage::WarpToCommand`, zuverlässiger Channel).
     ///
     /// `entity_id` ist die serverseitige Entity-ID des Ziel-Schiffs/-
-    /// Asteroiden/-Wracks. Der Server löst das Ziel autoritär auf und
-    /// läuft den 4-Phasen-Warp in `warp_runtime` — Phase via
-    /// [`NetworkNode::warp_telemetry_received`], Fehler via
-    /// [`NetworkNode::warp_result_received`]. `false` = nicht verbunden
-    /// oder Encode-Fehler. Die client-gewählte Warp-Reichweite bleibt
-    /// bewusst client-seitig (HUD-Warnung) — das Wire-Protokoll trägt
-    /// kein Range-Feld.
+    /// Asteroiden/-Wracks, `range_m` die gewünschte Ankunftsdistanz zum
+    /// Ziel in Metern (v0.1.6.29; 0 = direkt am Ziel bzw. am
+    /// Standoff-Clamp). Der Server löst das Ziel autoritär auf, streut
+    /// deterministisch um das Ziel und läuft den 4-Phasen-Warp in
+    /// `warp_runtime` — Phase via [`NetworkNode::warp_telemetry_received`],
+    /// Fehler via [`NetworkNode::warp_result_received`]. `false` = nicht
+    /// verbunden oder Encode-Fehler.
     #[func]
-    pub fn warp_to_target(&mut self, entity_id: i64) -> bool {
+    pub fn warp_to_target(&mut self, entity_id: i64, range_m: f64) -> bool {
         let Some(client) = &mut self.client else {
             return false;
         };
         client
-            .send_warp_to_target(TargetRef::Entity(entity_id as u64))
+            .send_warp_to_target(TargetRef::Entity(entity_id as u64), range_m)
             .is_ok()
     }
 
     /// v0.1.6.28 (Prompt 6.8c): Warp zu einem Space-Object
     /// (`ClientMessage::WarpToCommand`, zuverlässiger Channel) —
-    /// `object_id` ist die Katalog-ID (z. B. `"station_sol_alpha_1"`).
+    /// `object_id` ist die Katalog-ID (z. B. `"station_sol_alpha_1"`),
+    /// `range_m` die gewünschte Ankunftsdistanz (v0.1.6.29).
     /// Siehe [`NetworkNode::warp_to_target`].
     #[func]
-    pub fn warp_to_object(&mut self, object_id: String) -> bool {
+    pub fn warp_to_object(&mut self, object_id: String, range_m: f64) -> bool {
         let Some(client) = &mut self.client else {
             return false;
         };
         client
-            .send_warp_to_target(TargetRef::Object(object_id))
+            .send_warp_to_target(TargetRef::Object(object_id), range_m)
+            .is_ok()
+    }
+
+    /// v0.1.6.29 (Prompt 6.8d): Warp zu einer reinen Welt-Position
+    /// (`ClientMessage::WarpToPositionCommand`, zuverlässiger Channel) —
+    /// Bookmark-Warp. `position` ist der Ziel-Punkt in Metern (Godot-
+    /// `PackedFloat64Array`, `[x, y, z]`), `range_m` die gewünschte
+    /// Ankunftsdistanz. Der Server streut deterministisch um die Position
+    /// und lehnt nicht-finite Koordinaten ab; `false` = nicht verbunden,
+    /// Encode-Fehler oder `position` Länge ≠ 3.
+    /// Siehe [`NetworkNode::warp_to_target`].
+    #[func]
+    pub fn warp_to_position(&mut self, position: PackedFloat64Array, range_m: f64) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        let coords = position.to_vec();
+        if coords.len() != 3 {
+            return false;
+        }
+        client
+            .send_warp_to_position([coords[0], coords[1], coords[2]], range_m)
             .is_ok()
     }
 

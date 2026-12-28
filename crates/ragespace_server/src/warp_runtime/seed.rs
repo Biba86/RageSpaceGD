@@ -68,6 +68,24 @@ pub fn target_seed(target: &TargetRef) -> u64 {
     fnv1a64(key.as_bytes())
 }
 
+/// Deterministischer Streu-Seed fuer eine reine Welt-Position (f64-Meter;
+/// v0.1.6.29, Prompt 6.8d — Bookmark-Warp via `WarpToPositionCommand`).
+///
+/// Die drei f64-Koordinaten werden little-endian als 24 Bytes gehasht
+/// (FNV-1a-64), damit Bookmark-Warps (ohne [`TargetRef`]) reproduzierbar
+/// streuen. `-0.0` wird auf `0.0` normalisiert — sonst ergaeben
+/// unterschiedliche Bit-Muster fuer mathematisch gleiche Positionen
+/// unterschiedliche Seeds.
+pub fn position_seed(position_m: DVec3) -> u64 {
+    let mut bytes = Vec::with_capacity(24);
+    for value in [position_m.x, position_m.y, position_m.z] {
+        // Normalisieren: -0.0 == 0.0, aber unterschiedliche Bit-Muster.
+        let normalized = if value == 0.0 { 0.0 } else { value };
+        bytes.extend_from_slice(&normalized.to_le_bytes());
+    }
+    fnv1a64(&bytes)
+}
+
 /// Radius der deterministischen Dropout-Streu-Kugel um das Ziel (Meter).
 ///
 /// Beim Uebergang aus [`ragespace_shared::warp::WarpPhase::Done`] nach
@@ -76,24 +94,48 @@ pub fn target_seed(target: &TargetRef) -> u64 {
 /// Client denselben Austrittspunkt reproduzieren koennen.
 pub const DROPOUT_SCATTER_RADIUS_M: f64 = 2_500.0;
 
+/// wie [`dropout_position`], aber mit Reichweiten-Offset (v0.1.6.29,
+/// Prompt 6.8d).
+///
+/// Die Ankunft liegt **mindestens** `range_m` vom Ziel entfernt; auf diese
+/// Grunddistanz addiert die Streu-Kugel gleichmaessig bis zu
+/// [`DROPOUT_SCATTER_RADIUS_M`] (Radius `range_m + R · cbrt(u)`). Damit
+/// liegt die Ankunftsdistanz in `[range_m, range_m +
+/// DROPOUT_SCATTER_RADIUS_M]`. `range_m = 0.0` reproduziert
+/// [`dropout_position`] exakt (Bestandsverhalten vor 6.8d). Danach wird
+/// aus der Exklusions-Sphaere herausgeschoben (Clamp kann die Distanz
+/// nach oben korrigieren, nie nach unten).
+///
+/// Reine Funktion von (Seed, Ziel-Position, Exklusions-Radius, Reichweite)
+/// — kein `rand`, reproduzierbar ueber Server/Client und Lade-Grenzen.
+pub fn ranged_dropout_position(
+    seed: u64,
+    target_position_m: DVec3,
+    exclusion_radius_m: f64,
+    range_m: f64,
+) -> DVec3 {
+    let mut rng = SplitMix64::new(seed);
+    // Gleichmaessige Richtung auf der Einheitskugel: z ~ U[-1, 1], phi ~ U[0, 2pi).
+    let z = 2.0 * rng.next_f64() - 1.0;
+    let phi = std::f64::consts::TAU * rng.next_f64();
+    // Reichweiten-Offset (v0.1.6.29): Grundradius `range_m`, darauf die
+    // Streu-Kugel gleichmaessig im Volumen (R * cbrt(u)).
+    let radius_m = range_m + DROPOUT_SCATTER_RADIUS_M * rng.next_f64().cbrt();
+    let sin_theta = (1.0 - z * z).max(0.0).sqrt();
+    let dir = DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), z);
+    let raw = target_position_m + dir * radius_m;
+    clamp_outside_exclusion(raw, target_position_m, exclusion_radius_m)
+}
+
 /// Deterministischer Dropout-Streu-Punkt: gleichmaessig in einer Kugel vom
 /// Radius [`DROPOUT_SCATTER_RADIUS_M`] um `target_position_m`, danach aus der
 /// Exklusions-Sphaere (`exclusion_radius_m`, siehe [`clamp_outside_exclusion`])
 /// herausgeschoben.
 ///
-/// Reine Funktion von (Seed, Ziel-Position, Exklusions-Radius) — kein `rand`,
-/// reproduzierbar ueber Server/Client und Lade-Grenzen hinweg.
+/// Entspricht [`ranged_dropout_position`] mit `range_m = 0.0` (Bestands-
+/// verhalten vor v0.1.6.29). Reine Funktion — kein `rand`, reproduzierbar.
 pub fn dropout_position(seed: u64, target_position_m: DVec3, exclusion_radius_m: f64) -> DVec3 {
-    let mut rng = SplitMix64::new(seed);
-    // Gleichmaessige Richtung auf der Einheitskugel: z ~ U[-1, 1], phi ~ U[0, 2pi).
-    let z = 2.0 * rng.next_f64() - 1.0;
-    let phi = std::f64::consts::TAU * rng.next_f64();
-    // Gleichmaessig im Volumen: r = R * cbrt(u).
-    let radius_m = DROPOUT_SCATTER_RADIUS_M * rng.next_f64().cbrt();
-    let sin_theta = (1.0 - z * z).max(0.0).sqrt();
-    let dir = DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), z);
-    let raw = target_position_m + dir * radius_m;
-    clamp_outside_exclusion(raw, target_position_m, exclusion_radius_m)
+    ranged_dropout_position(seed, target_position_m, exclusion_radius_m, 0.0)
 }
 
 #[cfg(test)]
@@ -168,6 +210,72 @@ mod tests {
             let p = dropout_position(seed, ziel, 1_000.0);
             assert!(
                 (p - ziel).length() >= 1_000.0 - 1e-6,
+                "Seed {seed} liegt in der Exklusions-Sphaere"
+            );
+        }
+    }
+
+    #[test]
+    fn position_seed_ist_deterministisch_und_normalisiert_neg_null() {
+        // v0.1.6.29 (Prompt 6.8d): Bookmark-Seed aus reiner Position.
+        let p1 = DVec3::new(1.0, 2.0, 3.0);
+        let p2 = DVec3::new(1.0, 2.0, 3.0);
+        assert_eq!(
+            position_seed(p1),
+            position_seed(p2),
+            "gleiche Position -> gleicher Seed"
+        );
+        assert_eq!(
+            position_seed(DVec3::new(-0.0, 0.0, 0.0)),
+            position_seed(DVec3::ZERO),
+            "-0.0 und 0.0 muessen denselben Seed ergeben"
+        );
+        assert_ne!(
+            position_seed(p1),
+            position_seed(DVec3::new(1.0, 2.0, 3.5)),
+            "andere Position -> anderer Seed"
+        );
+    }
+
+    #[test]
+    fn ranged_dropout_position_range_null_ist_dropout_position() {
+        // v0.1.6.29: range_m = 0.0 muss dropout_position exakt reproduzieren.
+        let ziel = DVec3::new(1.0, 2.0, 3.0);
+        for seed in [0, 7, 123, 999] {
+            assert_eq!(
+                ranged_dropout_position(seed, ziel, 500.0, 0.0),
+                dropout_position(seed, ziel, 500.0),
+                "Seed {seed}: range_m=0 muss altes Verhalten reproduzieren"
+            );
+        }
+    }
+
+    #[test]
+    fn ranged_dropout_position_landet_in_range_bis_range_streu() {
+        // v0.1.6.29: Ankunft in [range_m, range_m + DROPOUT_SCATTER_RADIUS_M]
+        // um das Ziel (Exklusion 0 => kein Clamp nach oben); deterministisch.
+        let ziel = DVec3::new(1.0, 2.0, 3.0);
+        let range_m = 10_000.0;
+        for seed in 0..100 {
+            let p = ranged_dropout_position(seed, ziel, 0.0, range_m);
+            let d = (p - ziel).length();
+            assert!(
+                d >= range_m - 1e-6 && d <= range_m + DROPOUT_SCATTER_RADIUS_M + 1e-6,
+                "Seed {seed}: Distanz {d} ausserhalb [{range_m}, {}]",
+                range_m + DROPOUT_SCATTER_RADIUS_M
+            );
+            // Determinismus: gleicher Seed -> gleicher Punkt.
+            assert_eq!(p, ranged_dropout_position(seed, ziel, 0.0, range_m));
+        }
+    }
+
+    #[test]
+    fn ranged_dropout_position_respektiert_exklusion() {
+        // v0.1.6.29: Exklusions-Clamp bleibt wirksam (>= exclusion_radius_m).
+        for seed in 0..100 {
+            let p = ranged_dropout_position(seed, DVec3::ZERO, 5_000.0, 1_000.0);
+            assert!(
+                p.length() >= 5_000.0 - 1e-6,
                 "Seed {seed} liegt in der Exklusions-Sphaere"
             );
         }

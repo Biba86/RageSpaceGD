@@ -27,6 +27,10 @@ use crate::warp::WarpPhase;
 // v0.1.5.6 (Prompt 5.7): `ToggleCruise` (Index 10) hängt dahinter an.
 // v0.1.6.26 (Prompt 6.8): `WarpToCommand` (Index 11), `AlignToCommand`
 // (12) und `CancelWarpCommand` (13) hängen dahinter an.
+// v0.1.6.29 (Prompt 6.8d): `WarpToCommand` erhält das Feld `range_m`
+// (gewünschte Ankunfts-Distanz; das Feld wird ANGEHÄNGT, Index 11 bleibt)
+// und `WarpToPositionCommand` (Index 14, Bookmark-Warp zu einer reinen
+// Welt-Position) hängt dahinter an.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -140,9 +144,17 @@ pub enum ClientMessage {
         active: bool,
     },
     /// v0.1.6.26 (Prompt 6.8): Warp-Kommando zum Ziel (serverautoritär).
+    ///
+    /// v0.1.6.29 (Prompt 6.8d): `range_m` ist die gewünschte
+    /// Ankunftsdistanz zum Ziel in Metern (0 = direkt am Ziel bzw. am
+    /// Standoff-Clamp); der Server streut deterministisch in einer Kugel
+    /// um das Ziel (Radius `range_m` + Streu-Kugel) und klemmt außerhalb
+    /// der Exklusions-Sphäre.
     WarpToCommand {
         /// Ziel-Referenz des Warps.
         target: TargetRef,
+        /// Gewünschte Ankunftsdistanz zum Ziel in Metern (v0.1.6.29).
+        range_m: f64,
     },
     /// v0.1.6.26 (Prompt 6.8): Align-Kommando (Peilung vor Warp-Start).
     AlignToCommand {
@@ -151,6 +163,19 @@ pub enum ClientMessage {
     },
     /// v0.1.6.26 (Prompt 6.8): Aktiven Warp abbrechen.
     CancelWarpCommand,
+    /// v0.1.6.29 (Prompt 6.8d): Warp zu einer reinen Welt-Position
+    /// (Bookmark-Warp).
+    ///
+    /// Der Server streut deterministisch in einer Kugel um die Position
+    /// (Radius `range_m` + Streu-Kugel) und klemmt außerhalb der
+    /// Exklusions-Sphäre; keine Ziel-Auflösung nötig. Nicht-finite
+    /// Koordinaten lehnt der Server ab.
+    WarpToPositionCommand {
+        /// Welt-Position des Zielpunkts in Metern (f64, Grid-lokal).
+        position_m_f64: [f64; 3],
+        /// Gewünschte Ankunftsdistanz zur Position in Metern (v0.1.6.29).
+        range_m: f64,
+    },
 }
 
 /// Stabile Identität eines Entities in der Welt (Schritt 2.3, v0.2.2).
@@ -937,11 +962,16 @@ mod tests {
     #[test]
     fn warp_to_command_wire_format_index_elf() {
         // v0.1.6.26 (Prompt 6.8): `WarpToCommand` ist Varianten-Index 11.
+        // v0.1.6.29 (Prompt 6.8d): Der Payload erhält `range_m` (f64,
+        // 8 Bytes little-endian) als letztes Feld — Index und
+        // Ziel-Serialisierung bleiben unverändert (Anhängeregel).
         let msg = ClientMessage::WarpToCommand {
             target: crate::space::TargetRef::Object("Station".into()),
+            range_m: 10_000.0,
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &11u32.to_le_bytes());
+        assert_eq!(&bytes[bytes.len() - 8..], &10_000.0f64.to_le_bytes());
         let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
         assert_eq!(msg, decoded);
     }
@@ -964,6 +994,28 @@ mod tests {
         assert_eq!(&bytes[0..4], &13u32.to_le_bytes());
         assert_eq!(bytes.len(), 4);
         let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn warp_to_position_command_wire_format_index_vierzehn() {
+        // v0.1.6.29 (Prompt 6.8d): Anhängeregel — `WarpToPositionCommand`
+        // ist Varianten-Index 14 (nach WarpToCommand=11 …
+        // CancelWarpCommand=13); Payload = 3 × f64 (24 Bytes
+        // little-endian) + f64 (8 Bytes): 4 + 24 + 8 = 36 Bytes.
+        let msg = ClientMessage::WarpToPositionCommand {
+            position_m_f64: [1.0, -2.5, 3.0e6],
+            range_m: 10_000.0,
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(&bytes[0..4], &14u32.to_le_bytes()); // Varianten-Index 14
+        assert_eq!(&bytes[4..12], &1.0f64.to_le_bytes());
+        assert_eq!(&bytes[12..20], &(-2.5f64).to_le_bytes());
+        assert_eq!(&bytes[20..28], &3.0e6f64.to_le_bytes());
+        assert_eq!(&bytes[28..36], &10_000.0f64.to_le_bytes());
+        assert_eq!(bytes.len(), 36);
+        let decoded: ClientMessage = bincode::deserialize(&bytes)
+            .expect("WarpToPositionCommand muss symmetrisch dekodieren");
         assert_eq!(msg, decoded);
     }
 

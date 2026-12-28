@@ -23,6 +23,11 @@
 //! Client-/Server-Nachrichten (`WarpToCommand`, `AlignToCommand`,
 //! `CancelWarpCommand`, `WarpTelemetry`) — `PROTOCOL_ID` steigt von
 //! 2 auf 3.
+//!
+//! v0.1.6.29 (Prompt 6.8d): `WarpToCommand` erhält das Feld `range_m`
+//! (Ankunfts-Distanz) und `WarpToPositionCommand` (Index 14, Bookmark-
+//! Warp zu einer reinen Welt-Position) hängt an — `PROTOCOL_ID` steigt
+//! von 3 auf 4.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -31,7 +36,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 3;
+pub const PROTOCOL_ID: u64 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -47,6 +52,9 @@ mod tests {
         // v0.1.6.26 (Prompt 6.8): 2 -> 3, weil Warp-Kommandos/Telemetrie
         // (WarpToCommand/AlignToCommand/CancelWarpCommand/WarpTelemetry)
         // das Wire-Format erweitern.
-        assert_eq!(PROTOCOL_ID, 3);
+        // v0.1.6.29 (Prompt 6.8d): 3 -> 4, weil `WarpToCommand` das Feld
+        // `range_m` erhält und `WarpToPositionCommand` (Index 14,
+        // Bookmark-Warp) anhängt.
+        assert_eq!(PROTOCOL_ID, 4);
     }
 }

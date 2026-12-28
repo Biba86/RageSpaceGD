@@ -402,29 +402,37 @@ func _request_lock(row: Dictionary) -> void:
 		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % entity_id)
 
 
-## v0.1.6.28 (Prompt 6.8c): Warp zu einer Ziel-Zeile ausserhalb des Grids.
-## Entitaets-Zeilen (Schiff/Asteroid/Wrack, entity_id >= 0) ergeben
-## warp_to_target; Space-Object-Zeilen (row_id "obj:<katalog_id>") ergeben
-## warp_to_object. Alle Reichweiten-Menue-Items landen hier (kein Range-Feld
-## im Wire-Protokoll; die Range ist client-seitige Anzeige, siehe
-## godot_bridge.rs). Der Server laeuft den 4-Phasen-Warp; Quittung/Fehler
-## kommen per warp_result_received bzw. warp_telemetry_received (an main.gd
-## gebunden, nicht hier).
-func _request_warp(row: Dictionary) -> void:
+## v0.1.6.29 (Prompt 6.8d): Warp zu einer Ziel-Zeile ausserhalb des Grids
+## mit echter Ankunftsdistanz. Entitaets-Zeilen (Schiff/Asteroid/Wrack,
+## entity_id >= 0) -> warp_to_target; Bookmark-Zeilen (category "bookmark")
+## -> warp_to_position (reine Welt-Position aus row.pos_f64); Space-Object-
+## Zeilen (row_id "obj:<katalog_id>") -> warp_to_object. `range_m` ist die
+## gewuenschte Ankunftsdistanz in Metern (0 = direkt am Ziel); der Server
+## streut deterministisch um das Ziel und laeuft den 4-Phasen-Warp.
+## Quittung/Fehler kommen per warp_result_received bzw. warp_telemetry_
+## received (an main.gd gebunden, nicht hier).
+func _request_warp(row: Dictionary, range_m: float) -> void:
 	var entity_id := int(row.get("entity_id", -1))
 	var row_id := str(row.get("row_id", ""))
+	var category := str(row.get("category", ""))
 	if _network == null:
 		print("RageSpace: Warp nicht moeglich (kein Netzwerk).")
 		return
 	if entity_id >= 0:
-		if _network.warp_to_target(entity_id):
-			print("RageSpace: Warp angefordert: entity_id=%d." % entity_id)
+		if _network.warp_to_target(entity_id, range_m):
+			print("RageSpace: Warp angefordert: entity_id=%d, range_m=%.0f." % [entity_id, range_m])
 		else:
 			push_warning("RageSpace: Warp fehlgeschlagen (entity_id=%d)." % entity_id)
+	elif category == "bookmark":
+		var pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
+		if _network.warp_to_position(pos, range_m):
+			print("RageSpace: Bookmark-Warp angefordert: row_id=%s, range_m=%.0f." % [row_id, range_m])
+		else:
+			push_warning("RageSpace: Bookmark-Warp fehlgeschlagen (row_id=%s)." % row_id)
 	elif row_id.begins_with("obj:"):
 		var object_id := row_id.substr(4)
-		if _network.warp_to_object(object_id):
-			print("RageSpace: Warp angefordert: object_id=%s." % object_id)
+		if _network.warp_to_object(object_id, range_m):
+			print("RageSpace: Warp angefordert: object_id=%s, range_m=%.0f." % [object_id, range_m])
 		else:
 			push_warning("RageSpace: Warp fehlgeschlagen (object_id=%s)." % object_id)
 	else:

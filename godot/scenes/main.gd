@@ -1481,7 +1481,7 @@ func _on_combat_result(success: bool, message: String) -> void:
 
 
 ## Serverantwort auf Warp-/Align-Befehle (Bridge-Signal warp_result_received;
-## Quittung fuer warp_to_target/warp_to_object/align_to_*/cancel_warp).
+## Quittung fuer warp_to_target/warp_to_object/warp_to_position/align_to_*/cancel_warp).
 ## Zeigt die Meldung 4 s lang im HUD (gleiche Rolle wie _on_combat_result).
 ## Ein Abbruch (Ctrl+Space) endet dagegen ueber Idle-Telemetrie, nicht hier.
 func _on_warp_result(success: bool, message: String) -> void:
