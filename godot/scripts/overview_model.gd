@@ -1,30 +1,21 @@
 extends RefCounted
 ## Overview-Modell (Prompt 6.6, v0.1.6.7) — reine Datenlogik fuer das
-## Uebersichts-Panel (scripts/overview_panel.gd) und die 3D-Ziel-Brackets
-## (scripts/space_brackets.gd). Keine Node-/GUI-Abhaengigkeit.
+## Uebersichts-Panel (overview_panel.gd) und die 3D-Brackets
+## (space_brackets.gd); keine Node-/GUI-Abhaengigkeit. v0.1.6.24 (Bug 4):
+## Distanz-Update-Gate (0,5 s) — frische Werte kommen aus _dist_cache.
 ##
-## Datenquellen:
-##   * WorldSnapshot (30 Hz, godot_bridge.rs): ships/asteroids/wrecks mit
-##     f32-Positionen (`position`), Schiffe zusaetzlich `velocity`;
-##   * `network.get_space_objects()` (space_bridge.rs): Katalog-Objekte
-##     (Stern/Planet/Mond/Guertel/Station/Sprungtor/Boje) mit f64-Positionen
-##     (`position_m_f64`, Fallback `grid_center_m_f64`);
-##   * Session-Bookmarks: rein client-lokal und speicherbasiert.
+## Datenquellen: WorldSnapshot (30 Hz: ships/asteroids/wrecks, f32-Positionen,
+## Schiffe zusaetzlich `velocity`) + `network.get_space_objects()` (Katalog-
+## Objekte, f64: `position_m_f64`, Fallback `grid_center_m_f64`) + Session-
+## Bookmarks (client-lokal, speicherbasiert).
 ##
-## Zwei-Ebenen-Regel: Distanzen werden in f64 gerechnet (GDScript-`float`
-## == f64); f32-Snapshot-Positionen sind eine dokumentierte
-## Praezisionsgrenze ab ~1e8 m (der Server bleibt die f64-Autoritaet).
-## Die Brackets konvertieren f64 -> f32 fuer `Camera3D.unproject_position()`
-## (explizite Floating-Origin-Transformation).
+## Zwei-Ebenen-Regel: Distanzen in f64 (GDScript-`float` == f64); f32-Snapshot-
+## Positionen = Praezisionsgrenze ab ~1e8 m. Brackets konvertieren f64 -> f32
+## fuer `unproject_position()` (explizite Floating-Origin-Transformation).
+## Anti-Jitter: Re-Sort fruehestens nach RESORT_INTERVAL_S, pausiert bei Hover
+## oder offenem Menue. Distanz-Format: >= 0,1 AU -> AU, >= 10 km -> km, sonst m.
 ##
-## Anti-Jitter: neu sortiert wird fruehestens nach RESORT_INTERVAL_S und
-## nur wenn weder eine Zeile gehovert wird noch ein Kontextmenue offen ist
-## (set_hover/set_menu_open) — sonst springt die Liste waehrend des Klicks.
-##
-## Distanz-Format (feste Reihenfolge, keine Luecken): >= 0,1 AU -> AU,
-## >= 10 km -> km, sonst -> m (Locale-Schluessel overview.dist_*).
-##
-## Kein `class_name` (headless-freundlich, gleiches Muster wie locales.gd).
+## Kein `class_name` (headless-freundlich, Muster wie locales.gd).
 
 const LOCALES := preload("res://scripts/locales.gd")
 ## v0.1.6.12 (Prompt 6.7): Einheiten-Formatierung lebt jetzt in
@@ -32,9 +23,8 @@ const LOCALES := preload("res://scripts/locales.gd")
 ## haelt den Selbst-Test (unten) und overview_panel.gd unveraendert.
 const FORMAT_UTILS := preload("res://scripts/format_utils.gd")
 const AU_M := FORMAT_UTILS.AU_M
-## Untergrenze fuer das AU-Format: 0,1 AU (ROADMAP 6.6).
+## Untergrenzen: 0,1 AU fuer das AU-Format, 10 km fuer das km-Format.
 const AU_THRESHOLD_M := FORMAT_UTILS.AU_THRESHOLD_M
-## Untergrenze fuer das km-Format (darunter Meter).
 const KM_THRESHOLD_M := FORMAT_UTILS.KM_THRESHOLD_M
 
 ## Unter dieser Distanz bietet das Kontextmenue die "im Grid"-Aktionen
@@ -49,6 +39,9 @@ const DOCK_JUMP_GATE_M := 2_500.0
 const RESORT_INTERVAL_S := 2.0
 const QUANTUM_NEAR_M := 50.0
 const QUANTUM_FAR_M := 5_000.0
+## v0.1.6.24 (Bugliste 4): Distanz-Werte nur alle 0,5 s neu berechnen
+## (Variant A: msec-Gate, kein Timer-Knoten); dazwischen zaehlt der Cache.
+const DIST_REFRESH_MS := 500
 
 ## Filter-Tabs (Reihenfolge = Anzeige im Panel).
 const FILTERS := ["all", "combat", "mining", "navigation", "bookmarks"]
@@ -70,14 +63,16 @@ var menu_open: bool = false
 ## Session-Bookmarks (speicherbasiert): [{row_id, name, kind, pos_f64}].
 var bookmarks: Array = []
 ## Ursprung (eigene Position, f64) des letzten Feeds — add_bookmark materialisiert
-## die Bookmark-Zeile sofort mit diesem Ursprung (Distanz), sonst tauchte sie
-## erst beim naechsten Feed auf.
+## die Bookmark-Zeile sofort mit diesem Ursprung (Distanz).
 var _last_origin: PackedFloat64Array = PackedFloat64Array([0.0, 0.0, 0.0])
 
 var _last_sort_ms: int = 0
 ## Anti-Jitter-Zustand (v0.1.6.10): quantisierte Distanz je Zeile (Gate) + letzte Sichtreihenfolge.
 var _sort_dists: Dictionary = {}
 var _order_index: Dictionary = {}
+## Distanz-Cache je row_id + Zeitstempel des letzten Updates (v0.1.6.24 Bug 4).
+var _dist_cache: Dictionary = {}
+var _last_dist_ms: int = 0
 
 
 ## Baut die Zeilen aus Snapshot + SpaceObjects neu auf; das eigene Schiff
@@ -126,7 +121,7 @@ func feed(system_id: String, snapshot: Dictionary, space_objects: Array, own_ent
 	_rebuild_visible(false)
 
 
-## Eigene Position (f64) aus dem Snapshot; Null-Vektor wenn das eigene
+## Eigene Position (f64) aus dem Snapshot; Null-Vektor, wenn das eigene
 ## Schiff (noch) nicht im Snapshot steht.
 func _own_position_f64(snapshot: Dictionary, own_entity_id: int) -> PackedFloat64Array:
 	for entry in snapshot.get("ships", []):
@@ -135,8 +130,7 @@ func _own_position_f64(snapshot: Dictionary, own_entity_id: int) -> PackedFloat6
 	return PackedFloat64Array([0.0, 0.0, 0.0])
 
 
-## SpaceObject-Position in f64: `position_m_f64`, Fallback
-## `grid_center_m_f64` (z. B. Stationen mit Centered-Anker).
+## SpaceObject-Position in f64: `position_m_f64`, Fallback `grid_center_m_f64`.
 func _object_position_f64(obj: Dictionary) -> PackedFloat64Array:
 	var pos: Variant = obj.get("position_m_f64", null)
 	if pos == null:
@@ -160,11 +154,18 @@ func _to_f64(v: Variant) -> PackedFloat64Array:
 	return PackedFloat64Array([0.0, 0.0, 0.0])
 
 
+## v0.1.6.24 (Bugliste 4): Distanz nur alle DIST_REFRESH_MS neu berechnen.
 func _make_row(
 	row_id: String, category: String, kind: String, display_name: String,
 	pos_f64: PackedFloat64Array, origin: PackedFloat64Array,
 	speed_mps: float, entity_id: int, lockable: bool
 ) -> Dictionary:
+	var now_ms := Time.get_ticks_msec()
+	var dist: float = float(_dist_cache.get(row_id, -1.0))
+	if dist < 0.0 or now_ms - _last_dist_ms >= DIST_REFRESH_MS:
+		dist = _quantize_distance(_distance_m(origin, pos_f64))
+		_dist_cache[row_id] = dist
+		_last_dist_ms = now_ms
 	return {
 		"row_id": row_id,
 		"category": category,
@@ -172,7 +173,7 @@ func _make_row(
 		"name": display_name,
 		"type_key": "type_" + kind,
 		"pos_f64": pos_f64,
-		"dist_m": _quantize_distance(_distance_m(origin, pos_f64)),
+		"dist_m": dist,
 		"speed_mps": speed_mps,
 		"entity_id": entity_id,
 		"lockable": lockable,
@@ -195,14 +196,12 @@ func _quantize_distance(meters: float) -> float:
 	return floor(meters / QUANTUM_FAR_M) * QUANTUM_FAR_M
 
 
-## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m. Delegiert an
-## format_utils.gd (6.7-Extraktion wegen des 450-Zeilen-Limits).
+## Feste Einheiten-Reihenfolge (ROADMAP 6.6): AU -> km -> m (format_utils.gd).
 func format_distance(meters: float) -> String:
 	return FORMAT_UTILS.format_distance(meters)
 
 
-## True, wenn die Zeile unterhalb der Grid-Menu-Schwelle liegt (Kontext-
-## menue: im Grid -> Approach/Orbit/Keep/Jump/Dock; sonst Warp-Aktionen).
+## True, wenn die Zeile unterhalb der Grid-Menu-Schwelle liegt (Kontextmenue).
 func is_in_grid(row: Dictionary) -> bool:
 	return float(row.get("dist_m", 0.0)) < GRID_MENU_THRESHOLD_M
 
@@ -223,9 +222,7 @@ func _matches_filter(row: Dictionary) -> bool:
 
 
 ## Sichtbare Menge neu aufbauen; Sortieren nur wenn erlaubt (Anti-Jitter)
-## oder erzwungen (force_sort). Ohne Re-Sort bleibt die vorherige Sicht-
-## reihenfolge erhalten; ein Distanz-Re-Sort nur bei geaenderter
-## quantisierter Distanz (v0.1.6.10).
+## oder erzwungen (force_sort) — sonst bleibt die Sichtreihenfolge.
 func _rebuild_visible(force_sort: bool = false) -> void:
 	var filtered: Array = rows.filter(_matches_filter)
 	var now_ms := Time.get_ticks_msec()
@@ -245,9 +242,8 @@ func _rebuild_visible(force_sort: bool = false) -> void:
 	visible_rows = filtered
 
 
-## True, wenn ein Re-Sort sich lohnt (v0.1.6.10): bei der Distanzspalte nur
-## bei geaenderter quantisierter Distanz (Differenzen sind immer Vielfache
-## der Quantisierung); fuer andere Spalten reicht das Intervall.
+## True, wenn ein Re-Sort sich lohnt (v0.1.6.10): Distanzspalte nur bei
+## geaenderter quantisierter Distanz; fuer andere Spalten das Intervall.
 func _sort_due() -> bool:
 	if sort_column != "dist_m":
 		return true
@@ -295,8 +291,7 @@ func set_filter(name: String) -> void:
 	_rebuild_visible(true)
 
 
-## Klick auf eine Kopfzeilen-Spalte: gleicher Spaltenwechsel dreht die
-## Richtung, sonst aufsteigend neu sortiert.
+## Klick auf eine Kopfzeilen-Spalte: gleicher Spaltenwechsel dreht die Richtung.
 func set_sort(column: String) -> void:
 	if sort_column == column:
 		sort_asc = not sort_asc
@@ -332,8 +327,7 @@ func set_menu_open(open: bool) -> void:
 	menu_open = open
 
 
-## Ausgewaehlte Zeile (auch wenn der Filter sie gerade versteckt);
-## leeres Dictionary = keine Auswahl.
+## Ausgewaehlte Zeile (auch wenn der Filter sie versteckt); leer = keine Auswahl.
 func selected_row() -> Dictionary:
 	for row in rows:
 		if str(row.get("row_id", "")) == selected_row_id:
@@ -341,10 +335,9 @@ func selected_row() -> Dictionary:
 	return {}
 
 
-## Session-Bookmark aus einer Zeile anlegen (speicherbasiert). Die
-## Bookmark-Zeile wird sofort in `rows` materialisiert (Distanz gegen den
-## Ursprung des letzten Feeds), damit der Bookmarks-Tab sie ohne den naechsten
-## Feed zeigt; der naechste Feed rebuilt `rows` aus `bookmarks` (ohne Duplikate).
+## Session-Bookmark aus einer Zeile anlegen (speicherbasiert). Die Zeile wird
+## sofort in `rows` materialisiert (Distanz gegen den letzten Ursprung), damit
+## der Bookmarks-Tab sie ohne den naechsten Feed zeigt.
 func add_bookmark(row: Dictionary) -> void:
 	var bm_id := "bm:%d" % bookmarks.size()
 	var bm_pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
@@ -367,6 +360,7 @@ func remove_bookmark(row_id: String) -> void:
 	for i in range(rows.size() - 1, -1, -1):
 		if str(rows[i].get("row_id", "")) == row_id:
 			rows.remove_at(i)
+	_dist_cache.erase(row_id)  # v0.1.6.24: Cache-Eintrag der Zeile verwerfen
 	_rebuild_visible(true)
 
 
@@ -378,12 +372,12 @@ func reset() -> void:
 	hover_paused = false
 	menu_open = false
 	_sort_dists.clear()
+	_dist_cache.clear()
 
 
 # ---------------------------------------------------------------------------
-# Selbst-Test (Env RAGESPACE_OVERVIEW_SELFTEST=1, aufrufbar aus dem Panel;
-# uebt Zeilenbau, Distanz-Format, Filter, Sortierung, Gates und Bookmarks —
-# Codepfade, die ein geschlossenes Panel headless nie erreicht).
+# Selbst-Test (Env RAGESPACE_OVERVIEW_SELFTEST=1): Zeilenbau, Distanz-Format,
+# Filter, Sortierung, Gates, Bookmarks und das Distanz-Gate (v0.1.6.24 Bug 4).
 # ---------------------------------------------------------------------------
 
 func self_test() -> int:
@@ -439,6 +433,12 @@ func self_test() -> int:
 	errors += _check(visible_rows.size() == 1, "Bookmark-Tab = 1")
 	remove_bookmark("bm:0")
 	errors += _check(visible_rows.is_empty(), "Bookmark entfernt")
+	# Distanz-Gate (v0.1.6.24 Bug 4): zweiter Aufruf < 0,5 s nutzt den Cache.
+	var probe_origin := PackedFloat64Array([0.0, 0.0, 0.0])
+	var probe_a: Dictionary = _make_row("probe", "ship", "ship", "P", probe_origin, probe_origin, -1.0, -1, false)
+	var probe_b: Dictionary = _make_row("probe", "ship", "ship", "P", PackedFloat64Array([100_000.0, 0.0, 0.0]), probe_origin, -1.0, -1, false)
+	errors += _check(float(probe_b.get("dist_m", -1.0)) == float(probe_a.get("dist_m", -1.0)), "Distanz-Gate: Cache unter 0,5 s")
+	_dist_cache.erase("probe")
 	set_filter("all")
 	print("[OVERVIEW-SELFTEST] Fehler: %d" % errors)
 	return errors

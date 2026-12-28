@@ -146,6 +146,7 @@ fn spawn_server(
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
+            default_asteroid_field: true,
         };
         run(cfg).map_err(|err| err.to_string())
     });

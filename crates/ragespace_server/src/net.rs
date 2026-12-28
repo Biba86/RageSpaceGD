@@ -201,6 +201,13 @@ pub struct ServerRunConfig {
     /// der Wahrheit ist die Env-Var `RAGESPACE_WARP_MODE` (siehe
     /// `main::load_config`); Integrationstests setzen den Modus explizit.
     pub warp_mode: WarpMode,
+    /// v0.1.6.24 (User-Bugliste 6): `true` spawnnt beim Welt-Start das
+    /// deterministische Default-Asteroidenfeld (6 Platzhalter-Asteroiden
+    /// im 500-m-Ring) — Bestandsverhalten, das die Integrationstests
+    /// pinnen; `false` startet eine leere Kampfschaden-Welt. Produktion
+    /// (`main`) setzt `false`, bis echter Asteroiden-Inhalt existiert
+    /// (siehe [`CombatWorld::with_default_asteroid_field`]).
+    pub default_asteroid_field: bool,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -351,11 +358,17 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // `mass_kg` auf die Effective-Masse gesetzt).
     let mut ship_templates: HashMap<u64, ShipTemplate> = HashMap::new();
     // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
-    // HP-Kaskade (Schild -> Panzerung -> Rumpf), deterministisches
-    // Asteroiden-Startfeld (6 Asteroiden im 500-m-Ring) und
-    // Wrack-/Loot-Container. Die Damage-Autorität ist ausschließlich
-    // `apply_damage` (ragespace_shared::combat).
-    let mut combat = CombatWorld::with_default_asteroid_field(&cfg.catalog);
+    // HP-Kaskade (Schild -> Panzerung -> Rumpf) und Wrack-/Loot-
+    // Container. Die Damage-Autorität ist ausschließlich `apply_damage`
+    // (ragespace_shared::combat). v0.1.6.24 (User-Bugliste 6): Das
+    // Default-Asteroidenfeld (6 Platzhalter-Asteroiden) wird nur auf
+    // Wunsch gespawnnt (`cfg.default_asteroid_field`; Tests pinnen es
+    // ein, Produktion startet leer).
+    let mut combat = if cfg.default_asteroid_field {
+        CombatWorld::with_default_asteroid_field(&cfg.catalog)
+    } else {
+        CombatWorld::new()
+    };
     info!(
         asteroids = combat.asteroid_count(),
         systems = cfg.catalog.system_count(),
@@ -374,7 +387,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             .map(|s| s.stargates.len())
             .sum::<usize>(),
         start_zone = DEFAULT_ZONE_ID,
-        "Kampfschaden-Welt gestartet (Asteroidenfeld deterministisch gespawnt)"
+        "Kampfschaden-Welt gestartet"
     );
 
     // v0.1.6.6 (Prompt 6.4a): Objekt-abgeleitete Grid-AOI — pro Tick
@@ -1527,6 +1540,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
+            default_asteroid_field: true,
         };
         let result = run(cfg);
         assert!(
@@ -1557,6 +1571,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
+            default_asteroid_field: true,
         };
         assert!(
             run(cfg).is_err(),
@@ -1590,6 +1605,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
+            default_asteroid_field: true,
         };
         let result = run(cfg);
         assert!(
@@ -1623,6 +1639,7 @@ mod tests {
             locales: test_locales(),
             world_store: test_world_store(),
             warp_mode: mode,
+            default_asteroid_field: true,
         };
         assert_eq!(cfg.warp_mode, WarpMode::Timed);
         // Ohne Env-Var bleibt der Default (Bestandsverhalten).

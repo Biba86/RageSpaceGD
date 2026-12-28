@@ -9,9 +9,8 @@ extends RefCounted
 ## Das Ausgabe-Format ist stabil: "[OVERVIEW-CHROME-SELFTEST] Fehler: N"
 ## (Bestandenes Log-Scraping). Deckt ab: Clamp/Pin-Logik, Default-
 ## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation, den
-## Prozedural-Pfad-Smoke (synthetische Instanz, 44-px-Band), die
-## Asset-Pfad-Checks (Titelband-Fraktion, Icon-Buttons im Band) sowie
-## seit v0.1.6.21 die Tooltip-Optik der Schnellaktionen (Szenario 7).
+## Prozedural-Pfad-Smoke, Asset-Pfad-Checks, Tooltip-Optik (Szenario 7)
+## sowie v0.1.6.24: Drag-Clamp + Rechts-Snap (8) und Pin/✕ end-to-end (9).
 ##
 ## Kein `class_name` (headless-freundlich, Muster wie overview_model.gd).
 
@@ -136,6 +135,37 @@ func run() -> int:
 	# Override je Button, tooltip_label == aktuelle Panel-Schriftgroesse.
 	if _chrome._panel != null:
 		errors += _check_tooltips(_chrome._panel)
+
+	# Szenario 8 (v0.1.6.24 Bug 2+3): Drag-Clamp + Rechts-Snap ueber den
+	# realen _input()-Pfad. Headless meldet 64x64 (kleiner als das Panel) —
+	# Test-Chirurgie: _panel_w/_panel_h temporär unter die Viewport-Grenze,
+	# damit Clamp-/Snap-Schienen auch headless laufen (im echten Fenster
+	# passt das Panel ohnehin hinein).
+	var vp8: Vector2 = _chrome._viewport_size()
+	_reopen()
+	await _chrome.get_tree().process_frame
+	_chrome._panel_w = 40.0
+	_chrome._panel_h = 40.0
+	_simulate_drag(Vector2(5000.0, 0.0))
+	await _chrome.get_tree().process_frame
+	var pos8: Vector2 = _chrome._panel_box.global_position
+	var snap_x: float = vp8.x - _chrome._panel_w - CHROME.EDGE_SNAP_PX
+	errors += _check(absf(pos8.x - snap_x) <= 1.0 and pos8.y <= maxf(0.0, vp8.y - _chrome._panel_h) + 1.0, "Chrome: Drag-Clamp + Rechts-Snap (10 px)")
+	# Resize-Clamp als pure Funktion (viewport-unabhaengig deterministisch):
+	var t8: Vector2 = _chrome._clamp_resize_target(Vector2(5000.0, 5000.0), Vector2(100.0, 50.0), Vector2(800.0, 600.0))
+	errors += _check(t8 == Vector2(700.0, 550.0), "Chrome: Resize-Clamp (pure, 800x600 @ 100/50)")
+
+	# Szenario 9 (v0.1.6.24 Bug 5): Pin/✕ end-to-end — das pressed-Signal
+	# treibt den Zustand: Pin fixiert/entfixiert (Strip+Grip), ✕ schliesst.
+	# (_reopen verwirft die Szenario-8-Chirurgie und stellt die Default-Geometrie her.)
+	_reopen()
+	await _chrome.get_tree().process_frame
+	_chrome._pin_button.pressed.emit()
+	errors += _check(_chrome._pinned and _chrome._strip.mouse_filter == Control.MOUSE_FILTER_IGNORE and _chrome._grip.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Chrome: Pin-Button pressed => fixiert")
+	_chrome._pin_button.pressed.emit()
+	errors += _check(not _chrome._pinned and _chrome._fixed_state.is_empty() and _chrome._strip.mouse_filter == Control.MOUSE_FILTER_STOP, "Chrome: Pin-Button pressed (2.) => entfixiert")
+	_chrome._close_button.pressed.emit()
+	errors += _check(_chrome._panel != null and not _chrome._panel.visible, "Chrome: Close-Button pressed => Fenster zu")
 
 	if _chrome._panel != null:
 		_chrome._panel.close_window()

@@ -119,11 +119,12 @@ func _relayout_columns() -> void:
 		nodes["dist"].custom_minimum_size.x = float(widths[1])
 		nodes["type"].custom_minimum_size.x = float(widths[3])
 		nodes["speed"].custom_minimum_size.x = float(widths[4])
-		# v0.1.6.19 (6.6e): Zeilenpanels exakt auf Listenbreite zwingen —
-		# sonst koennte ein veralteter Mindestwert aus der Zeilen-Erzeugung
-		# (size.x vor dem ersten Layout) die Zeile ueberstehen lassen.
-		var row_panel: Control = nodes["panel"]
-		row_panel.custom_minimum_size.x = size.x
+		# v0.1.6.24 (Bugliste 1): row_panel.custom_minimum_size.x wird NICHT
+		# mehr gesetzt — 6.6e setzte das Minimum auf die gemessene Breite und
+		# trieb damit die Scrollbreite selbst (Feedback-Loop wie der Kopf-
+		# zeilen-Bug in 6.6c): beim Fenster-Schrumpfen ragte die Tabelle
+		# rechts ueber den Rahmen. Die Zeile schmiegt sich jetzt frei an die
+		# Scrollbreite; einzige Breitenquelle bleiben die Spaltenzellen oben.
 	columns_resized.emit(size.x)
 
 

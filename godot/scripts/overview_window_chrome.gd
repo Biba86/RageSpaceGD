@@ -1,38 +1,29 @@
 extends Control
-## Fenster-Chrome des Uebersichts-Panels (Nacharbeit zu Prompt 6.6, v0.1.6.10;
-## Default-Platzierung + Pin-Fix-State v0.1.6.11) — Subkomponente wie
-## overview_row_list.gd: Drag-Leiste ueber dem Titelbereich, Pin/Close-
-## Overlay-Buttons, Resize-Grip unten-rechts sowie Besitze der Panel-Box-
-## Geometrie (Groesse + Clamp + Platzierung beim Oeffnen).
+## Fenster-Chrome des Uebersichts-Panels (6.6; Default-Platzierung + Pin-Fix-
+## State 6.11) — Subkomponente wie overview_row_list.gd: Drag-Leiste, Pin/
+## Close-Buttons, Resize-Grip, Panel-Box-Geometrie (Groesse + Clamp).
 ##
-## Zwei Pfade (6.11 Follow-up): Asset-Pfad (SVG-Rahmen ui.svg seit v0.1.6.16,
-## Crop Rect2(8,8,494,514); skaliert proportional) und Prozedural-Pfad
-## (Fallback): festes 44-px-Band, Buttons rechts darin.
-##
-## Drag/Resize-Motion laeuft in _input() (Node-Ebene), damit die Geste auch
-## dann laeuft, wenn der Zeiger Leiste/Grip verlaesst. Gepinnt: Leiste UND
-## Resize-Grip ignorieren die Maus (Fenster verankert); der Fix-State
-## {x,y,w,h} lebt hier als Viewport-Prozent, uebersteht Schliessen/Oeffnen
-## session-weit und folgt Viewport-Resizes proportional (Prompt 6.11 Pkt. 5).
+## Zwei Pfade: Asset-Pfad (SVG ui.svg, Crop Rect2(8,8,494,514), proportional)
+## und Prozedural-Pfad (44-px-Band, Buttons rechts). Drag/Resize-Motion laeuft
+## in _input() (Node-Ebene); v0.1.6.24 (Bug 2+3): Drag wird gegen den Viewport
+## geclampt und rastet am rechten Rand ein (EDGE_SNAP_PX). Gepinnt ignorieren
+## Leiste + Grip die Maus; der Fix-State {x,y,w,h} lebt als Viewport-Prozent
+## hier und uebersteht Schliessen/Oeffnen session-weit (6.11 Pkt. 5).
 ##
 ## Der Selbst-Test lebt in overview_window_chrome_selftest.gd (Dateilimit).
-##
-## Kein `class_name` (headless-freundlich, gleiches Muster wie overview_panel.gd).
+## Kein `class_name` (headless-freundlich, Muster wie overview_panel.gd).
 
 const CROP_SIZE := Vector2(494.0, 514.0)
-## Icon-Boxen im Frame-Crop (SVG-Viewbox 510x530 -> Crop-Ursprung 8,8; seit
-## v0.1.6.16/6.6c aus ui.svg vermessen): Pin-Gruppe (Klammern + Pin-Glyphe,
-## Welt y 29-43) und Close-✕ (Welt x 462-472, y 31-41).
+## Icon-Boxen im Frame-Crop (SVG-Viewbox 510x530 -> Crop-Ursprung 8,8; aus
+## ui.svg vermessen): Pin-Gruppe und Close-✕; Klick-Polster skaliert mit.
 const PIN_ICON_BOX := Rect2(402.0, 21.0, 32.0, 14.0)
 const CLOSE_ICON_BOX := Rect2(453.0, 22.0, 12.0, 12.0)
-## Klick-Polster um die Icon-Boxen (Crop-px, skaliert mit dem Panel mit).
 const ICON_HIT_PADDING := 4.0
-## Der Titelbereich (Frame-Oberkante Welt y=18 bis Suchleisten-Unterkante
-## y=85) belegt im Crop 0..77; die Frame-Art wird per STRETCH_SCALE
-## gestreckt, daher skaliert Balken (und Leiste) proportional.
+## Titelbereich im Crop 0..77 (Frame-Art wird per STRETCH_SCALE gestreckt —
+## Balken und Leiste skalieren proportional).
 const TITLE_BAND_FRAC := 77.0 / 514.0
-## Prozedural-Pfad (6.11 Follow-up): festes 44-px-Band (skaliert NICHT mit
-## der Hoehe) + Fallback-Buttons rechts darin (28x24, 40 px Center, 10 px Rand).
+## Prozedural-Pfad: festes 44-px-Band + Fallback-Buttons rechts (28x24,
+## 40 px Center-Abstand, 10 px Rechter-Polster).
 const PROCEDURAL_BAND_H := 44.0
 const FALLBACK_BUTTON_SIZE := Vector2(28.0, 24.0)
 const FALLBACK_BUTTON_GAP := 40.0
@@ -42,12 +33,13 @@ const GRIP_SIZE := 16.0
 ## v0.1.6.16 (6.6d): Min-Breite 200 (proportionale Spalten skalieren bis dahin).
 const MIN_SIZE := Vector2(200.0, 300.0)
 const MAX_SIZE := Vector2(900.0, 800.0)
-## Default-Platzierung (Prompt 6.11 Pkt. 5): Rechter Rand 1 % der Viewport-
-## Breite vom rechten Rand entfernt, Oberkante 10 % der Viewport-Hoehe unter
-## der Oberkante; Startgroesse aus den build()-Args (520x541 seit 6.6c).
-## Bei 1920x1080: x = 1920 - 520 - 19,2 = 1380,8 (~1381), y = 108.
+## Default-Platzierung (6.11 Pkt. 5): Rechter Rand 1 % vom Viewport-Rand,
+## Oberkante 10 % unten; Startgroesse aus build()-Args. 1920x1080 => (1381, 108).
 const DEFAULT_RIGHT_MARGIN_FRAC := 0.01
 const DEFAULT_TOP_FRAC := 0.10
+## v0.1.6.24 (Bugliste 3): Rechts-Snap-Abstand — Drag rastet am rechten Rand
+## ein und haelt genau diesen Abstand (nicht buendig, nicht ueber den Rand).
+const EDGE_SNAP_PX := 10.0
 
 ## Uebersichts-Panel (ungetypt, kein class_name) + Panel-Box + Content.
 var _panel = null
@@ -67,12 +59,9 @@ var _resize_start_size := Vector2.ZERO
 ## Startgroesse der Default-Platzierung (build()-Args = PANEL_W/PANEL_H).
 var _default_w := 500.0
 var _default_h := BASE_H
-## Fix-State (Pin): {x,y,w,h} als Viewport-Prozent (0..1), damit Viewport-
-## Resizes den Fix nicht verzerren. Leeres Dictionary = kein Fix.
+## Fix-State (Pin): {x,y,w,h} als Viewport-Prozent (0..1); leer = kein Fix.
 var _fixed_state: Dictionary = {}
-## Manuelle Geometrie fuer die aktuelle Oeffnung (Drag/Resize/Unpin): folgt
-## Viewport-Resizes nicht (Pixel-Position); wird beim naechsten Oeffnen
-## zurueckgesetzt (Prompt 6.11 Pkt. 5).
+## Manuelle Geometrie (Drag/Resize/Unpin): pixel-stabil; stirbt beim Oeffnen.
 var _manual := false
 ## Prozedural-Pfad (kein Frame-Asset): festes 44-px-Band, Buttons rechts.
 var _procedural_frame := false
@@ -91,8 +80,7 @@ func build(panel, panel_box: Control, content: Control, width: float, height: fl
 	_procedural_frame = not asset_path
 	_default_w = width
 	_default_h = height
-	# Viewport-Resize: Default- und Fix-State-Geometrie folgen proportional
-	# (beide in Viewport-%), manuelle nicht (siehe _on_viewport_resized).
+	# Viewport-Resize: Default + Fix-State folgen proportional (Viewport-%).
 	if not get_viewport().size_changed.is_connected(_on_viewport_resized):
 		get_viewport().size_changed.connect(_on_viewport_resized)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -101,8 +89,7 @@ func build(panel, panel_box: Control, content: Control, width: float, height: fl
 	_build_buttons()
 	_build_grip()
 	if not asset_path:
-		# Fallback-Pfad (kein Frame-Asset): keine eingebrannten Icons — die
-		# Overlay-Buttons zeigen eigene Glyphen, damit die Aktionen auffindbar bleiben.
+		# Fallback (kein Frame-Asset): Overlay-Buttons zeigen eigene Glyphen.
 		_pin_button.text = "📌"
 		_close_button.text = "✕"
 	set_panel_size(width, height)
@@ -124,8 +111,7 @@ func set_panel_size(width: float, height: float) -> void:
 
 func _apply_panel_box() -> void:
 	if _floating:
-		# v0.1.6.23: Floating-Offsets relativ zum TOP_LEFT-Anker:
-		# offset_right = x + Breite (vorher reine Breite ⇒ invertierte Box).
+		# v0.1.6.23: Floating-Offsets relativ zum TOP_LEFT-Anker (right = x + Breite).
 		var ox := _panel_box.offset_left
 		var oy := _panel_box.offset_top
 		_panel_box.offset_right = ox + _panel_w
@@ -137,8 +123,7 @@ func _apply_panel_box() -> void:
 		_panel_box.offset_bottom = _panel_h * 0.5
 
 
-## Erster Drag: Anker CENTER -> TOP_LEFT, globalRect bleibt erhalten (kein
-## Sprung). Danach liegt die Box frei; Resize waechst nach unten-rechts.
+## Erster Drag: Anker CENTER -> TOP_LEFT (globalRect bleibt); danach frei.
 func _float_panel_box() -> void:
 	if _floating:
 		return
@@ -160,8 +145,7 @@ func _viewport_size() -> Vector2:
 	return vp.get_visible_rect().size
 
 
-## Default-Formel (pur, testbar): Rechter Rand 1 % vom rechten Viewport-Rand,
-## Oberkante 10 % unter der Oberkante, Startgroesse. 1920x1080 => (1400,8; 108).
+## Default-Formel (pur, testbar): 1 % rechter Rand, 10 % oben, Startgroesse.
 func _default_rect_for(vp: Vector2) -> Rect2:
 	var x := vp.x - _default_w - DEFAULT_RIGHT_MARGIN_FRAC * vp.x
 	return Rect2(x, DEFAULT_TOP_FRAC * vp.y, _default_w, _default_h)
@@ -182,17 +166,15 @@ func _rect_to_fixed(rect: Rect2, vp: Vector2) -> Dictionary:
 	return {"x": rect.position.x / vp.x, "y": rect.position.y / vp.y, "w": rect.size.x / vp.x, "h": rect.size.y / vp.y}
 
 
-## Aktuelle Geometrie als Rekt. Floating: die Offsets sind die autoritative
-## Quelle (Viewport-px, unabhaengig vom layouteten Zustand); sonst global.
+## Aktuelle Geometrie als Rekt: Floating => Offsets (autoritativ), sonst global.
 func _current_rect() -> Rect2:
 	if _floating:
 		return Rect2(Vector2(_panel_box.offset_left, _panel_box.offset_top), Vector2(_panel_w, _panel_h))
 	return Rect2(_panel_box.global_position, Vector2(_panel_w, _panel_h))
 
 
-## Platzierung beim Oeffnen (panel.open_window): Pin => Fix-State (Viewport-%
-## -> px), sonst Default-Formel. Manuelle Geometrie der letzten Oeffnung
-## endet hier (session-weit fixiert wird nur per Pin).
+## Platzierung beim Oeffnen (open_window): Pin => Fix-State, sonst Default-
+## Formel. Manuelle Geometrie der letzten Oeffnung endet hier.
 func apply_open_geometry() -> void:
 	_manual = false
 	if _panel_box == null:
@@ -206,9 +188,8 @@ func apply_open_geometry() -> void:
 		_place_rect(_default_rect_for(vp))
 
 
-## Setzt die Box auf das Rekt: Anker TOP_LEFT (Offsets = Viewport-px; der
-## Parent liegt auf (0,0)) + Groesse via set_panel_size (Clamp; bei Pin wird
-## der geclampte Wert zurueck in den Fix-State geschrieben — Fix == Ist).
+## Setzt die Box auf das Rekt: Anker TOP_LEFT (Offsets = Viewport-px) +
+## Groesse via set_panel_size (Clamp; bei Pin zurueck in den Fix-State).
 func _place_rect(rect: Rect2) -> void:
 	if not _floating:
 		_panel_box.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
@@ -218,9 +199,34 @@ func _place_rect(rect: Rect2) -> void:
 	set_panel_size(rect.size.x, rect.size.y)
 
 
-## Bei Pin: Groessenderungen (hier nur programmatisch — die UI ist gesperrt)
-## schreiben sich in den Fix-State zurueck (Viewport-%), damit der Fix nicht
-## still vom Ist-Wert abweicht (z. B. durch den Clamp in set_panel_size).
+## v0.1.6.24 (Bugliste 2+3): Drag-Ziel gegen den Viewport clampen (das Fenster
+## bleibt komplett sichtbar) und am rechten Rand einrasten: liegt die rechte
+## Kante nach dem Clamp innerhalb EDGE_SNAP_PX, wird der Abstand exakt dafuer
+## gesetzt (nicht buendig, nicht ueber den Rand).
+func _move_panel_box_clamped(target: Vector2) -> void:
+	var vp := _viewport_size()
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		_panel_box.global_position = target
+		return
+	target.x = clampf(target.x, 0.0, maxf(0.0, vp.x - _panel_w))
+	target.y = clampf(target.y, 0.0, maxf(0.0, vp.y - _panel_h))
+	var right_gap := vp.x - (target.x + _panel_w)
+	if right_gap >= 0.0 and right_gap <= EDGE_SNAP_PX:
+		target.x = vp.x - _panel_w - EDGE_SNAP_PX
+	_panel_box.global_position = target
+
+
+## v0.1.6.24 (Bug 2): Resize-Ziel gegen die Viewport-Grenzen (pure Funktion,
+## damit der Selbst-Test sie viewport-unabhaengig deterministisch pruefen kann).
+func _clamp_resize_target(target: Vector2, pos: Vector2, vp: Vector2) -> Vector2:
+	if vp.x > 0.0 and vp.y > 0.0:
+		target.x = floorf(minf(target.x, vp.x - pos.x))
+		target.y = floorf(minf(target.y, vp.y - pos.y))
+	return target
+
+
+## Bei Pin schreiben sich programmatische Groessenderungen in den Fix-State
+## zurueck (Viewport-%), damit Fix == Ist bleibt (auch durch den Clamp).
 func _sync_fixed_state_if_pinned() -> void:
 	if not _pinned or _fixed_state.is_empty() or _panel_box == null:
 		return
@@ -229,10 +235,8 @@ func _sync_fixed_state_if_pinned() -> void:
 		_fixed_state = synced
 
 
-## Viewport-Resize: DEFAULT und PINNED (beide Viewport-%) wandern proportional
-## mit; MANUAL (Drag/Resize in der aktuellen Oeffnung) bleibt pixel-stabil.
-## Geschlossenes Panel: nichts zu tun — die naechste Oeffnung leitet die
-## Geometrie frisch ab.
+## Viewport-Resize: DEFAULT + PINNED (Viewport-%) wandern proportional mit;
+## MANUAL bleibt pixel-stabil. Geschlossen: nichts zu tun (naechste Oeffnung).
 func _on_viewport_resized() -> void:
 	if not is_visible_in_tree() or _manual or _panel_box == null:
 		return
@@ -245,8 +249,7 @@ func _on_viewport_resized() -> void:
 		_place_rect(_default_rect_for(vp))
 
 
-## Content-margin_top: Asset-Pfad skaliert mit der Hoehe (der eingebrannte
-## Titelbalken waechst mit STRETCH_SCALE); Prozedural-Pfad bleibt fix.
+## Content-margin_top: Asset-Pfad skaliert mit der Hoehe; Prozedural bleibt fix.
 func _apply_content_margin() -> void:
 	if _content == null:
 		return
@@ -256,9 +259,8 @@ func _apply_content_margin() -> void:
 	_content.add_theme_constant_override("margin_top", margin)
 
 
-## Platziert Leiste, Overlay-Buttons und Grip. Asset-Pfad: Leiste
-## proportional ueber den eingebrannten Titelbalken, Buttons ueber den
-## Icons; Prozedural: festes 44-px-Band, Buttons rechts darin.
+## Platziert Leiste, Buttons und Grip: Asset-Pfad proportional ueber den
+## eingebrannten Titelbalken; Prozedural im festen 44-px-Band rechts.
 func _apply_child_layout() -> void:
 	var band_h := _panel_h * TITLE_BAND_FRAC
 	if _procedural_frame:
@@ -276,8 +278,7 @@ func _apply_child_layout() -> void:
 	_grip.size = Vector2(GRIP_SIZE, GRIP_SIZE)
 
 
-## Prozedural-Pfad: Pin/✕ rechts im 44-px-Titelband (28x24, vertikal
-## zentriert, 40 px Center-Abstand, 10 px Rechter-Polster).
+## Prozedural-Pfad: Pin/✕ rechts im 44-px-Band (28x24, zentriert, 40 px Gap).
 func _place_fallback_buttons() -> void:
 	var y := (PROCEDURAL_BAND_H - FALLBACK_BUTTON_SIZE.y) * 0.5
 	var close_x := _panel_w - FALLBACK_BUTTON_SIZE.x - FALLBACK_BUTTON_MARGIN
@@ -322,11 +323,12 @@ func _build_buttons() -> void:
 	add_child(_close_button)
 
 
-## Button ohne Stil/Text (die Icons sind eingebrannt); Fokus aus, damit Tab
-## niemals darauf landet.
+## Button ohne Stil/Text (Icons eingebrannt); Fokus aus; mouse_filter explizit
+## STOP (v0.1.6.24 Bug 5: der Klick darf niemals am Button vorbeigehen).
 func _make_icon_button() -> Button:
 	var button := Button.new()
 	button.text = ""
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	button.focus_mode = Control.FOCUS_NONE
 	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 	button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
@@ -368,9 +370,8 @@ func _on_strip_input(event: InputEvent) -> void:
 
 func _on_grip_input(event: InputEvent) -> void:
 	if _pinned:
-		# Pin: Fenster verankert — die Groesse darf nicht still vom Fix-State
-		# abweichen. (Desgleichen ist der Grip auf MOUSE_FILTER_IGNORE; das ist
-		# die Absicherung gegen direkte Aufrufe.)
+		# Pin: Fenster verankert — Groesse darf nicht still vom Fix-State
+		# abweichen (Grip ist bereits IGNORE; das ist die Absicherung).
 		return
 	var mb := event as InputEventMouseButton
 	if mb == null or mb.button_index != MOUSE_BUTTON_LEFT:
@@ -382,8 +383,7 @@ func _on_grip_input(event: InputEvent) -> void:
 		accept_event()
 
 
-## Node-Ebenen-Fang: haelt Drag/Resize am Leben, wenn der Zeiger Leiste/Grip
-## verlaesst (gui_input liefert Events nur ueber dem Widget).
+## Node-Ebenen-Fang: haelt Drag/Resize am Leben, wenn der Zeiger das Widget verlaesst.
 func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree():
 		_dragging = false
@@ -392,14 +392,15 @@ func _input(event: InputEvent) -> void:
 	if _dragging:
 		var drag_motion := event as InputEventMouseMotion
 		if drag_motion != null:
-			_panel_box.global_position += drag_motion.relative
+			_move_panel_box_clamped(_panel_box.global_position + drag_motion.relative)
 			_manual = true
 			accept_event()
 	elif _resizing:
 		var resize_motion := event as InputEventMouseMotion
 		if resize_motion != null:
 			var delta := resize_motion.global_position - _resize_start_mouse
-			set_panel_size(_resize_start_size.x + delta.x, _resize_start_size.y + delta.y)
+			var target := _clamp_resize_target(_resize_start_size + delta, _panel_box.global_position, _viewport_size())
+			set_panel_size(target.x, target.y)
 			_manual = true
 			accept_event()
 	var release := event as InputEventMouseButton
@@ -412,17 +413,14 @@ func _toggle_pin() -> void:
 	_pinned = not _pinned
 	if _pinned:
 		# Pin an: aktuelle Position + Groesse als Fix-State festhalten
-		# (Viewport-%, damit Viewport-Resizes den Fix nicht verzerren).
-		# Funktioniert auch ohne vorherigen Drag (dann wird die gerade
-		# zentrale Position festgehalten).
+		# (Viewport-%); funktioniert auch ohne vorherigen Drag.
 		var captured := _rect_to_fixed(_current_rect(), _viewport_size())
 		if not captured.is_empty():
 			_fixed_state = captured
 		_manual = false  # Gepinnt folgt Viewport-Resizes wieder (Fix-State).
 	else:
-		# Pin aus: Fix-State stirbt; die aktuelle Oeffnung behaelt ihre
-		# Pixel-Geometrie (kein Sprung), ab der naechsten Oeffnung gilt
-		# wieder die freie Default-Platzierung.
+		# Pin aus: Fix-State stirbt; diese Oeffnung behaelt ihre Pixel-
+		# Geometrie, ab der naechsten gilt die freie Default-Platzierung.
 		_fixed_state = {}
 		_manual = true
 	_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE if _pinned else Control.MOUSE_FILTER_STOP
@@ -431,8 +429,7 @@ func _toggle_pin() -> void:
 	_apply_pin_visual()
 
 
-## Gepinnt: der Pin-Button faerbt sich dezent Bernstein (Zustand auf einen
-## Blick sichtbar); die Drag-Leiste ignoriert vorher schon die Maus.
+## Gepinnt: Pin-Button faerbt Bernstein (Zustand sichtbar); Leiste ignoriert die Maus.
 func _apply_pin_visual() -> void:
 	if _pinned:
 		var sb := StyleBoxFlat.new()

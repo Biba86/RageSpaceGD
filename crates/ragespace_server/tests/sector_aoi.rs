@@ -219,6 +219,7 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
+            default_asteroid_field: true,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die
         // Thread-Grenze in einen String umwandeln (test-lokal).

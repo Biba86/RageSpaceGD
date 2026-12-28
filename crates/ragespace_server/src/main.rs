@@ -388,6 +388,11 @@ fn load_config(
         // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus (Env
         // `RAGESPACE_WARP_MODE`, Default `Instant` = Bestandsverhalten).
         warp_mode,
+        // v0.1.6.24 (User-Bugliste 6): Produktion startet OHNE das
+        // Default-Asteroidenfeld (leere Kampfschaden-Welt) — die 6
+        // Platzhalter waren der einzige Asteroiden-Inhalt; echter Inhalt
+        // folgt in einem späteren Prompt. Tests pinnen `true` ein.
+        default_asteroid_field: false,
     })
 }
 
