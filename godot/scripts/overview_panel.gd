@@ -203,6 +203,13 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
+## v0.1.6.30 (Bugfix): main.gd sperrt die Orbit-Kamera-Poll-Schleife, solange
+## das Zeilen-Kontextmenue offen ist (RMB gehoert dann dem Menue, nicht der
+## Kamera). Reicht das Modell-Flag der Zeilenliste defensiv durch.
+func is_context_menu_open() -> bool:
+	return _model != null and _model.menu_open
+
+
 ## Rahmen (v0.1.6.22): prozedural im ZIELENSENSOREN-Look (Fill + 1-px-
 ## Akzentrand); der SVG-Asset-Pfad ist verworfen. mouse_filter IGNORE.
 func _build_frame() -> void:

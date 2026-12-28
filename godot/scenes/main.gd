@@ -627,12 +627,34 @@ func _update_aim_reticle(relative: Vector2) -> void:
 
 ## Orbit-Kamera-Modus verwalten: RMB halten = Orbit um das gefolgte
 ## Schiff; loslassen = zurueck zur (gegaetteten) Verfolgekamera.
+## v0.1.6.30 (Bugfix): Zeiger ueber dem Uebersichts-Panel (oder dessen
+## Kontextmenue offen) sperrt das Orbit. WHY: der Input-Singleton setzt den
+## Aktions-Zustand UNABHAENGIG von der GUI-Acceptance — Control::accept_event
+## wirkt nur auf das GUI-Flag (Input::_parse_input_event_impl), die Poll-
+## Abfrage hierueber sieht die RMB einer Zeile trotzdem und _start_orbit
+## schwenkte die Kamera weg, statt das Kontextmenue der Zeile zu bedienen.
 func _update_orbit_state() -> void:
-	var want_orbit := CONTROLS.is_action_pressed("orbit_camera") and followed_ship != null
+	var ui_busy := _pointer_over_overview_panel() or _overview_menu_open()
+	var want_orbit := (not ui_busy) and CONTROLS.is_action_pressed("orbit_camera") and followed_ship != null
 	if want_orbit and not _orbiting:
 		_start_orbit()
 	elif not want_orbit:
 		_orbiting = false
+
+
+## v0.1.6.30: Zeiger liegt auf der Uebersichts-Panel-Box — gleiches Gate wie
+## der Mausrad-Handler in _input (window_rect().has_point): dann gehoert die
+## RMB dem Panel, nicht der Orbit-Kamera.
+func _pointer_over_overview_panel() -> bool:
+	if overview_panel == null or not overview_panel.visible:
+		return false
+	return overview_panel.window_rect().has_point(get_viewport().get_mouse_position())
+
+
+## v0.1.6.30: Das Zeilen-Kontextmenue ist offen — RMB gehoert dann dem Menue
+## (das Menue kann ausserhalb der Panel-Box liegen, z. B. am unteren Rand).
+func _overview_menu_open() -> bool:
+	return overview_panel != null and overview_panel.is_context_menu_open()
 
 
 ## Initialisiert Yaw/Pitch/Distanz aus der aktuellen Kameraposition
