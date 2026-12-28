@@ -1,0 +1,116 @@
+//! Eintritts-Kosten des Warps: Default-Profil (Fregatten-Klasse),
+//! serverautoritaere Ablehnungsgruende und der reine Kosten-Check gegen
+//! den Capacitor.
+//!
+//! Rein mechanisch aus `warp_runtime.rs` ausgegliedert (Refactoring vor
+//! 6.8c, kein Verhaltenswechsel); die oeffentliche API bleibt ueber die
+//! Re-Exports in `crate::warp_runtime` identisch.
+
+use ragespace_shared::warp::WarpProfile;
+
+/// Default-Warp-Profil (Fregatten-Klasse, v0.1.6.27 / Prompt 6.8b).
+///
+/// Fixe Konstanten — deterministisch und ohne Katalog-Abhängigkeit —,
+/// verwendet von [`super::WarpRuntime::new`] und der Kommando-Verdrahtung in
+/// `crate::net`. Ein schiffsvorlagen-getriebenes Profil folgt in einem
+/// späteren Prompt.
+pub fn default_warp_profile() -> WarpProfile {
+    WarpProfile {
+        warp_speed_au_s: 3.0,
+        max_subwarp_speed_mps: 250.0,
+        min_exit_radius_m: 100.0,
+        align_angle_deg: 5.0,
+        align_speed_frac: 0.75,
+        warp_entry_cost_gj: 10.0,
+    }
+}
+
+/// Ablehnungsgruende fuer einen Warp-Start (serverautoritaer).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WarpRuntimeError {
+    /// Capacitor reicht fuer den Warp-Eintritt nicht aus.
+    InsufficientEnergy {
+        /// Benoetigte Energie in GJ.
+        required_gj: f64,
+        /// Vorhandene Energie in GJ.
+        available_gj: f64,
+    },
+    /// Ziel zu nah (unterhalb der Mindest-Warprdistanz).
+    TargetTooClose {
+        /// Distanz zum Ziel in Metern.
+        distance_m: f64,
+        /// Untergrenze in Metern.
+        min_m: f64,
+    },
+    /// Peilung zum Ziel ausserhalb des Align-Winkels.
+    NotAligned {
+        /// Aktueller Winkel zum Ziel in Grad.
+        angle_deg: f64,
+        /// Maximal erlaubter Winkel in Grad.
+        max_deg: f64,
+    },
+}
+
+impl WarpRuntimeError {
+    /// Menschlich lesbare Meldung (kein `Display`/`thiserror`).
+    pub fn message(&self) -> String {
+        match self {
+            WarpRuntimeError::InsufficientEnergy {
+                required_gj,
+                available_gj,
+            } => format!(
+                "Energie unzureichend: {required_gj:.3} GJ noetig, {available_gj:.3} GJ verfuegbar"
+            ),
+            WarpRuntimeError::TargetTooClose { distance_m, min_m } => {
+                format!("Ziel zu nah: {distance_m:.1} m < {min_m:.1} m Mindest-Warprdistanz")
+            }
+            WarpRuntimeError::NotAligned { angle_deg, max_deg } => format!(
+                "Nicht ausgerichtet: {angle_deg:.3} Grad > {max_deg:.3} Grad Align-Schwelle"
+            ),
+        }
+    }
+}
+
+/// Prueft, ob der Warp-Eintritt kostenmaeßig bezahlt werden kann.
+///
+/// Reine Funktion (kein IO): Vergleich `capacitor_gj` gegen
+/// `profile.warp_entry_cost_gj`. Der eigentliche Abbuchung erfolgt in A4.
+pub fn check_entry_cost(capacitor_gj: f64, profile: &WarpProfile) -> Result<(), WarpRuntimeError> {
+    let required = profile.warp_entry_cost_gj;
+    if capacitor_gj.is_finite() && capacitor_gj >= required {
+        Ok(())
+    } else {
+        Err(WarpRuntimeError::InsufficientEnergy {
+            required_gj: required,
+            available_gj: capacitor_gj,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::warp_runtime::testutil::test_profil;
+
+    use super::*;
+
+    #[test]
+    fn check_entry_cost_ok_bei_genug_energie() {
+        let profil = test_profil();
+        assert!(check_entry_cost(10.0, &profil).is_ok());
+        assert!(check_entry_cost(999.0, &profil).is_ok());
+    }
+
+    #[test]
+    fn check_entry_cost_lehnt_zu_wenig_energie_ab() {
+        let profil = test_profil();
+        let err = check_entry_cost(5.0, &profil).expect_err("muss ablehnen");
+        assert_eq!(
+            err,
+            WarpRuntimeError::InsufficientEnergy {
+                required_gj: 10.0,
+                available_gj: 5.0,
+            }
+        );
+        assert!(err.message().contains("Energie"));
+    }
+}
