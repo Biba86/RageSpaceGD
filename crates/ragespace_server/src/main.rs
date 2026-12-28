@@ -73,8 +73,9 @@
 //! `GET /api/locales/{lang}` liefert sie als JSON aus.
 //!
 //! v0.1.6.0 (Prompt 6.0c.1): Der Warp-Modus kommt aus der Env-Var
-//! `RAGESPACE_WARP_MODE` (Default `Instant` = Bestandsverhalten;
-//! ungültige Werte enden fail-fast mit Exit 1, siehe `load_config`).
+//! `RAGESPACE_WARP_MODE` (Default `Timed` = 4-Phasen-Warp-Sequenz seit
+//! v0.1.6.27; `Instant` = Sofort-Sprung; ungültige Werte enden fail-fast
+//! mit Exit 1, siehe `load_config`).
 //
 //! ## CLI
 //
@@ -351,9 +352,9 @@ fn load_config(
         "Ökonomie-Konfiguration aktiv (assets_data/economy.ron)"
     );
     // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus aus Env-Var
-    // `RAGESPACE_WARP_MODE` (nicht gesetzt/leer = Default `Instant`);
-    // ungültige Werte beenden den Start fail-fast mit Exit 1 (wie bei
-    // Katalog, DB und Bind-Adresse).
+    // `RAGESPACE_WARP_MODE` (nicht gesetzt/leer = Default `Timed` seit
+    // v0.1.6.27); ungültige Werte beenden den Start fail-fast mit Exit 1
+    // (wie bei Katalog, DB und Bind-Adresse).
     let warp_mode = resolve_warp_mode(std::env::var("RAGESPACE_WARP_MODE").ok())?;
     Ok(ServerRunConfig {
         bind_addr,
@@ -386,7 +387,8 @@ fn load_config(
         // Admin-Handlern.
         world_store,
         // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus (Env
-        // `RAGESPACE_WARP_MODE`, Default `Instant` = Bestandsverhalten).
+        // `RAGESPACE_WARP_MODE`, Default `Timed` = 4-Phasen-Warp-Sequenz
+        // seit v0.1.6.27).
         warp_mode,
         // v0.1.6.24 (User-Bugliste 6): Produktion startet OHNE das
         // Default-Asteroidenfeld (leere Kampfschaden-Welt) — die 6

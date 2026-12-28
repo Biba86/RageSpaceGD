@@ -5,26 +5,31 @@
 //! ist reine Server-Konfiguration: `main.rs` liest die Env-Var
 //! `RAGESPACE_WARP_MODE`, parst sie fail-fast und gibt sie als
 //! [`ServerRunConfig::warp_mode`](crate::net::ServerRunConfig) weiter.
-//! Die eigentliche zeitbasierte Warp-Verdrahtung (Align-Phase +
-//! `WarpPlan` aus `ragespace_shared::warp`) folgt mit Prompt 6.8 — bis
-//! dahin bleibt der Default [`WarpMode::Instant`] (Bestandsverhalten:
-//! sofortiger Positionswechsel ohne Animation).
+//! Die zeitbasierte Warp-Verdrahtung (4-Phasen-State-Maschine +
+//! `WarpPlan` aus `ragespace_shared::warp`) lebt seit v0.1.6.27
+//! (Prompt 6.8b) in [`crate::net`]; der Default ist [`WarpMode::Timed`],
+//! [`WarpMode::Instant`] bleibt der explizite Opt-out (Sofort-Sprung).
 
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 /// Wie der Server Warps abwickelt (Stufe 6, Prompt 6.0c.1).
 ///
-/// Default ist [`WarpMode::Instant`], damit alle bestehenden Setups und
-/// Tests ohne Verhaltensänderung laufen. [`WarpMode::Timed`] reserviert
-/// die zeitbasierte EVE-Warp-Abwicklung; die Verdrahtung erfolgt mit
-/// Prompt 6.8.
+/// Default ist [`WarpMode::Timed`] (seit v0.1.6.27, Prompt 6.8b): die
+/// 4-Phasen-Warp-Sequenz läuft serverautoritär in [`crate::net`].
+/// [`WarpMode::Instant`] bleibt der explizite Opt-out für Setups, die
+/// den Sofort-Sprung ohne Animations-Fenster wollen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WarpMode {
-    /// Sofortiger Positionswechsel (Bestandsverhalten; Default).
-    #[default]
+    /// Sofortiger Positionswechsel (Bestandsverhalten; expliziter
+    /// Opt-out via `RAGESPACE_WARP_MODE=instant`).
     Instant,
-    /// Zeitbasierte EVE-Warp-Abwicklung (Verdrahtung folgt mit Prompt 6.8).
+    /// Zeitbasierte EVE-Warp-Abwicklung (Default): `WarpToCommand`
+    /// startet die [`WarpRuntime`](crate::warp_runtime::WarpRuntime)
+    /// (Align -> Warp -> Dropout, Telemetrie ~5 Hz, Energie-Abbuchung
+    /// am Gate); `WarpToZone`/`ActivateStargate` bleiben der direkte
+    /// Zonen-Sprung (Zonenwechsel ≠ Deep-Space-Warp).
+    #[default]
     Timed,
 }
 
@@ -48,7 +53,7 @@ impl FromStr for WarpMode {
 
 /// Löst den Warp-Modus aus der Env-Var `RAGESPACE_WARP_MODE` auf.
 ///
-/// `None` (nicht gesetzt) oder leer ⇒ Default [`WarpMode::Instant`];
+/// `None` (nicht gesetzt) oder leer ⇒ Default [`WarpMode::Timed`];
 /// sonst Parsing per [`FromStr`] — ungültige Werte ergeben ein
 /// aussagekräftiges `Err` (fail-fast in `main::load_config`). Bewusst
 /// als reine Funktion (ohne Prozess-Globals) gebaut, damit die
@@ -66,19 +71,17 @@ pub fn resolve_warp_mode(from_env: Option<String>) -> Result<WarpMode, String> {
 mod tests {
     use super::{resolve_warp_mode, WarpMode};
 
-    /// v0.1.6.0 (Prompt 6.0c.1): Default ist überall `Instant` —
-    /// Derive, fehlende Env-Var, leerer und Whitespace-String.
+    /// v0.1.6.27 (Prompt 6.8b): Default ist überall `Timed` (der
+    /// 4-Phasen-Warp ist verdrahtet) — Derive, fehlende Env-Var, leerer
+    /// und Whitespace-String.
     #[test]
-    fn default_ist_instant() {
-        assert_eq!(WarpMode::default(), WarpMode::Instant);
-        assert_eq!(resolve_warp_mode(None), Ok(WarpMode::Instant));
-        assert_eq!(
-            resolve_warp_mode(Some(String::new())),
-            Ok(WarpMode::Instant)
-        );
+    fn default_ist_timed() {
+        assert_eq!(WarpMode::default(), WarpMode::Timed);
+        assert_eq!(resolve_warp_mode(None), Ok(WarpMode::Timed));
+        assert_eq!(resolve_warp_mode(Some(String::new())), Ok(WarpMode::Timed));
         assert_eq!(
             resolve_warp_mode(Some("   ".to_string())),
-            Ok(WarpMode::Instant)
+            Ok(WarpMode::Timed)
         );
     }
 

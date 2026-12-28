@@ -941,6 +941,28 @@ impl CombatWorld {
         self.ships.get(&entity_id).map(|ship| &ship.zone)
     }
 
+    /// v0.1.6.27 (Prompt 6.8): Aktuelle Capacitor-Ladung eines
+    /// Schiffes in GJ - Grundlage der Warp-Eintritts-Kostenpruefung
+    /// (`crate::warp_runtime`). `None` fuer unbekannte/zerstoerte Schiffe.
+    #[must_use]
+    pub fn capacitor_gj(&self, entity_id: EntityId) -> Option<f32> {
+        self.ships.get(&entity_id).map(|ship| ship.capacitor_gj)
+    }
+
+    /// v0.1.6.27 (Prompt 6.8): Buucht `amount_gj` GJ serverautoritaet vom
+    /// Capacitor ab (Warp-Eintritts-Abbuchung beim Gate-Pass, ROADMAP 6.8a).
+    /// `false`, wenn das Schiff unbekannt ist oder die Ladung nicht
+    /// ausreicht - in diesem Fall wird nichts abgebucht (kein Teil-Abzug).
+    pub fn spend_capacitor_gj(&mut self, entity_id: EntityId, amount_gj: f32) -> bool {
+        match self.ships.get_mut(&entity_id) {
+            Some(ship) if ship.capacitor_gj >= amount_gj => {
+                ship.capacitor_gj -= amount_gj;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// v0.5.0 (Prompt 5.1): Warpt ein Schiff in eine Zone **im
     /// eigenen System** (`ClientMessage::WarpToZone`). Server-
     /// autoritative Prüfung gegen den [`GameCatalog`]:

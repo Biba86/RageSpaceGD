@@ -91,6 +91,17 @@
 //! `deepspace`); der `WorldSnapshot`-Broadcast filtert darauf
 //! grid-basiert (`grid_id` + [`is_visible_to`]), Zone/System bleiben
 //! Sicht-Kontext der Payload.
+//!
+//! v0.1.6.27 (Prompt 6.8b): Der serverautoritative 4-Phasen-Warp ist
+//! verdrahtet — [`ClientMessage`] `WarpToCommand`/`AlignToCommand`/
+//! `CancelWarpCommand` starten/brechen pro Client eine
+//! [`WarpRuntime`](crate::warp_runtime::WarpRuntime) ab (Registry im
+//! Tick-Loop); während `Warping`/`Dropout` überschreibt die Runtime den
+//! Flug (statt freier Physik), bucht der Gate-Pass die Eintrittskosten
+//! über die CombatWorld ab und sendet `ServerMessage::WarpTelemetry`
+//! (~5 Hz + Phasenwechsel). `WarpMode::Timed` ist der Produktions-
+//! Default; `WarpToZone`/`ActivateStargate` bleiben der direkte
+//! Zonen-Sprung.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -105,8 +116,8 @@ use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
     decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
-    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, ZoneKind, DEEP_SPACE_GRID_ID,
-    PROTOCOL_ID,
+    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, TargetRef, WarpTelemetryPhase,
+    ZoneKind, DEEP_SPACE_GRID_ID, PROTOCOL_ID,
 };
 
 use ragespace_shared::locales::LocaleCatalog;
@@ -116,6 +127,10 @@ use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_I
 use crate::grid_state::{is_visible_to, GridState};
 use crate::persistence::SharedStore;
 use crate::warp_mode::WarpMode;
+use crate::warp_runtime::{
+    default_warp_profile, dropout_position, resolve_object_target, target_seed, WarpAim,
+    WarpRuntime, WarpRuntimePhase, WarpShipState,
+};
 
 /// Server-Tickrate in Hertz.
 pub const TICK_HZ: u32 = 30;
@@ -195,11 +210,12 @@ pub struct ServerRunConfig {
     /// Produktion: Dateisystem-DB; Integrationstests: `":memory:"`.
     pub world_store: SharedStore,
     /// v0.1.6.0 (Prompt 6.0c.1): Wie der Server Warps abwickelt —
-    /// [`WarpMode::Instant`] (Default, Bestandsverhalten: sofortiger
-    /// Positionswechsel) oder [`WarpMode::Timed`] (zeitbasierte
-    /// EVE-Warp-Abwicklung; Verdrahtung folgt mit Prompt 6.8). Quelle
-    /// der Wahrheit ist die Env-Var `RAGESPACE_WARP_MODE` (siehe
-    /// `main::load_config`); Integrationstests setzen den Modus explizit.
+    /// [`WarpMode::Timed`] (Default seit v0.1.6.27: 4-Phasen-Warp-
+    /// Sequenz mit Telemetrie + Energie-Abbuchung) oder
+    /// [`WarpMode::Instant`] (Bestandsverhalten: sofortiger
+    /// Positionswechsel). Quelle der Wahrheit ist die Env-Var
+    /// `RAGESPACE_WARP_MODE` (siehe `main::load_config`);
+    /// Integrationstests setzen den Modus explizit.
     pub warp_mode: WarpMode,
     /// v0.1.6.24 (User-Bugliste 6): `true` spawnnt beim Welt-Start das
     /// deterministische Default-Asteroidenfeld (6 Platzhalter-Asteroiden
@@ -220,8 +236,12 @@ pub struct ServerRunConfig {
 /// 3. Verbindungs-Events verarbeiten (Logging via `tracing`),
 /// 4. Applikations-Nachrichten verarbeiten (Ping -> Pong, FlightInput
 ///    einsammeln, v0.4.0: UpdateFitting validieren, v0.4.1: Kampf-/
-///    Bergbau-Befehle ausführen, v0.5.0: Warp-/Sprungtor-Befehle),
-///    4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben,
+///    Bergbau-Befehle ausführen, v0.5.0: Warp-/Sprungtor-Befehle,
+///    v0.1.6.27: Warp-Kommandos starten/brechen die Warp-Runtimes),
+///    4b. v0.2.1: 6-DOF-Physik für alle aktiven Schiffe treiben
+///    (Warping/Dropout-Schiffe überspringen — die Runtime steuert sie),
+///    4b-bis. v0.1.6.27: Warp-Runtimes ticken (Flug-Überschreibung,
+///    Energie-Abbuchung am Gate, ~5-Hz-Telemetrie),
 ///    4c. v0.4.1: Kampfschaden-Welt ticken (Capacitor-Aufladung,
 ///    Bergbau), zerstörte Schiffe aus der Physik entfernen,
 ///    4d. v0.2.2/v0.5.0: World-Snapshot (inkl. Asteroiden/Wracks)
@@ -333,7 +353,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         tick_hz = TICK_HZ,
         max_clients = cfg.max_clients,
         // v0.1.6.0 (Prompt 6.0c.1): Aktiver Warp-Modus (Env
-        // `RAGESPACE_WARP_MODE`, Default `Instant`).
+        // `RAGESPACE_WARP_MODE`, Default `Timed` seit v0.1.6.27).
         warp_mode = ?cfg.warp_mode,
         "RageSpace-Server lauscht auf UDP"
     );
@@ -357,6 +377,11 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // eine Kopie des Startschiffs; bei gültigem `UpdateFitting` wird
     // `mass_kg` auf die Effective-Masse gesetzt).
     let mut ship_templates: HashMap<u64, ShipTemplate> = HashMap::new();
+    // v0.1.6.27 (Prompt 6.8b): Warp-Runtimes pro Client (Registry der
+    // 4-Phasen-State-Maschine). Befüllt vom Warp-Command-Handler (nur
+    // `WarpMode::Timed`), pro Tick geticktet (Schritt 4b-bis) und bei
+    // Disconnect/Zerstörung/Abschluss wieder entfernt.
+    let mut warp_runtimes: HashMap<u64, WarpRuntime> = HashMap::new();
     // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
     // HP-Kaskade (Schild -> Panzerung -> Rumpf) und Wrack-/Loot-
     // Container. Die Damage-Autorität ist ausschließlich `apply_damage`
@@ -461,6 +486,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     ship_states.remove(&client_id);
                     ship_templates.remove(&client_id);
                     pending_flight_inputs.remove(&client_id);
+                    // v0.1.6.27 (Prompt 6.8b): Laufende Warps verwerfen.
+                    warp_runtimes.remove(&client_id);
                     // v0.4.1: Kampfschaden-Zustand mitsamt Lock/Bergbau
                     // verwerfen (Wracks bleiben als Welt-Objekte stehen).
                     combat.remove_ship(client_id);
@@ -489,6 +516,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 combat: &mut combat,
                 world_store: &world_store,
                 ship_states: &mut ship_states,
+                warp_runtimes: &mut warp_runtimes,
+                warp_mode: cfg.warp_mode,
             };
             handle_client_messages(&mut server, &positions, &mut ctx);
         }
@@ -501,8 +530,119 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             &ship_templates,
             &cfg.initial_ship,
             &combat,
+            &warp_runtimes,
             TICK_DURATION.as_secs_f32(),
         );
+
+        // 4b-bis) v0.1.6.27 (Prompt 6.8b): Warp-Runtimes ticken — der
+        //         Handler legt sie nur im `WarpMode::Timed` an (im
+        //         Instant-Modus ist die Registry leer, der Loop ein
+        //         No-op). Pro Tick: Flug-Position/-Geschwindigkeit aus
+        //         dem WarpPlan auf die Physik überschreiben (die freie
+        //         Physik wurde in 4b übersprungen), Gate-Pass-Energie
+        //         über die CombatWorld abbuchen und die Telemetrie
+        //         (~5 Hz + Phasenwechsel) an den Besitz-Client senden.
+        //         Abgeschlossene Warps werden verworfen (End-Telemetrie:
+        //         `Done`); scheitert die Energie-Buchung, wird der Warp
+        //         abgebrochen (`Idle`).
+        let now_s = tick as f64 / f64::from(TICK_HZ);
+        let mut finished_warps: Vec<u64> = Vec::new();
+        for (client_id, runtime) in warp_runtimes.iter_mut() {
+            // Physik-Zustand fehlt (Schiff zerstört/getrennt): Runtime
+            // defensiv verwerfen.
+            let ship = match ship_states.get(client_id) {
+                Some(state) => WarpShipState {
+                    position_m: DVec3::from(state.position),
+                    velocity_mps: DVec3::from(state.velocity),
+                    forward: DVec3::from(state.rotation * Vec3::NEG_Z),
+                },
+                None => {
+                    finished_warps.push(*client_id);
+                    continue;
+                }
+            };
+            let outcome = runtime.tick(&ship, now_s);
+            // Flug-Überschreibung: Warping/Dropout steuert den Flug
+            // deterministisch aus dem Plan. f64 -> f32: explizite
+            // Floating-Origin-Konversion (Zwei-Ebenen-Regel).
+            if let (Some(position_m), Some(state)) =
+                (outcome.position_m, ship_states.get_mut(client_id))
+            {
+                state.position = Vec3::new(
+                    position_m.x as f32,
+                    position_m.y as f32,
+                    position_m.z as f32,
+                );
+            }
+            if let (Some(velocity_mps), Some(state)) =
+                (outcome.velocity_mps, ship_states.get_mut(client_id))
+            {
+                state.velocity = Vec3::new(
+                    velocity_mps.x as f32,
+                    velocity_mps.y as f32,
+                    velocity_mps.z as f32,
+                );
+            }
+            // Gate-Pass: Eintrittskosten abbuchen (alles-oder-nichts).
+            // Scheitert die Buchung (Capacitor inzwischen leer), wird der
+            // Warp abgebrochen und dem Client `Idle` gemeldet (
+            // zuverlässig — ein verlorenes Endpaket würde die Client-HUD
+            // in der Warp-Phase gefangen halten).
+            let mut aborted = false;
+            if let Some(charge_gj) = outcome.charge_gj {
+                if !combat.spend_capacitor_gj(*client_id, charge_gj as f32) {
+                    warn!(
+                        client_id,
+                        charge_gj, "Warp-Abbruch: Capacitor reicht nicht mehr für den Gate-Pass"
+                    );
+                    runtime.cancel();
+                    aborted = true;
+                }
+            }
+            if aborted {
+                send_warp_telemetry(
+                    &mut server,
+                    *client_id,
+                    &ServerMessage::WarpTelemetry {
+                        phase: WarpTelemetryPhase::Idle,
+                        speed_mps: 0.0,
+                        remaining_m: 0.0,
+                        progress: 0.0,
+                    },
+                    true,
+                );
+            } else if let Some(snapshot) = outcome.telemetry {
+                send_warp_telemetry(
+                    &mut server,
+                    *client_id,
+                    &ServerMessage::WarpTelemetry {
+                        phase: snapshot.phase,
+                        speed_mps: snapshot.speed_mps,
+                        remaining_m: snapshot.remaining_m,
+                        progress: snapshot.progress,
+                    },
+                    false,
+                );
+            }
+            if outcome.finished {
+                // End-Telemetrie (`Done`) senden und die Runtime verwerfen.
+                send_warp_telemetry(
+                    &mut server,
+                    *client_id,
+                    &ServerMessage::WarpTelemetry {
+                        phase: WarpTelemetryPhase::Done,
+                        speed_mps: 0.0,
+                        remaining_m: 0.0,
+                        progress: 1.0,
+                    },
+                    true,
+                );
+                finished_warps.push(*client_id);
+            }
+        }
+        for client_id in finished_warps {
+            warp_runtimes.remove(&client_id);
+        }
 
         // 4c) v0.4.1 (Prompt 4.2): Kampfschaden-Welt ticken —
         //     Capacitor-Aufladung, Bergbau-Schaden, erschöpfte
@@ -514,6 +654,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             ship_states.remove(&destroyed_id);
             ship_templates.remove(&destroyed_id);
             pending_flight_inputs.remove(&destroyed_id);
+            // v0.1.6.27 (Prompt 6.8b): Laufende Warps verwerfen.
+            warp_runtimes.remove(&destroyed_id);
             info!(
                 entity_id = destroyed_id,
                 "Schiff zerstört – Wrack als Welt-Objekt stehen lassen"
@@ -715,6 +857,14 @@ struct MessageContext<'a> {
     /// v0.5.1 (Prompt 5.2): SQLite-Store der Server-Welt — jedes
     /// gültige `UpdateFitting` wird auf dem Spielerkonto gespeichert.
     world_store: &'a SharedStore,
+    /// v0.1.6.27 (Prompt 6.8b): Warp-Runtimes pro Client (Registry der
+    /// 4-Phasen-State-Maschine); `WarpToCommand`/`AlignToCommand`
+    /// starten, `CancelWarpCommand` bricht ab (nur im `Timed`-Modus).
+    warp_runtimes: &'a mut HashMap<u64, WarpRuntime>,
+    /// v0.1.6.27 (Prompt 6.8b): Aktiver Warp-Modus (Kopie — [`WarpMode`]
+    /// ist `Copy`); der Kommando-Handler verzweigt danach zwischen der
+    /// 4-Phasen-Runtime und dem Sofort-Sprung (Bestandsverhalten).
+    warp_mode: WarpMode,
 }
 
 /// v0.4.1 (Prompt 4.2): Baut die Positions-Map (Entity-ID ->
@@ -755,6 +905,34 @@ fn send_warp_result(server: &mut RenetServer, client_id: u64, result: &ServerMes
         }
         Err(err) => {
             error!(client_id, %err, "WarpResult konnte nicht codiert werden");
+        }
+    }
+}
+
+/// v0.1.6.27 (Prompt 6.8b): Codiert eine [`ServerMessage::WarpTelemetry`]
+/// und sendet sie an den Client. Routine-Telemetrie (~5 Hz) läuft
+/// unzuverlässig ungeordnet — eine zustandsbehaftete Momentaufnahme, ein
+/// verlorenes Paket wird vom nächsten überholt (gleiches Muster wie der
+/// `WorldSnapshot`-Broadcast, aber gerichtet). End-Zustände (`Done`/
+/// `Idle` nach Abbruch) laufen zuverlässig sortiert: ein verlorenes
+/// Endpaket würde die Client-HUD in der Warp-Phase gefangen halten.
+fn send_warp_telemetry(
+    server: &mut RenetServer,
+    client_id: u64,
+    telemetry: &ServerMessage,
+    reliable: bool,
+) {
+    let channel = if reliable {
+        DefaultChannel::ReliableOrdered
+    } else {
+        DefaultChannel::Unreliable
+    };
+    match encode(telemetry) {
+        Ok(bytes) => {
+            server.send_message(client_id, channel, bytes);
+        }
+        Err(err) => {
+            error!(client_id, %err, "WarpTelemetry konnte nicht codiert werden");
         }
     }
 }
@@ -1081,6 +1259,10 @@ fn handle_raw_message(
                     if let Some(state) = ctx.ship_states.get_mut(&client_id) {
                         *state = ShipPhysicsState::new();
                     }
+                    // v0.1.6.27 (Prompt 6.8b): Ein Zonen-Sprung ist kein
+                    // Deep-Space-Warp — eine laufende Warp-Runtime wird
+                    // verworfen (Physik steht im Ruhezustand).
+                    ctx.warp_runtimes.remove(&client_id);
                     debug!(
                         client_id,
                         zone_id,
@@ -1115,6 +1297,9 @@ fn handle_raw_message(
                     if let Some(state) = ctx.ship_states.get_mut(&client_id) {
                         *state = ShipPhysicsState::new();
                     }
+                    // v0.1.6.27 (Prompt 6.8b): Systemwechsel bricht eine
+                    // laufende Warp-Runtime ab (Physik steht im Ruhezustand).
+                    ctx.warp_runtimes.remove(&client_id);
                     debug!(
                         client_id,
                         gate_id,
@@ -1151,18 +1336,204 @@ fn handle_raw_message(
             let result = handle_hangar_transfer(ctx, client_id, &item_id, quantity, to_hangar);
             send_hangar_result(server, client_id, &result);
         }
-        Ok(
-            ClientMessage::WarpToCommand { .. }
-            | ClientMessage::AlignToCommand { .. }
-            | ClientMessage::CancelWarpCommand,
-        ) => {
-            // v0.1.6.26 (Prompt 6.8, Increment 1 / A2): Warp-Runtime-Stub.
-            // Die Verarbeitung des 4-Phasen-Warps (Align-Prüfung, Ticking,
-            // Broadcast, Energie-Abzug) folgt in A3/A4; das Skeleton-Modul
-            // `warp_runtime` ist bereits angelegt.
+        Ok(ClientMessage::WarpToCommand { target }) => {
+            // v0.1.6.27 (Prompt 6.8b): Warp-Kommando — im `Timed`-Modus
+            // startet es die Warp-Runtime (Align -> Warp -> Dropout), im
+            // `Instant`-Modus springt das Schiff sofort an den
+            // deterministischen Streu-Punkt (siehe `handle_warp_command`).
+            let result = handle_warp_command(ctx, client_id, target, true);
+            send_warp_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::AlignToCommand { target }) => {
+            // v0.1.6.27 (Prompt 6.8b): Align-Manöver ohne Auto-Warp — die
+            // Runtime peilt das Ziel an, warpt aber nicht automatisch.
+            let result = handle_warp_command(ctx, client_id, target, false);
+            send_warp_result(server, client_id, &result);
+        }
+        Ok(ClientMessage::CancelWarpCommand) => {
+            // v0.1.6.27 (Prompt 6.8b): Aktiven Warp abbrechen (idempotent —
+            // auch ohne aktive Runtime eine bejahende Antwort, wie beim
+            // Bergbau-Stopp).
+            ctx.warp_runtimes.remove(&client_id);
+            debug!(client_id, "Warp abgebrochen (CancelWarpCommand)");
+            send_warp_result(
+                server,
+                client_id,
+                &ServerMessage::WarpResult {
+                    ok: true,
+                    error: None,
+                },
+            );
         }
         Err(err) => {
             warn!(client_id, %err, "ungültige ClientMessage-Bytes empfangen");
+        }
+    }
+}
+
+/// v0.1.6.27 (Prompt 6.8b): Verarbeitet die Warp-Kommandos
+/// (`WarpToCommand`/`AlignToCommand`) serverautoritär und liefert die
+/// `WarpResult`-Antwort zurück (das Senden übernimmt der Caller —
+/// gleiches Muster wie [`handle_hangar_transfer`]).
+///
+/// [`WarpMode::Instant`]: sofortiger Sprung an den deterministischen
+/// Dropout-Streu-Punkt (Kugel um das Ziel, Radius
+/// `DROPOUT_SCATTER_RADIUS_M`), Physik danach im Ruhezustand — keine
+/// Runtime, keine Energie-Abbuchung.
+///
+/// [`WarpMode::Timed`]: (1) ein laufender Warp in Phase
+/// `Warping`/`Dropout` wird nicht überschrieben (erst `CancelWarpCommand`
+/// oder Abschluss); (2) Ziel-Auflösung via [`resolve_warp_aim`]; (3)
+/// [`WarpRuntime::start`] prüft Mindest-Warprdistanz und — bei
+/// `auto_warp` — die Eintrittskosten gegen den Capacitor. Bei einer
+/// Ablehnung bleibt kein Registry-Eintrag zurück.
+fn handle_warp_command(
+    ctx: &mut MessageContext<'_>,
+    client_id: EntityId,
+    target: TargetRef,
+    auto_warp: bool,
+) -> ServerMessage {
+    // Zweig Instant: sofortiger Positionswechsel (Bestandsverhalten).
+    if ctx.warp_mode == WarpMode::Instant {
+        if !auto_warp {
+            return ServerMessage::WarpResult {
+                ok: false,
+                error: Some(
+                    "Align-Manöver erfordert WarpMode::Timed (Instant-Modus: kein Align-Fenster)"
+                        .to_string(),
+                ),
+            };
+        }
+        let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
+            return warp_target_missing(&target);
+        };
+        let scatter_m = dropout_position(
+            target_seed(&target),
+            aim.target_position_m,
+            aim.exclusion_radius_m,
+        );
+        if let Some(state) = ctx.ship_states.get_mut(&client_id) {
+            *state = ShipPhysicsState::new();
+            // f64 -> f32: explizite Floating-Origin-Konversion
+            // (Zwei-Ebenen-Regel); Ruhezustand aus `ShipPhysicsState::new()`.
+            state.position = Vec3::new(scatter_m.x as f32, scatter_m.y as f32, scatter_m.z as f32);
+        }
+        debug!(
+            client_id,
+            ?target,
+            "Instant-Warp: Sprung an den deterministischen Streu-Punkt"
+        );
+        return ServerMessage::WarpResult {
+            ok: true,
+            error: None,
+        };
+    }
+
+    // Zweig Timed: 4-Phasen-Runtime starten.
+    // 1) Laufender Warp in Flug-Phase: erst abbrechen oder abwarten.
+    let busy = matches!(
+        ctx.warp_runtimes.get(&client_id).map(WarpRuntime::phase),
+        Some(WarpRuntimePhase::Warping(_)) | Some(WarpRuntimePhase::Dropout)
+    );
+    if busy {
+        return ServerMessage::WarpResult {
+            ok: false,
+            error: Some(
+                "Warp läuft bereits — erst CancelWarpCommand senden oder Abschluss abwarten"
+                    .to_string(),
+            ),
+        };
+    }
+    // 2) Ziel-Auflösung (Katalog bzw. Physik-States).
+    let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
+        return warp_target_missing(&target);
+    };
+    // 3) Eigenen Physik-Zustand + Capacitorstand lesen.
+    let ship_position_m = match ctx.ship_states.get(&client_id) {
+        Some(state) => DVec3::from(state.position),
+        None => {
+            return ServerMessage::WarpResult {
+                ok: false,
+                error: Some("Eigenes Schiff fehlt in der Physik-Registry".to_string()),
+            }
+        }
+    };
+    let capacitor_gj = ctx.combat.capacitor_gj(client_id).map_or(0.0, f64::from);
+    // Start prüfen + Runtime (ein-)legen; bei Ablehnung den Registry-
+    // Eintrag wieder entfernen (keine Zombie-Runtimes).
+    let started = {
+        let runtime = ctx.warp_runtimes.entry(client_id).or_default();
+        runtime.start(
+            default_warp_profile(),
+            // Clone: `start` besitzt das TargetRef; die zwei `debug!`-Aufrufe
+            // darunter loggen es noch (Ablehnungs- *und* Erfolgs-Pfad).
+            target.clone(),
+            aim,
+            ship_position_m,
+            capacitor_gj,
+            auto_warp,
+        )
+    };
+    if let Err(err) = started {
+        ctx.warp_runtimes.remove(&client_id);
+        debug!(
+            client_id,
+            ?target, error = %err.message(), "Warp-Start abgelehnt"
+        );
+        return ServerMessage::WarpResult {
+            ok: false,
+            error: Some(err.message()),
+        };
+    }
+    debug!(
+        client_id,
+        ?target,
+        auto_warp,
+        "Warp-Runtime gestartet (Phase Aligning)"
+    );
+    ServerMessage::WarpResult {
+        ok: true,
+        error: None,
+    }
+}
+
+/// v0.1.6.27 (Prompt 6.8b): Einheitliche Ablehnung, wenn ein Warp-Ziel
+/// nicht aufgelöst werden kann (Objekt außerhalb des aktuellen Systems
+/// bzw. Entity nicht in der Physik-Registry).
+fn warp_target_missing(target: &TargetRef) -> ServerMessage {
+    ServerMessage::WarpResult {
+        ok: false,
+        error: Some(format!("Warp-Ziel '{target:?}' nicht gefunden")),
+    }
+}
+
+/// v0.1.6.27 (Prompt 6.8b): Löst ein Warp-Ziel in [`WarpAim`] auf.
+///
+/// [`TargetRef::Object`]: Katalog des Systems, in dem das Schiff gerade
+/// steht (authoritative Zone via [`CombatWorld::ship_zone`], Fallback
+/// Startzone). [`TargetRef::Entity`]: Position aus den Physik-States,
+/// Exklusionsradius `0.0` (Schiffe haben keinen Standoff-Radius).
+fn resolve_warp_aim(
+    ctx: &MessageContext<'_>,
+    client_id: EntityId,
+    target: &TargetRef,
+) -> Option<WarpAim> {
+    match target {
+        TargetRef::Object(_) => {
+            let system_id = ctx
+                .combat
+                .ship_zone(client_id)
+                .map(|zone| zone.system_id.clone())
+                .unwrap_or_else(|| DEFAULT_SYSTEM_ID.to_string());
+            let system = ctx.catalog.system(&system_id)?;
+            resolve_object_target(&system.space_objects, target)
+        }
+        TargetRef::Entity(entity_id) => {
+            let state = ctx.ship_states.get(entity_id)?;
+            Some(WarpAim {
+                target_position_m: DVec3::from(state.position),
+                exclusion_radius_m: 0.0,
+            })
         }
     }
 }
@@ -1348,16 +1719,34 @@ fn handle_hangar_transfer(
 /// Multiplikator ([`CombatWorld::cruise_speed_multiplier`]); der Boost
 /// hebt das Geschwindigkeitslimit in `step_ship_physics` (kein extra
 /// Schub). Unbekannte Schiffe erhalten den Neutralwert `1.0`.
+///
+/// v0.1.6.27 (Prompt 6.8b): `warped` trägt die Registry der
+/// Warp-Runtimes — Schiffe in Phase `Warping`/`Dropout` werden
+/// übersprungen (die Runtime steuert ihren Flug deterministisch aus dem
+/// WarpPlan, siehe Schritt 4b-bis im Tick-Loop).
 fn step_all_ship_physics(
     ship_states: &mut HashMap<u64, ShipPhysicsState>,
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
     ship_templates: &HashMap<u64, ShipTemplate>,
     default_template: &ShipTemplate,
     combat: &CombatWorld,
+    warped: &HashMap<u64, WarpRuntime>,
     dt: f32,
 ) {
     for (client_id, state) in ship_states.iter_mut() {
         let input = pending_flight_inputs.remove(client_id).unwrap_or_default();
+        // v0.1.6.27 (Prompt 6.8b): Während Warping/Dropout steuert die
+        // Warp-Runtime den Flug (Position/Geschwindigkeit werden pro Tick
+        // aus dem WarpPlan überschrieben — Schritt 4b-bis); die freie
+        // Physik läuft für diese Schiffe nicht und der Input wird
+        // verworfen. Im Aligning manövrieren Schiffe weiter frei.
+        let runtime_drives_flight = matches!(
+            warped.get(client_id).map(WarpRuntime::phase),
+            Some(WarpRuntimePhase::Warping(_)) | Some(WarpRuntimePhase::Dropout)
+        );
+        if runtime_drives_flight {
+            continue;
+        }
         let template = ship_templates.get(client_id).unwrap_or(default_template);
         let speed_multiplier = combat.cruise_speed_multiplier(*client_id);
         step_ship_physics(state, template, &input, dt, speed_multiplier);
@@ -1652,10 +2041,10 @@ mod tests {
             default_asteroid_field: true,
         };
         assert_eq!(cfg.warp_mode, WarpMode::Timed);
-        // Ohne Env-Var bleibt der Default (Bestandsverhalten).
+        // Ohne Env-Var bleibt der Default (seit v0.1.6.27: `Timed`).
         assert_eq!(
             crate::warp_mode::resolve_warp_mode(None).expect("Default muss auflösbar sein"),
-            WarpMode::Instant
+            WarpMode::Timed
         );
     }
 
@@ -1687,13 +2076,24 @@ mod tests {
         // v0.1.5.6 (Prompt 5.7): Leere CombatWorld — beide Test-Schiffe
         // sind dort nicht registriert und erhalten den Neutral-Multiplikator.
         let combat = CombatWorld::new();
+        // v0.1.6.27 (Prompt 6.8b): Leere Warp-Runtime-Registry — kein
+        // Test-Schiff wird von der Runtime getickt.
+        let warped: HashMap<u64, WarpRuntime> = HashMap::new();
 
         for _ in 0..ticks {
             // Wie ein echter Client, der den Input jeden Tick sendet
             // (pro Tick gewinnt der letzte Wert).
             pending.insert(1, input);
             pending.insert(2, input);
-            step_all_ship_physics(&mut states, &mut pending, &templates, &base, &combat, dt);
+            step_all_ship_physics(
+                &mut states,
+                &mut pending,
+                &templates,
+                &base,
+                &combat,
+                &warped,
+                dt,
+            );
         }
 
         let light = states[&1].position.z;
@@ -1727,6 +2127,10 @@ mod tests {
         ship_states: HashMap<u64, ShipPhysicsState>,
         /// v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB pro Harness.
         world_store: SharedStore,
+        /// v0.1.6.27 (Prompt 6.8b): Warp-Runtime-Registry (pro Client).
+        warp_runtimes: HashMap<u64, WarpRuntime>,
+        /// v0.1.6.27 (Prompt 6.8b): Aktiver Warp-Modus des Harness.
+        warp_mode: WarpMode,
     }
 
     impl WarpRig {
@@ -1750,6 +2154,10 @@ mod tests {
                 ship_states: HashMap::new(),
                 // v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB.
                 world_store: test_world_store(),
+                // v0.1.6.27 (Prompt 6.8b): Leere Runtime-Registry; Modus
+                // Default `Timed` (Produktions-Default seit v0.1.6.27).
+                warp_runtimes: HashMap::new(),
+                warp_mode: WarpMode::Timed,
             };
             // Spielerkonto des Harness-Clients anlegen — wie der echte
             // Run-Loop beim Client-Connect (`ensure_player`), damit ein
@@ -1780,6 +2188,9 @@ mod tests {
                 combat: &mut self.combat,
                 world_store: &self.world_store,
                 ship_states: &mut self.ship_states,
+                // v0.1.6.27 (Prompt 6.8b): Warp-Runtime-Registry + Modus.
+                warp_runtimes: &mut self.warp_runtimes,
+                warp_mode: self.warp_mode,
             };
             handle_raw_message(&mut self.server, 7, &raw, &positions, &mut ctx);
         }
@@ -1851,6 +2262,140 @@ mod tests {
             Some(ZoneLocation::start_zone()),
             "Rück-Sprung muss in die Startzone führen"
         );
+    }
+
+    // =================================================================
+    // v0.1.6.27 (Prompt 6.8b): Warp-Kommando-Verdrahtung — `Timed`-Modus
+    // startet/bricht die Warp-Runtime ab, `Instant`-Modus springt sofort
+    // an den deterministischen Streu-Punkt (keine Runtime).
+    // =================================================================
+
+    /// `WarpToCommand` im `Timed`-Modus: startet die Runtime in Phase
+    /// `Aligning` (kein Sofort-Teleport — Position bleibt unangetastet,
+    /// Energie wird erst am Gate-Pass abgebucht), `CancelWarpCommand`
+    /// entfernt sie wieder (idempotent).
+    #[test]
+    fn warp_command_timed_startet_runtime_und_cancel_bricht_ab() {
+        let mut rig = WarpRig::new();
+        // Ziel-Schiff 8 registrieren (Entity-Ziele werden aus den
+        // Physik-States aufgelöst).
+        rig.ship_states.insert(8, ShipPhysicsState::new());
+        rig.ship_states
+            .get_mut(&8)
+            .expect("Ziel-Schiff muss registriert sein")
+            .position = Vec3::new(0.0, 0.0, -1_000_000.0);
+
+        let capacitor_before = rig.combat.capacitor_gj(7);
+        rig.send(&ClientMessage::WarpToCommand {
+            target: TargetRef::Entity(8),
+        });
+
+        // Runtime gestartet (Phase Aligning) — Position/Velocity des
+        // eigenen Schiffs unangetastet, Capacitor noch nicht angefasst.
+        assert_eq!(
+            rig.warp_runtimes.get(&7).map(WarpRuntime::phase),
+            Some(WarpRuntimePhase::Aligning),
+            "WarpToCommand (Timed) muss die Runtime starten"
+        );
+        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+        assert_eq!(rig.combat.capacitor_gj(7), capacitor_before);
+
+        // Cancel entfernt die Runtime; ein zweites Cancel ist ein No-op.
+        rig.send(&ClientMessage::CancelWarpCommand);
+        assert!(rig.warp_runtimes.is_empty());
+        rig.send(&ClientMessage::CancelWarpCommand);
+        assert!(rig.warp_runtimes.is_empty());
+    }
+
+    /// `AlignToCommand` startet die Runtime **ohne** Auto-Warp — keine
+    /// Energie-Prüfung beim Start (der Abzug erfolgt erst am Gate-Pass
+    /// nach erreichter Ausrichtung).
+    #[test]
+    fn warp_command_align_to_startet_ohne_auto_warp() {
+        let mut rig = WarpRig::new();
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Object("sol_alpha_p1".into()),
+        });
+        assert_eq!(
+            rig.warp_runtimes.get(&7).map(WarpRuntime::phase),
+            Some(WarpRuntimePhase::Aligning)
+        );
+        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+    }
+
+    /// `Instant`-Modus: `WarpToCommand` springt sofort an den
+    /// deterministischen Streu-Punkt (gleiche Berechnung wie der
+    /// Handler), legt keine Runtime an und lässt die Physik im
+    /// Ruhezustand enden. `AlignToCommand` wird im Instant-Modus
+    /// abgelehnt (kein Align-Fenster).
+    #[test]
+    fn warp_command_instant_modus_springt_sofort_an_streu_punkt() {
+        let mut rig = WarpRig::new();
+        rig.warp_mode = WarpMode::Instant;
+
+        let target = TargetRef::Object("sol_alpha_p1".into());
+        // Erwartung: dieselbe Ziel-Auflösung + Streuung wie der Handler.
+        let aim = resolve_object_target(
+            &rig.catalog
+                .system("sol_alpha")
+                .expect("sol_alpha muss im Katalog sein")
+                .space_objects,
+            &target,
+        )
+        .expect("sol_alpha_p1 muss auflösbar sein");
+        let expected = dropout_position(
+            target_seed(&target),
+            aim.target_position_m,
+            aim.exclusion_radius_m,
+        );
+
+        rig.send(&ClientMessage::WarpToCommand { target });
+        assert!(
+            rig.warp_runtimes.is_empty(),
+            "Instant-Modus darf keine Runtime anlegen"
+        );
+        let position = rig.ship_states[&7].position;
+        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+        assert!(
+            (position - expected_v3).length() < 0.5,
+            "Sprung muss an den Streu-Punkt führen: {position} vs {expected_v3}"
+        );
+        assert_eq!(
+            rig.ship_states[&7].velocity,
+            Vec3::ZERO,
+            "Physik endet nach dem Instant-Warp im Ruhezustand"
+        );
+
+        // AlignToCommand im Instant-Modus: Ablehnung, Position bleibt.
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+        });
+        assert!(rig.warp_runtimes.is_empty());
+        assert_eq!(rig.ship_states[&7].position, position);
+    }
+
+    /// Ablehnungs-Pfade: Unbekanntes Objekt-Ziel und die eigene Position
+    /// als Entity-Ziel (Distanz 0) hinterlassen weder einen Runtime-
+    /// Eintrag noch verändern sie die Physik.
+    #[test]
+    fn warp_command_lehnt_unbekanntes_ziel_und_eigene_position_ab() {
+        let mut rig = WarpRig::new();
+
+        // Unbekanntes Objekt: Ziel-Auflösung schlägt fehl -> keine
+        // Runtime, Position unangetastet.
+        rig.send(&ClientMessage::WarpToCommand {
+            target: TargetRef::Object("gibts_nicht".into()),
+        });
+        assert!(rig.warp_runtimes.is_empty());
+        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+
+        // Eigene Position als Entity-Ziel: Distanz 0 -> TargetTooClose;
+        // der Runtime-Eintrag wird wieder entfernt (keine Zombie-Runtime).
+        rig.send(&ClientMessage::WarpToCommand {
+            target: TargetRef::Entity(7),
+        });
+        assert!(rig.warp_runtimes.is_empty());
+        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
     }
 
     /// v0.1.5.6 (Prompt 5.7): `ToggleCruise` fließt über den Message-

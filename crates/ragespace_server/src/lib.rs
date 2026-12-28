@@ -35,10 +35,12 @@
 //! `GET /api/world/hangar`).
 //!
 //! v0.1.6.0 (Prompt 6.0c.1): Das Modul [`warp_mode`] trägt die
-//! Server-Konfiguration [`warp_mode::WarpMode`] (Default `Instant`,
-//! Env-Override `RAGESPACE_WARP_MODE`); die zeitbasierte Warp-
-//! Verdrahtung (EVE-Warp-Mathematik aus `ragespace_shared::warp`)
-//! folgt mit Prompt 6.8.
+//! Server-Konfiguration [`warp_mode::WarpMode`] (Default `Timed` seit
+//! v0.1.6.27, Env-Override `RAGESPACE_WARP_MODE`).
+//! v0.1.6.27 (Prompt 6.8b): [`warp_runtime`] ist vollständig verdrahtet
+//! — 4-Phasen-State-Maschine, Energie-Abbuchung und ~5-Hz-Telemetrie
+//! laufen in [`net`]; die EVE-Warp-Mathematik stammt aus
+//! `ragespace_shared::warp` (`WarpPlan`).
 //!
 //! v0.1.6.6 (Prompt 6.4a): Das Modul [`grid_state`] trägt die
 //! objekt-abgeleitete Grid-Zuordnung zur Laufzeit
@@ -47,9 +49,12 @@
 //! Vor-Tick-Grid und DeepSpace-Fallback; es ist die AOI-Basis des
 //! grid-gefilterten `WorldSnapshot`-Broadcasts in [`net`].
 //!
-//! v0.1.6.26 (Prompt 6.8): Das Modul [`warp_runtime`] traegt die
-//! server-authoritative Warp-Runtime (4-Phasen-Warp) — Skeleton in
-//! Increment 1 (A2); Phasen-Ticking und Energie-Abzug folgen in A3/A4.
+//! v0.1.6.26 (Prompt 6.8): Das Modul [`warp_runtime`] trägt die
+//! server-authoritative Warp-Runtime (4-Phasen-Warp: Align -> Warp ->
+//! Dropout, deterministischer Streu-Punkt, Telemetrie-Snapshots).
+//! v0.1.6.27 (Prompt 6.8b) verdrahtet sie in [`net`]: Registry pro
+//! Client, Flug-Ueberschreibung im Tick-Loop, Energie-Abbuchung über
+//! die Kampf-Schaden-Welt und ~5-Hz-Telemetrie-Broadcast.
 
 pub mod admin;
 pub mod combat;
