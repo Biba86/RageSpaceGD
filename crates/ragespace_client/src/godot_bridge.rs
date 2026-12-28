@@ -44,6 +44,11 @@
 //!   v0.1.6.3 (Prompt 6.1a.2): `get_space_objects()` (alle SpaceObjects
 //!   des Katalogs als VarArray aus Dictionaries — Key-Schema und
 //!   Projektion siehe [`crate::space_bridge`]).
+//!   v0.1.6.28 (Prompt 6.8c): `warp_to_target(entity_id)`,
+//!   `warp_to_object(object_id)`, `align_to_target(entity_id)`,
+//!   `align_to_object(object_id)` und `cancel_warp()` (server-
+//!   autoritischer 4-Phasen-Warp; Phase via Signal
+//!   `warp_telemetry_received`, Fehler via `warp_result_received`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -62,7 +67,7 @@ use godot::prelude::*;
 
 use ragespace_shared::{
     AsteroidSnapshot, GameCatalog, ModuleKind, ServerMessage, ShipFitting, ShipSnapshot, SlotType,
-    WreckSnapshot,
+    TargetRef, WarpTelemetryPhase, WreckSnapshot,
 };
 
 use crate::net::NetClient;
@@ -229,6 +234,21 @@ impl NetworkNode {
     /// v0.5.0 (Prompt 5.1) — Datenquelle für Warp-/Sprungtor-Feedback.
     #[signal]
     fn warp_result_received(success: bool, message: String);
+
+    /// Signal: Telemetrie-Snapshot des serverautoritären 4-Phasen-Warps
+    /// (`ServerMessage::WarpTelemetry`, Routine ~5 Hz unzuverlässig,
+    /// Endzustände zuverlässig).
+    ///
+    /// `phase` ist der Kleinbuchstaben-Name der Wire-Phase — eine von
+    /// `idle`/`aligning`/`accelerating`/`cruising`/`decelerating`/
+    /// `dropout`/`done`; `speed_mps` das aktuelle Tempo (m/s, f64),
+    /// `remaining_m` die Restdistanz zum Streu-Punkt (m, f64) und
+    /// `progress` der Fortschritt des Plans in [0, 1]. v0.1.6.28
+    /// (Prompt 6.8c) — Datenquelle für `warp_hud.gd` + `warp_fx.gd`;
+    /// Fehler (z. B. Align-Verletzung, Exklusions-Sphäre, Kosten) kommen
+    /// weiterhin über `warp_result_received`.
+    #[signal]
+    fn warp_telemetry_received(phase: String, speed_mps: f64, remaining_m: f64, progress: f64);
 
     /// Signal: Server-Antwort auf [`NetworkNode::send_hangar_transfer`]
     /// (`ServerMessage::HangarResult`).
@@ -454,6 +474,81 @@ impl NetworkNode {
         client.send_activate_stargate(&gate_id).is_ok()
     }
 
+    /// v0.1.6.28 (Prompt 6.8c): Warp zu einer Entität
+    /// (`ClientMessage::WarpToCommand`, zuverlässiger Channel).
+    ///
+    /// `entity_id` ist die serverseitige Entity-ID des Ziel-Schiffs/-
+    /// Asteroiden/-Wracks. Der Server löst das Ziel autoritär auf und
+    /// läuft den 4-Phasen-Warp in `warp_runtime` — Phase via
+    /// [`NetworkNode::warp_telemetry_received`], Fehler via
+    /// [`NetworkNode::warp_result_received`]. `false` = nicht verbunden
+    /// oder Encode-Fehler. Die client-gewählte Warp-Reichweite bleibt
+    /// bewusst client-seitig (HUD-Warnung) — das Wire-Protokoll trägt
+    /// kein Range-Feld.
+    #[func]
+    pub fn warp_to_target(&mut self, entity_id: i64) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_warp_to_target(TargetRef::Entity(entity_id as u64))
+            .is_ok()
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Warp zu einem Space-Object
+    /// (`ClientMessage::WarpToCommand`, zuverlässiger Channel) —
+    /// `object_id` ist die Katalog-ID (z. B. `"station_sol_alpha_1"`).
+    /// Siehe [`NetworkNode::warp_to_target`].
+    #[func]
+    pub fn warp_to_object(&mut self, object_id: String) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_warp_to_target(TargetRef::Object(object_id))
+            .is_ok()
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Eigenständiges Align-Manöver zu einer
+    /// Entität (`ClientMessage::AlignToCommand`, zuverlässiger Channel) —
+    /// ohne Warp-Auslösung; der Server fliegt die Zielpeilung an.
+    /// Siehe [`NetworkNode::warp_to_target`].
+    #[func]
+    pub fn align_to_target(&mut self, entity_id: i64) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_align_to_target(TargetRef::Entity(entity_id as u64))
+            .is_ok()
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Eigenständiges Align-Manöver zu einem
+    /// Space-Object (`ClientMessage::AlignToCommand`, zuverlässiger
+    /// Channel). Siehe [`NetworkNode::warp_to_object`].
+    #[func]
+    pub fn align_to_object(&mut self, object_id: String) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_align_to_target(TargetRef::Object(object_id))
+            .is_ok()
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Laufenden Warp abbrechen
+    /// (`ClientMessage::CancelWarpCommand`, zuverlässiger Channel).
+    /// Idempotent beim Server (kein laufender Warp = No-op); der
+    /// Abbruch endet mit zuverlässiger `Idle`-Telemetrie. `false` =
+    /// nicht verbunden oder Encode-Fehler.
+    #[func]
+    pub fn cancel_warp(&mut self) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client.send_cancel_warp().is_ok()
+    }
+
     /// v0.5.2 (Prompt 5.3): Bußt Waren zwischen Laderaum und dem Hangar
     /// der Raumstation-Zone um (`ClientMessage::HangarTransfer`,
     /// zuverlässiger Channel).
@@ -659,6 +754,7 @@ impl INode for NetworkNode {
             combat_results,
             warp_results,
             hangar_results,
+            warp_telemetry,
         ) = {
             let Some(client) = &mut self.client else {
                 return; // Noch kein Verbindungsversuch — nichts zu tun.
@@ -688,6 +784,10 @@ impl INode for NetworkNode {
             let mut combat_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut warp_results: Vec<(bool, Option<String>)> = Vec::new();
             let mut hangar_results: Vec<(bool, Option<String>)> = Vec::new();
+            // v0.1.6.28 (Prompt 6.8c): Warp-Telemetrie-Snapshots (~5 Hz)
+            // aus der Queue leeren; der Block unten emittiert sie als
+            // `warp_telemetry_received` an GDScript (Warp-HUD + Warp-FX).
+            let mut warp_telemetry: Vec<(WarpTelemetryPhase, f64, f64, f64)> = Vec::new();
             if update_ok {
                 // v0.1.6.6 (Prompt 6.4a): Snapshot trägt zusätzlich den
                 // Grid-Kontext (grid_id) mit — der Broadcast ist
@@ -730,6 +830,17 @@ impl INode for NetworkNode {
                 {
                     hangar_results.push((ok, error));
                 }
+                // v0.1.6.28 (Prompt 6.8c): Warp-Telemetrie aus der Queue
+                // leeren (Warp-HUD + Warp-FX).
+                while let Some(ServerMessage::WarpTelemetry {
+                    phase,
+                    speed_mps,
+                    remaining_m,
+                    progress,
+                }) = client.recv_warp_telemetry()
+                {
+                    warp_telemetry.push((phase, speed_mps, remaining_m, progress));
+                }
             }
 
             (
@@ -740,6 +851,7 @@ impl INode for NetworkNode {
                 combat_results,
                 warp_results,
                 hangar_results,
+                warp_telemetry,
             )
         };
 
@@ -806,6 +918,16 @@ impl INode for NetworkNode {
             self.signals()
                 .hangar_result_received()
                 .emit(ok, error.unwrap_or_default());
+        }
+        // v0.1.6.28 (Prompt 6.8c): Warp-Telemetrie an GDScript — Phase
+        // als stabiler Kleinbuchstaben-Name, Werte als f64.
+        for (phase, speed_mps, remaining_m, progress) in warp_telemetry {
+            self.signals().warp_telemetry_received().emit(
+                warp_phase_name(phase).to_string(),
+                speed_mps,
+                remaining_m,
+                progress,
+            );
         }
     }
 }
@@ -1060,9 +1182,25 @@ fn packed_to_strings(arr: &PackedStringArray) -> Vec<String> {
         .collect()
 }
 
+/// v0.1.6.28 (Prompt 6.8c): Mappt die Wire-Phase
+/// ([`WarpTelemetryPhase`]) auf einen stabilen Kleinbuchstaben-Namen für
+/// GDScript (`warp_hud.gd` / `warp_fx.gd` matchen diese Strings; das
+/// Wire-Enum selbst bleibt Rust-only — keine Godot-Registrierung nötig).
+fn warp_phase_name(phase: WarpTelemetryPhase) -> &'static str {
+    match phase {
+        WarpTelemetryPhase::Idle => "idle",
+        WarpTelemetryPhase::Aligning => "aligning",
+        WarpTelemetryPhase::Accelerating => "accelerating",
+        WarpTelemetryPhase::Cruising => "cruising",
+        WarpTelemetryPhase::Decelerating => "decelerating",
+        WarpTelemetryPhase::Dropout => "dropout",
+        WarpTelemetryPhase::Done => "done",
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::build_fitting;
+    use super::{build_fitting, warp_phase_name, WarpTelemetryPhase};
 
     #[test]
     fn build_fitting_mappt_modul_ids_auf_slots_und_leere_strings_auf_nichts() {
@@ -1082,5 +1220,24 @@ mod tests {
         let fitting = build_fitting(&[], &[], &[]);
         assert!(fitting.is_empty());
         assert_eq!(fitting, ragespace_shared::ShipFitting::default());
+    }
+
+    #[test]
+    fn warp_phase_name_liefert_fuer_jede_wire_phase_einen_stabilen_namen() {
+        // v0.1.6.28 (Prompt 6.8c): GDScript matcht gegen diese Strings —
+        // alle 7 Wire-Varianten verlustfrei + Kleinbuchstaben-Konvention.
+        assert_eq!(warp_phase_name(WarpTelemetryPhase::Idle), "idle");
+        assert_eq!(warp_phase_name(WarpTelemetryPhase::Aligning), "aligning");
+        assert_eq!(
+            warp_phase_name(WarpTelemetryPhase::Accelerating),
+            "accelerating"
+        );
+        assert_eq!(warp_phase_name(WarpTelemetryPhase::Cruising), "cruising");
+        assert_eq!(
+            warp_phase_name(WarpTelemetryPhase::Decelerating),
+            "decelerating"
+        );
+        assert_eq!(warp_phase_name(WarpTelemetryPhase::Dropout), "dropout");
+        assert_eq!(warp_phase_name(WarpTelemetryPhase::Done), "done");
     }
 }

@@ -39,6 +39,7 @@ const ACTIONS := [
 	"throttle_down",
 	"engine_kill",
 	"cruise",
+	"cancel_warp",
 	"strafe_left",
 	"strafe_right",
 	"strafe_up",
@@ -261,6 +262,11 @@ static func _default_bindings() -> Dictionary:
 	# v0.1.5.6 (Prompt 5.7): Cruise = Shift+W (Halten lädt auf, Loslassen entlädt; Autorität für die Phasen hat der Server). Godot 4.8 gleicht
 	# die Modifier-Maske des Events ab — ein schlichtes W triggert diese Aktion nicht (empirisch gemessen).
 	b["cruise"] = [_key(KEY_W, true)]
+	# v0.1.6.28 (Roadmap 6.8c): laufenden Timed-Warp abbrechen = Ctrl+Space.
+	# Godot matcht Aktionen non-exact: Ctrl+Space feuert ZUSAETZLICH die
+	# schlichte Space-Bindung (toggle_mouse_flight); main.gd sperrt die
+	# Maus-Flug-Toggle bei gehaltenem Ctrl deshalb explizit.
+	b["cancel_warp"] = [_key(KEY_SPACE, false, true)]
 	b["strafe_left"] = [_key(KEY_A)]
 	b["strafe_right"] = [_key(KEY_D)]
 	b["strafe_up"] = [_key(KEY_R)]
@@ -282,13 +288,15 @@ static func _default_bindings() -> Dictionary:
 	return b
 
 
-## Tasten-Event; `shift = true` erzeugt das Akkord-Event Shift+Taste
-## (v0.1.5.6: Cruise-Default Shift+W).
-static func _key(keycode: int, shift: bool = false) -> InputEventKey:
+## Tasten-Event; `shift`/`ctrl = true` erzeugen das Akkord-Event
+## Shift/Ctrl+Taste (v0.1.5.6: Cruise-Default Shift+W; v0.1.6.28:
+## cancel_warp-Default Ctrl+Space).
+static func _key(keycode: int, shift: bool = false, ctrl: bool = false) -> InputEventKey:
 	var ev := InputEventKey.new()
 	ev.keycode = keycode
 	ev.physical_keycode = keycode
 	ev.shift_pressed = shift
+	ev.ctrl_pressed = ctrl
 	return ev
 
 
@@ -316,7 +324,11 @@ static func _serialize_events(events: Array) -> String:
 			# v0.1.5.6: Modifier-Maske muss die Persistenz überstehen —
 			# Akkorde wie Shift+W werden als "k:87+shift" gespeichert; das
 			# Alt-Format "k:87" (ohne Modifier) bleibt lesbar.
-			var modifier_suffix := "+shift" if ev.shift_pressed else ""
+			var modifier_suffix := ""
+			if ev.shift_pressed:
+				modifier_suffix += "+shift"
+			if ev.ctrl_pressed:
+				modifier_suffix += "+ctrl"
 			parts.append("k:%d%s" % [ev.keycode, modifier_suffix])
 		elif ev is InputEventMouseButton:
 			parts.append("m:%d" % ev.button_index)
@@ -351,7 +363,12 @@ static func _event_from_token(token: String) -> InputEvent:
 			var ev := InputEventKey.new()
 			ev.keycode = int(key_pieces[0])
 			ev.physical_keycode = int(key_pieces[0])
-			ev.shift_pressed = key_pieces.size() > 1 and key_pieces[1] == "shift"
+			for mod_index in range(1, key_pieces.size()):
+				match key_pieces[mod_index]:
+					"shift":
+						ev.shift_pressed = true
+					"ctrl":
+						ev.ctrl_pressed = true
 			return ev
 		"m":
 			if pieces.size() < 2:
@@ -389,10 +406,15 @@ static func binding_display_name(event: InputEvent) -> String:
 	if event is InputEventKey:
 		# v0.1.5.6: Akkorde als "Shift+W" anzeigen (Locale-Schlüssel
 		# controls.key.shift existiert bereits für die Sonder-Tasten).
-		var key_name := _key_display_name(event.keycode)
+		var modifiers := PackedStringArray()
+		if event.ctrl_pressed:
+			modifiers.append(LOCALES.t("controls.key.ctrl"))
 		if event.shift_pressed:
-			return LOCALES.t("controls.key.shift") + "+" + key_name
-		return key_name
+			modifiers.append(LOCALES.t("controls.key.shift"))
+		var key_name := _key_display_name(event.keycode)
+		if modifiers.is_empty():
+			return key_name
+		return "+".join(modifiers) + "+" + key_name
 	elif event is InputEventMouseButton:
 		return _mouse_display_name(event.button_index)
 	elif event is InputEventJoypadButton:

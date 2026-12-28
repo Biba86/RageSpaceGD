@@ -70,6 +70,12 @@ const GLYPHS := {
 const MENU_LOCK := 100
 const MENU_BM_ADD := 101
 const MENU_BM_REMOVE := 102
+## v0.1.6.28 (Prompt 6.8c): Warp/Align ab jetzt live (ausserhalb des Grids,
+## nur fuer warpfaehige Zeilen). Alle Warp-Reichweiten-Items teilen sich
+## MENU_WARP; das Wire-Protokoll traegt kein Range-Feld (Range ist
+## client-seitige Anzeige, siehe godot_bridge.rs warp_to_target).
+const MENU_WARP := 103
+const MENU_ALIGN := 104
 
 ## Kontextmenue-Reichweiten (m) + Locale-Schluessel je Position.
 const ORBIT_RANGES := [500.0, 1000.0, 2500.0, 5000.0, 10_000.0, 20_000.0]
@@ -252,10 +258,18 @@ func _open_context_menu(row: Dictionary) -> void:
 		for i in KEEP_RANGES.size():
 			_popup.add_item(LOCALES.t("overview.menu_keep", [LOCALES.t("overview." + KEEP_RANGE_KEYS[i])]) + soon)
 	else:
-		_popup.add_item(LOCALES.t("overview.menu_warp_zero") + soon)
-		for i in WARP_RANGES.size():
-			_popup.add_item(LOCALES.t("overview.menu_warp_range", [LOCALES.t("overview." + WARP_RANGE_KEYS[i])]) + soon)
-		_popup.add_item(LOCALES.t("overview.menu_align") + soon)
+		# v0.1.6.28 (Prompt 6.8c): Warp/Align live, aber nur fuer warpfaehige
+		# Zeilen (Entitaet entity_id >= 0 ODER Space-Object row_id "obj:...").
+		# Bookmarks (entity_id -1, row_id "bm:...") bieten keinen Warp. Alle
+		# Reichweiten-Items teilen sich MENU_WARP; das Wire traegt kein
+		# Range-Feld (Range ist client-seitige Anzeige, godot_bridge.rs).
+		var entity_id := int(row.get("entity_id", -1))
+		var row_id := str(row.get("row_id", ""))
+		if entity_id >= 0 or row_id.begins_with("obj:"):
+			_popup.add_item(LOCALES.t("overview.menu_warp_zero"), MENU_WARP)
+			for i in WARP_RANGES.size():
+				_popup.add_item(LOCALES.t("overview.menu_warp_range", [LOCALES.t("overview." + WARP_RANGE_KEYS[i])]), MENU_WARP)
+			_popup.add_item(LOCALES.t("overview.menu_align"), MENU_ALIGN)
 	var dist := float(row.get("dist_m", 0.0))
 	var kind := str(row.get("kind", ""))
 	if dist <= MODEL_SCRIPT.DOCK_JUMP_GATE_M:
@@ -291,6 +305,10 @@ func _on_menu_action(id: int) -> void:
 	match id:
 		MENU_LOCK:
 			_panel._request_lock(_menu_row)
+		MENU_WARP:
+			_panel._request_warp(_menu_row)
+		MENU_ALIGN:
+			_panel._request_align(_menu_row)
 		MENU_BM_ADD:
 			if not _menu_row.is_empty():
 				_model.add_bookmark(_menu_row)

@@ -67,6 +67,11 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 ///
 /// v0.1.6.26 (Prompt 6.8): [`ClientMessage::WarpToCommand`],
 /// [`ClientMessage::AlignToCommand`] und [`ClientMessage::CancelWarpCommand`] liefern `None` — der serverautoritative 4-Phasen-Warp läuft in `warp_runtime` (Server); die Phase kommt asynchron mit [`ServerMessage::WarpTelemetry`] zurück.
+///
+/// v0.1.6.28 (Prompt 6.8c): [`net::NetClient`] sendet die drei Warp-
+/// Kommandos via zuverlässiger Channel (`send_warp_to_target` /
+/// `send_align_to_target` / `send_cancel_warp`); [`godot_bridge::NetworkNode`]
+/// leitet die Phase als Signal `warp_telemetry_received` an GDScript weiter.
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {

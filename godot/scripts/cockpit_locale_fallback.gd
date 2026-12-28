@@ -34,6 +34,13 @@ const TABLES := {
 		"hud.thrust_ready": "bereit",
 		"hud.thrust_spool": "lädt auf",
 		"hud.velocity": "Tempo",
+		"hud.warp.phase_aligning": "Ausrichtung",
+		"hud.warp.phase_accelerating": "Beschleunigung",
+		"hud.warp.phase_cruising": "Cruise",
+		"hud.warp.phase_decelerating": "Abbremsung",
+		"hud.warp.phase_dropout": "Austritt",
+		"hud.warp.result_ok": "✓ Warp abgeschlossen.",
+		"hud.warp.result_rejected": "✗ Warp abgelehnt: %s",
 	},
 	"en": {
 		"hud.bar_armor": "ARM",
@@ -57,6 +64,13 @@ const TABLES := {
 		"hud.thrust_ready": "ready",
 		"hud.thrust_spool": "spooling up",
 		"hud.velocity": "Velocity",
+		"hud.warp.phase_aligning": "Aligning",
+		"hud.warp.phase_accelerating": "Accelerating",
+		"hud.warp.phase_cruising": "Cruising",
+		"hud.warp.phase_decelerating": "Decelerating",
+		"hud.warp.phase_dropout": "Dropout",
+		"hud.warp.result_ok": "✓ Warp complete.",
+		"hud.warp.result_rejected": "✗ Warp rejected: %s",
 	},
 }
 

@@ -61,7 +61,7 @@ use renet::{ConnectionConfig, DefaultChannel, RenetClient};
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
 use ragespace_shared::{
-    decode, encode, ClientMessage, EntityId, ServerMessage, ShipFitting, PROTOCOL_ID,
+    decode, encode, ClientMessage, EntityId, ServerMessage, ShipFitting, TargetRef, PROTOCOL_ID,
 };
 
 /// Lokale Bind-Adresse des Clients: Port `0` laesst das OS einen freien
@@ -390,6 +390,53 @@ impl NetClient {
         Ok(())
     }
 
+    /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::WarpToCommand
+    /// { target }` auf den **zuverlässig sortierten** Channel ein (Flush
+    /// erst im nächsten [`NetClient::update`]).
+    ///
+    /// Server-Autorität: Der serverautoritative 4-Phasen-Warp
+    /// (`warp_runtime`) prüft Zielauflösung, Align-Bedingungen und
+    /// Entry-Kosten; die Phase läuft dem Client als
+    /// [`ServerMessage::WarpTelemetry`] zurück, Fehler als
+    /// [`ServerMessage::WarpResult`]. Der Befehl ist zustandsbehaftet und
+    /// darf nicht verloren gehen, daher zuverlässiger Channel (gleiches
+    /// Muster wie [`NetClient::send_warp_to_zone`]).
+    pub fn send_warp_to_target(
+        &mut self,
+        target: TargetRef,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::WarpToCommand { target })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::AlignToCommand
+    /// { target }` auf den **zuverlässig sortierten** Channel ein.
+    /// Eigenständiges Align-Manöver ohne Warp-Auslösung (das Schiff
+    /// fliegt die Zielpeilung an); Antwort likewise via
+    /// [`ServerMessage::WarpResult`].
+    pub fn send_align_to_target(
+        &mut self,
+        target: TargetRef,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::AlignToCommand { target })?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::CancelWarpCommand`
+    /// auf den **zuverlässig sortierten** Channel ein. Idempotent beim
+    /// Server (kein laufender Warp => No-op); der Abbruch endet mit
+    /// zuverlässiger [`ServerMessage::WarpTelemetry`] (`Idle`).
+    pub fn send_cancel_warp(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = encode(&ClientMessage::CancelWarpCommand)?;
+        self.client
+            .send_message(DefaultChannel::ReliableOrdered, bytes);
+        Ok(())
+    }
+
     /// v0.5.2 (Prompt 5.3): Reiht `ClientMessage::HangarTransfer
     /// { item_id, quantity, to_hangar }` auf den **zuverlässig
     /// sortierten** Channel ein (Flush erst im nächsten
@@ -509,6 +556,24 @@ impl NetClient {
             .rx_queue
             .iter()
             .position(|msg| matches!(msg, ServerMessage::HangarResult { .. }))?;
+        self.rx_queue.remove(index)
+    }
+
+    /// v0.1.6.28 (Prompt 6.8c): Holt die erste eingehende
+    /// [`ServerMessage::WarpTelemetry`] aus der [`NetClient::rx_queue`]
+    /// (dort entfernen). `None` = noch keines eingegangen; im Zweifel
+    /// nach dem nächsten [`NetClient::update`] erneut pollen.
+    ///
+    /// Symmetrisch zu [`NetClient::recv_warp_result`]: fremde
+    /// Nachrichten (z. B. World-Snapshots) bleiben in der Queue und
+    /// werden von deren Accessor abgeholt. Die Godot-Brücke konsumiert
+    /// `WarpTelemetry` seit Prompt 6.8c (Warp-HUD + Warp-FX).
+    pub fn recv_warp_telemetry(&mut self) -> Option<ServerMessage> {
+        self.pump_rx_queue();
+        let index = self
+            .rx_queue
+            .iter()
+            .position(|msg| matches!(msg, ServerMessage::WarpTelemetry { .. }))?;
         self.rx_queue.remove(index)
     }
 

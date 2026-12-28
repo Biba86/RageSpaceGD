@@ -402,6 +402,72 @@ func _request_lock(row: Dictionary) -> void:
 		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % entity_id)
 
 
+## v0.1.6.28 (Prompt 6.8c): Warp zu einer Ziel-Zeile ausserhalb des Grids.
+## Entitaets-Zeilen (Schiff/Asteroid/Wrack, entity_id >= 0) ergeben
+## warp_to_target; Space-Object-Zeilen (row_id "obj:<katalog_id>") ergeben
+## warp_to_object. Alle Reichweiten-Menue-Items landen hier (kein Range-Feld
+## im Wire-Protokoll; die Range ist client-seitige Anzeige, siehe
+## godot_bridge.rs). Der Server laeuft den 4-Phasen-Warp; Quittung/Fehler
+## kommen per warp_result_received bzw. warp_telemetry_received (an main.gd
+## gebunden, nicht hier).
+func _request_warp(row: Dictionary) -> void:
+	var entity_id := int(row.get("entity_id", -1))
+	var row_id := str(row.get("row_id", ""))
+	if _network == null:
+		print("RageSpace: Warp nicht moeglich (kein Netzwerk).")
+		return
+	if entity_id >= 0:
+		if _network.warp_to_target(entity_id):
+			print("RageSpace: Warp angefordert: entity_id=%d." % entity_id)
+		else:
+			push_warning("RageSpace: Warp fehlgeschlagen (entity_id=%d)." % entity_id)
+	elif row_id.begins_with("obj:"):
+		var object_id := row_id.substr(4)
+		if _network.warp_to_object(object_id):
+			print("RageSpace: Warp angefordert: object_id=%s." % object_id)
+		else:
+			push_warning("RageSpace: Warp fehlgeschlagen (object_id=%s)." % object_id)
+	else:
+		print("RageSpace: Warp nicht moeglich (kein Ziel).")
+
+
+## v0.1.6.28 (Prompt 6.8c): eigenstaendiges Align-Manover zu einer Zeile
+## (ohne Warp-Ausloesung); gleiche Entitaets-/Objekt-Unterscheidung wie
+## _request_warp. Der Server fliegt die Zielpeilung an; Phase via
+## warp_telemetry_received, Fehler via warp_result_received.
+func _request_align(row: Dictionary) -> void:
+	var entity_id := int(row.get("entity_id", -1))
+	var row_id := str(row.get("row_id", ""))
+	if _network == null:
+		print("RageSpace: Align nicht moeglich (kein Netzwerk).")
+		return
+	if entity_id >= 0:
+		if _network.align_to_target(entity_id):
+			print("RageSpace: Align angefordert: entity_id=%d." % entity_id)
+		else:
+			push_warning("RageSpace: Align fehlgeschlagen (entity_id=%d)." % entity_id)
+	elif row_id.begins_with("obj:"):
+		var object_id := row_id.substr(4)
+		if _network.align_to_object(object_id):
+			print("RageSpace: Align angefordert: object_id=%s." % object_id)
+		else:
+			push_warning("RageSpace: Align fehlgeschlagen (object_id=%s)." % object_id)
+	else:
+		print("RageSpace: Align nicht moeglich (kein Ziel).")
+
+
+## v0.1.6.28 (Prompt 6.8c): laufenden Warp abbrechen (Ctrl+Space, von main.gd
+## gepollt). Idempotent beim Server (kein laufender Warp = No-op); der Abbruch
+## endet mit zuverlaessiger Idle-Telemetrie (godot_bridge.rs cancel_warp).
+func _request_cancel_warp() -> void:
+	if _network == null:
+		return
+	if _network.cancel_warp():
+		print("RageSpace: Warp-Abbruch angefordert.")
+	else:
+		push_warning("RageSpace: Warp-Abbruch fehlgeschlagen.")
+
+
 ## v0.1.6.16 (6.6d): Kopfzeilen-Spalten proportional — folgt dem Resize live.
 func _on_row_list_columns_resized(avail: float) -> void:
 	if _header_buttons.is_empty() or _header_spacer == null or avail <= 0.0:

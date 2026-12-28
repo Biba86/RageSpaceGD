@@ -79,6 +79,11 @@ const TACTICAL_OVERLAY_SCRIPT: GDScript = preload("res://scripts/tactical_overla
 ## Vektor-Konsole res://assets/ui/hud_console.svg statt ui2.png, Sensors-
 ## Panel + Selbst-Test in eigenen Dateien (cockpit_sensors/selftest.gd).
 const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
+## v0.1.6.28 (Roadmap 6.8c): Warp-FX (Kamera-FOV-Kick + Speedlines + Tunnel-
+## Vignette) und Warp-HUD (Phasen/Tempo/Distanz/Fortschritt, Top-Center).
+## Muster wie tactical_overlay.gd (6.7); Datenquelle warp_telemetry_received.
+const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
+const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -179,6 +184,10 @@ var space_brackets = null
 var tactical_overlay = null
 # v0.1.6.12 (Prompt 6.7): Cockpit-HUD-Instanz (CanvasLayer unter $Hud).
 var cockpit_hud = null
+## v0.1.6.28 (Roadmap 6.8c): Warp-FX (Node, mit Kamera verdrahtet) und
+## Warp-HUD (Control unter $Hud). Alle ungetypt (keine class_names).
+var warp_fx = null
+var warp_hud = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -222,6 +231,11 @@ var _cruise_wanted: bool = false
 ## ms seit Start, damit die Zeile nach kurzer Zeit wieder verschwindet).
 var _combat_status: String = ""
 var _combat_status_until_ms: int = 0
+
+## v0.1.6.28 (Roadmap 6.8c): letzte Warp-Rueckmeldung fuer das HUD (Text +
+## Ablaufzeit in ms), 4 s sichtbar wie die Kampf-Zeile (Quote/Absturz).
+var _warp_status: String = ""
+var _warp_status_until_ms: int = 0
 
 ## v0.4.2: Headless-Smoke-Test der UI (Env RAGESPACE_UI_SMOKE=1): oeffnet
 ## automatisch das Fitting-Fenster, weist Module zu, sendet, sperrt ein
@@ -274,6 +288,10 @@ func _ready() -> void:
 	# v0.4.2 (Prompt 4.3): Serverantworten auf Fitting-/Kampfbefehle.
 	network.fitting_result_received.connect(_on_fitting_result)
 	network.combat_result_received.connect(_on_combat_result)
+	# v0.1.6.28 (Roadmap 6.8c): Server-Quittung auf Warp-/Align-Befehle +
+	# laufende Warp-Telemetrie (Phase/Tempo/Distanz/Fortschritt, ~5 Hz).
+	network.warp_result_received.connect(_on_warp_result)
+	network.warp_telemetry_received.connect(_on_warp_telemetry)
 	# Fitting-Fenster an das Netzwerk knueten (Katalog/Slot-Anzahlen/
 	# send_fitting); "Anwenden" sendet direkt ueber die Bridge.
 	fitting_window.setup(network)
@@ -311,6 +329,15 @@ func _ready() -> void:
 	cockpit_hud = COCKPIT_HUD_SCRIPT.new()
 	cockpit_hud.name = "HudCanvas"
 	$Hud.add_child(cockpit_hud)
+	# v0.1.6.28 (Roadmap 6.8c): Warp-FX (Node; add_child VOR setup, weil
+	# _build_fx den Vignette-CanvasLayer als eigenes Kind haengt) + Warp-HUD
+	# (Control UNTERS Hud-CanvasLayer wie tactical_overlay, per Telemetrie
+	# gespeist, kein setup() noetig).
+	warp_fx = WARP_FX_SCRIPT.new()
+	add_child(warp_fx)
+	warp_fx.setup(camera)
+	warp_hud = WARP_HUD_SCRIPT.new()
+	$Hud.add_child(warp_hud)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -428,7 +455,10 @@ func _handle_gameplay_actions() -> void:
 		else:
 			_set_mouse_flight(false)
 			overview_panel.open_window()
-	if CONTROLS.is_action_just_pressed("toggle_mouse_flight"):
+	# v0.1.6.28 (Roadmap 6.8c): Ctrl+Space ist der cancel_warp-Akkord. Godot
+	# matcht Aktionen non-exact, daher feuerte Ctrl+Space ZUSAETZLICH die
+	# schlichte Space-Bindung hier. Bei gehaltenem Ctrl also ueberspringen.
+	if CONTROLS.is_action_just_pressed("toggle_mouse_flight") and not Input.is_key_pressed(KEY_CTRL):
 		_set_mouse_flight(not _mouse_flight_active)
 	if CONTROLS.is_action_just_pressed("target_nearest"):
 		_lock_nearest_target(-1)
@@ -443,6 +473,12 @@ func _handle_gameplay_actions() -> void:
 			print("RageSpace: Feuerbefehl gesendet (Salve).")
 		else:
 			push_warning("RageSpace: Feuerbefehl nicht gesendet (keine Verbindung?).")
+	# v0.1.6.28 (Roadmap 6.8c): laufenden Timed-Warp abbrechen (Ctrl+Space).
+	# Expliziter Ctrl-Check: non-exact Matching wuerde reines Space sonst
+	# ebenfalls als Akkord werten. Der Server ist idempotent (kein laufender
+	# Warp = No-op); der Abbruch endet mit Idle-Telemetrie (FX/HUD aus).
+	if CONTROLS.is_action_just_pressed("cancel_warp") and Input.is_key_pressed(KEY_CTRL):
+		overview_panel._request_cancel_warp()
 
 
 ## v0.1.5.6 (Prompt 5.7): Cruise-Engine ist eine Halte-Aktion (Shift+W):
@@ -922,6 +958,9 @@ func _update_hud() -> void:
 	# v0.4.2: Kampf-Statuszeile (nur solange gueltig, 4 s).
 	if _combat_status != "" and Time.get_ticks_msec() < _combat_status_until_ms:
 		lines.append(_combat_status)
+	# v0.1.6.28 (Roadmap 6.8c): Warp-Statuszeile (Quittung/Absturz, 4 s).
+	if _warp_status != "" and Time.get_ticks_msec() < _warp_status_until_ms:
+		lines.append(_warp_status)
 	lines.append(LOCALES.t("hud.keys_flight"))
 	lines.append(LOCALES.t("hud.keys_camera"))
 	lines.append(LOCALES.t("hud.keys_actions"))
@@ -1284,6 +1323,13 @@ func _clear_ships() -> void:
 	# erneut (sobald wieder verbunden).
 	_cruise_wanted = false
 	_combat_status = ""
+	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
+	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
+	_warp_status = ""
+	if warp_fx != null:
+		warp_fx.stop_effect()
+	if warp_hud != null:
+		warp_hud.feed("idle", 0.0, 0.0, 0.0)
 	# v0.5.4: Asteroiden-/Wrack-Visuals entfernen, Throttle/Strahl
 	# zuruecksetzen (die Welt ist leer, bis wieder Snapshots eintreffen).
 	for entity_id in asteroids.keys():
@@ -1432,6 +1478,37 @@ func _on_combat_result(success: bool, message: String) -> void:
 		_mining_active = false
 	if _ui_smoke:
 		print("[UI-SMOKE] combat_result_received ok=%s message=%s" % [success, message])
+
+
+## Serverantwort auf Warp-/Align-Befehle (Bridge-Signal warp_result_received;
+## Quittung fuer warp_to_target/warp_to_object/align_to_*/cancel_warp).
+## Zeigt die Meldung 4 s lang im HUD (gleiche Rolle wie _on_combat_result).
+## Ein Abbruch (Ctrl+Space) endet dagegen ueber Idle-Telemetrie, nicht hier.
+func _on_warp_result(success: bool, message: String) -> void:
+	print("RageSpace: WarpResult ok=%s (%s)." % [success, message])
+	# v0.1.5.5 (Prompt 5.6): nur der sichtbare Prefix kommt aus der
+	# Locale-Tabelle; `message` selbst ist ein Server-Text (Deutsch).
+	if success:
+		_warp_status = LOCALES.t("hud.warp.result_ok")
+	else:
+		_warp_status = LOCALES.t("hud.warp.result_rejected", [message])
+	_warp_status_until_ms = Time.get_ticks_msec() + 4000
+
+
+## Laufende Warp-Telemetrie (Bridge-Signal warp_telemetry_received, ~5 Hz):
+## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt) und schaltet die
+## Warp-FX. Aktive Phasen (aligning..dropout) = FX an; idle/done = FX aus.
+## start_effect/stop_effect sind idempotent, daher pro Snapshot sicher.
+func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, progress: float) -> void:
+	if warp_hud != null:
+		warp_hud.feed(phase, speed_mps, remaining_m, progress)
+	if warp_fx == null:
+		return
+	var active := phase != "idle" and phase != "done" and phase != ""
+	if active:
+		warp_fx.start_effect()
+	else:
+		warp_fx.stop_effect()
 
 
 # ---------------------------------------------------------------------------
