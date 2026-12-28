@@ -9,12 +9,14 @@ extends RefCounted
 ## Das Ausgabe-Format ist stabil: "[OVERVIEW-CHROME-SELFTEST] Fehler: N"
 ## (Bestandenes Log-Scraping). Deckt ab: Clamp/Pin-Logik, Default-
 ## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation, den
-## Prozedural-Pfad-Smoke (synthetische Instanz, 44-px-Band) sowie die
-## Asset-Pfad-Checks (Titelband-Fraktion, Icon-Buttons im Band).
+## Prozedural-Pfad-Smoke (synthetische Instanz, 44-px-Band), die
+## Asset-Pfad-Checks (Titelband-Fraktion, Icon-Buttons im Band) sowie
+## seit v0.1.6.21 die Tooltip-Optik der Schnellaktionen (Szenario 7).
 ##
 ## Kein `class_name` (headless-freundlich, Muster wie overview_model.gd).
 
 const CHROME := preload("res://scripts/overview_window_chrome.gd")
+const TOOLTIP_STYLE := preload("res://scripts/tooltip_style.gd")
 
 ## Die unter Test stehende Chrome-Instanz (via setup).
 var _chrome = null
@@ -129,6 +131,12 @@ func run() -> int:
 	else:
 		print("[OVERVIEW-CHROME-SELFTEST] Hinweis: SVG-Frame nicht geladen (Import fehlt?) — Szenario 6 (Asset-Pfad) uebersprungen")
 
+	# Szenario 7 (v0.1.6.21): Tooltip-Optik der Schnellaktionen der
+	# Auswahl-Box — Helper-Konstanten + StyleBox-Vertrag, tooltip_panel-
+	# Override je Button, tooltip_label == aktuelle Panel-Schriftgroesse.
+	if _chrome._panel != null:
+		errors += _check_tooltips(_chrome._panel)
+
 	if _chrome._panel != null:
 		_chrome._panel.close_window()
 	_chrome.set_panel_size(520.0, CHROME.BASE_H)
@@ -163,6 +171,29 @@ func _buttons_inside_band(chrome) -> bool:
 		if button.position.y + button.size.y > CHROME.PROCEDURAL_BAND_H + 0.5:
 			return false
 	return true
+
+
+## Szenario 7 (v0.1.6.21): Tooltip-Checks fuer die Schnellaktionen. (1)
+## Helper-Konstanten = Design-Vertrag, (2) make_stylebox() erfuellt ihn
+## (Flaeche #1d2c3a, 1-px-Rand #8ce4ff, Radius 2, Innenabstand 6), (3)
+## jeder Schnellaktions-Button traegt ein tooltip_panel-Override mit
+## Flaeche + Rand, (4) sein tooltip_label-Override entspricht der
+## aktuellen Panel-Schriftgroesse (nie hartkodiert).
+func _check_tooltips(panel) -> int:
+	var errors := 0
+	errors += _check(TOOLTIP_STYLE.TOOLTIP_BG == Color("#1d2c3a") and TOOLTIP_STYLE.TOOLTIP_BORDER == Color("#8ce4ff") and TOOLTIP_STYLE.TOOLTIP_BORDER_W == 1 and TOOLTIP_STYLE.TOOLTIP_RADIUS == 2 and TOOLTIP_STYLE.TOOLTIP_MARGIN == 6, "Tooltip: Helper-Konstanten (#1d2c3a/#8ce4ff/1/2/6)")
+	var box: StyleBoxFlat = TOOLTIP_STYLE.make_stylebox()
+	errors += _check(box.bg_color == Color("#1d2c3a") and box.border_color == Color("#8ce4ff") and box.border_width_left == 1 and box.border_width_top == 1 and box.border_width_right == 1 and box.border_width_bottom == 1 and box.corner_radius_top_left == 2 and box.corner_radius_top_right == 2 and box.corner_radius_bottom_left == 2 and box.corner_radius_bottom_right == 2 and box.content_margin_left == 6 and box.content_margin_top == 6 and box.content_margin_right == 6 and box.content_margin_bottom == 6, "Tooltip: make_stylebox()-Vertrag")
+	var font_size: int = panel.get_theme_font_size("font_size")
+	for button in panel._quick_buttons:
+		var sb: StyleBox = button.get_theme_stylebox("tooltip_panel")
+		var flat := sb as StyleBoxFlat
+		var styled: bool = button.has_theme_stylebox_override("tooltip_panel") and flat != null
+		if styled:
+			styled = flat.bg_color == Color("#1d2c3a") and flat.border_color == Color("#8ce4ff") and flat.border_width_left == 1 and flat.border_width_top == 1 and flat.border_width_right == 1 and flat.border_width_bottom == 1
+		errors += _check(styled, "Tooltip: tooltip_panel-Override (Flaeche + 1-px-Rand)")
+		errors += _check(button.has_theme_font_size_override("tooltip_label") and button.get_theme_font_size("tooltip_label") == font_size, "Tooltip: tooltip_label == Panel-Schriftgroesse")
+	return errors
 
 
 ## Synthetic-Event-Helfer: LEFT-Press/Release-Fabric.

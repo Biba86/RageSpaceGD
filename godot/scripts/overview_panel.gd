@@ -32,9 +32,9 @@ const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
 const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_chrome.gd")
 const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_chrome_selftest.gd")
 const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
+const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
 
-## Rahmen-Asset (6.6c): Panel-Innenmass = Crop-Aspekt 494:514 (aspect-true,
-## kein Letterboxing); Start-/Default-Groesse, die live Groesse owns die Chrome.
+## Rahmen-Asset (6.6c): Crop-Aspekt 494:514 (aspect-true); Startgroesse owns die Chrome live.
 const USE_FRAME_ASSET := true
 const FRAME_PATH := "res://assets/ui/overview_frame.svg"
 const FRAME_REGION := Rect2(8.0, 8.0, 494.0, 514.0)
@@ -206,8 +206,7 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
-## Rahmen: SVG-Asset ist Default (v0.1.6.16/6.6c); prozeduraler StyleBoxFlat-
-## Rahmen (overview_frame_builder.gd) bleibt der Fallback (mouse_filter IGNORE).
+## Rahmen: SVG-Asset ist Default (6.6c); prozeduraler StyleBoxFlat bleibt der Fallback (mouse_filter IGNORE).
 func _build_frame() -> void:
 	_panel_box = Control.new()
 	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -313,11 +312,16 @@ func _build_ui() -> void:
 	vbox.add_child(_selected_label)
 	var quick_row := HBoxContainer.new()
 	quick_row.add_theme_constant_override("separation", 4)
+	# Tooltips (v0.1.6.21): Aktions-Name + Klammer nur bei menu_lock (echtes Binding); Font live vom Panel-Theme.
+	var tip_font := get_theme_font_size("font_size")
+	var lock_hint := TOOLTIP_STYLE_SCRIPT.binding_hint("target_nearest")
 	for i in QUICK_BASE_KEYS.size():
 		var button := Button.new()
 		button.disabled = true
 		button.text = LOCALES.t("overview." + QUICK_BASE_KEYS[i])
 		button.pressed.connect(_on_quick_pressed.bind(i))
+		button.tooltip_text = button.text + (lock_hint if QUICK_BASE_KEYS[i] == "menu_lock" else "")
+		TOOLTIP_STYLE_SCRIPT.apply(button, tip_font)
 		quick_row.add_child(button)
 		_quick_buttons.append(button)
 	vbox.add_child(quick_row)
