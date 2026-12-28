@@ -10,3 +10,5 @@
 # Betriebssystem- & Editor-Dateien
 .DS_Store
 .vscode/
+
+.config/godot/editor_settings-4.8.tres
