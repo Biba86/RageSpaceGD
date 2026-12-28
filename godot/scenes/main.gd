@@ -72,6 +72,9 @@ const SPACE_STRUCTURE_RENDERER_SCRIPT: GDScript = preload("res://scripts/space_s
 ## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel + 3D-Ziel-Brackets.
 const OVERVIEW_PANEL_SCRIPT: GDScript = preload("res://scripts/overview_panel.gd")
 const SPACE_BRACKETS_SCRIPT: GDScript = preload("res://scripts/space_brackets.gd")
+## v0.1.6.25 (Roadmap 6.7): Tactical-Radar — Entfernungsringe + Zielvektoren
+## fuer die Bracket-Ziele des Uebersichts-Panels (Muster: space_brackets.gd).
+const TACTICAL_OVERLAY_SCRIPT: GDScript = preload("res://scripts/tactical_overlay.gd")
 ## v0.1.6.12 (Prompt 6.7): Cockpit-HUD-Kern; v0.1.6.13 (Prompt 6.13):
 ## Vektor-Konsole res://assets/ui/hud_console.svg statt ui2.png, Sensors-
 ## Panel + Selbst-Test in eigenen Dateien (cockpit_sensors/selftest.gd).
@@ -172,6 +175,8 @@ var space_structure_renderer = null
 ## v0.1.6.7 (Prompt 6.6): Uebersichts-Panel (non-modal) + 3D-Ziel-Brackets.
 var overview_panel = null
 var space_brackets = null
+## v0.1.6.25: Tactical-Radar-Overlay (vor den Brackets eingehaengt, Default AN).
+var tactical_overlay = null
 # v0.1.6.12 (Prompt 6.7): Cockpit-HUD-Instanz (CanvasLayer unter $Hud).
 var cockpit_hud = null
 
@@ -291,6 +296,13 @@ func _ready() -> void:
 	$Hud.add_child(overview_panel)
 	overview_panel.setup(network)
 	overview_panel.visible = false
+	# v0.1.6.25 (Roadmap 6.7): Tactical-Radar-Overlay — bewusst VOR den
+	# Brackets eingehaengt, damit die Ringe unter den Klammern liegen;
+	# Default AN (Toggle per "N"-Aktion hud_tactical, rebindingfaehig).
+	tactical_overlay = TACTICAL_OVERLAY_SCRIPT.new()
+	$Hud.add_child(tactical_overlay)
+	tactical_overlay.setup(overview_panel, camera)
+	tactical_overlay.visible = true
 	space_brackets = SPACE_BRACKETS_SCRIPT.new()
 	$Hud.add_child(space_brackets)
 	space_brackets.setup(overview_panel, camera)
@@ -400,6 +412,11 @@ func _handle_gameplay_actions() -> void:
 		_toggle_fitting_window()
 	if fitting_window.visible:
 		return
+	# v0.1.6.25 (T2.2): "N" toggelt das Tactical-Radar-Overlay (Distanzringe
+	# + Zielvektoren); Polling wie die übrigen Aktionen — erst nach den
+	# Modal-Guards, damit ein offenes Fenster die Eingabe nicht frisst.
+	if CONTROLS.is_action_just_pressed("hud_tactical"):
+		tactical_overlay.visible = not tactical_overlay.visible
 	# v0.1.6.8 (Nacharbeit zu Prompt 6.6): "O" toggelt das Uebersichts-Panel
 	# als echte, rebinding-faehige Input-Aktion (Polling-Muster wie
 	# toggle_fitting). Die Guards oben haben Steuerungs-Menue und
@@ -1239,6 +1256,7 @@ func _update_space_structures() -> void:
 	# v0.1.6.7 (Prompt 6.6): Ziel-Brackets nachziehen (liest das Panel;
 	# No-op, solange das Panel geschlossen ist).
 	space_brackets.update()
+	tactical_overlay.update()  # v0.1.6.25: Tactical-Radar folgt denselben Zielen.
 
 
 ## Entfernt alle Schiffsknoten (bei Verbindungsabbruch ist der Weltzustand

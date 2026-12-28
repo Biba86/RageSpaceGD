@@ -34,6 +34,7 @@ const ACTIONS := [
 	"target_next",
 	"toggle_fitting",
 	"overview",
+	"hud_tactical",
 	"throttle_up",
 	"throttle_down",
 	"engine_kill",
@@ -253,13 +254,12 @@ static func _default_bindings() -> Dictionary:
 	b["target_next"] = [_key(KEY_Y)]
 	b["toggle_fitting"] = [_key(KEY_I), _key(KEY_TAB)]
 	b["overview"] = [_key(KEY_O)]
+	b["hud_tactical"] = [_key(KEY_N)]
 	b["throttle_up"] = [_key(KEY_W)]
 	b["throttle_down"] = [_key(KEY_S)]
 	b["engine_kill"] = [_key(KEY_X)]
-	# v0.1.5.6 (Prompt 5.7): Cruise = Shift+W (Halten lädt auf, Loslassen
-	# entlädt; Autorität für die Phasen hat der Server). Godot 4.8 gleicht
-	# die Modifier-Maske des Events ab — ein schlichtes W triggert diese
-	# Aktion nicht (empirisch gemessen).
+	# v0.1.5.6 (Prompt 5.7): Cruise = Shift+W (Halten lädt auf, Loslassen entlädt; Autorität für die Phasen hat der Server). Godot 4.8 gleicht
+	# die Modifier-Maske des Events ab — ein schlichtes W triggert diese Aktion nicht (empirisch gemessen).
 	b["cruise"] = [_key(KEY_W, true)]
 	b["strafe_left"] = [_key(KEY_A)]
 	b["strafe_right"] = [_key(KEY_D)]
