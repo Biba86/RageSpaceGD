@@ -338,6 +338,11 @@ func _refresh() -> void:
 	if _row_list == null:
 		return
 	_row_list.refresh()
+	# v0.1.6.31 (Bugfix, Safety-Net): Orbit-Gate re-synchronisieren — faellt
+	# menu_open zurueck, sobald das Zeilen-Kontextmenue nicht mehr sichtbar
+	# ist (sonst sperrt main._update_orbit_state die Orbit-Kamera dauerhaft;
+	# der 4.8-Bug liess genau diesen Zustand haengen).
+	_row_list.sync_menu_open_flag()
 	_refresh_selected()
 	_refresh_header()
 

@@ -294,18 +294,46 @@ func _open_context_menu(row: Dictionary) -> void:
 
 
 ## PopupMenu lazy beim ersten Rechtsklick erzeugen (ein Kind dieser Liste).
+## v0.1.6.31 (Bugfix): add_child() VOR die Signal-Verbindungen — die
+## Baum-Mitgliedschaft muss zuerst stehen, damit das Popup auch dann
+## zeichnet, wenn eine Verbindung spaeter fehlschlaegt. Und: `about_to_hide`
+## gibt es in Godot 4.8 NICHT (PopupMenu-Signale: popup_hide,
+## about_to_popup, id_pressed, visibility_changed, close_requested) — der
+## Alte Script-Error "Invalid access to property or key 'about_to_hide'"
+## brach _ensure_popup VOR add_child ab => das Popup haengte nie im
+## Szenenbaum ("Parameter data.tree is null"; es blieb effektiv unsichtbar) und
+## menu_open fiel nie zurueck => das Orbit-Gate aus 6.8e
+## (main._update_orbit_state: ui_busy) sperrte die Kamera dauerhaft.
 func _ensure_popup() -> void:
 	if _popup != null:
 		return
 	_popup = PopupMenu.new()
-	_popup.id_pressed.connect(_on_menu_action)
-	_popup.about_to_hide.connect(_on_menu_about_to_hide)
 	add_child(_popup)
+	_popup.id_pressed.connect(_on_menu_action)
+	_popup.popup_hide.connect(_on_menu_popup_hide)
 
 
-func _on_menu_about_to_hide() -> void:
+## Das Popup ist weg (Klick ausserhalb / Auswahl / hide) — das Orbit-Gate
+## wieder freiraeumen. Gemeinsames Ziel mit dem Safety-Net
+## sync_menu_open_flag() (eine Source of Truth fuer menu_open).
+func _on_menu_popup_hide() -> void:
 	_model.set_menu_open(false)
 	_menu_row = {}
+
+
+## v0.1.6.31 (Bugfix, Safety-Net): Orbit-Gate nachziehen — laeuft aus
+## overview_panel._refresh() (Snapshot-Zyklus). WHY: menu_open muss
+## zurueckfallen, sobald das Kontextmenue nicht mehr sichtbar ist —
+## sonst bleibt main._update_orbit_state (ui_busy) dauerhaft gesperrt und
+## die Orbit-Kamera gelahmt; der 4.8-Bug (Signal-Fehler VOR add_child)
+## liess genau diesen Zustand haengen. Godot 4.8: Window/PopupMenu hat
+## KEIN is_visible_in_tree() (empirisch geprueft, v0.1.6.31) — hier
+## is_inside_tree() + visible als Pruefpaar.
+func sync_menu_open_flag() -> void:
+	if not _model.menu_open:
+		return
+	if _popup == null or not _popup.is_inside_tree() or not _popup.visible:
+		_on_menu_popup_hide()
 
 
 func _on_menu_action(id: int) -> void:

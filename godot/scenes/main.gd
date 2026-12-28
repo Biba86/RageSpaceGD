@@ -84,6 +84,9 @@ const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 ## Muster wie tactical_overlay.gd (6.7); Datenquelle warp_telemetry_received.
 const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
 const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
+## v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
+## Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1; siehe overview_rmb_selftest.gd).
+const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_rmb_selftest.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -347,6 +350,14 @@ func _ready() -> void:
 	_update_hud()
 	if _ui_smoke:
 		_run_ui_smoke_test()
+	# v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
+	# Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1). Logik lebt in
+	# scripts/overview_rmb_selftest.gd — main.gd liegt weit ueber dem
+	# 450-Z.-Limit, daher hier bewusst nur Glue (Muster wie _ui_smoke).
+	if OS.get_environment("RAGESPACE_RMB_SELFTEST") != "":
+		var rmb_selftest = OVERVIEW_RMB_SELFTEST_SCRIPT.new()
+		add_child(rmb_selftest)
+		rmb_selftest.run(self, overview_panel)
 
 
 func _exit_tree() -> void:
