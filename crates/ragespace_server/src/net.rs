@@ -109,7 +109,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, Quat, Vec3};
 use renet::{DefaultChannel, RenetServer, ServerEvent};
 use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
@@ -545,6 +545,10 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         //         Abgeschlossene Warps werden verworfen (End-Telemetrie:
         //         `Done`); scheitert die Energie-Buchung, wird der Warp
         //         abgebrochen (`Idle`).
+        //         v0.1.6.33 (Prompt 6.8g): Im Aligning steuert der
+        //         Server-Autopilot den Flug (Bug-Drehung zum Ziel + Schub
+        //         zur Gate-Geschwindigkeit); die outcome-Rotation wird pro
+        //         Tick zurueck in den Physik-Zustand geschrieben.
         let now_s = tick as f64 / f64::from(TICK_HZ);
         let mut finished_warps: Vec<u64> = Vec::new();
         for (client_id, runtime) in warp_runtimes.iter_mut() {
@@ -555,6 +559,15 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     position_m: DVec3::from(state.position),
                     velocity_mps: DVec3::from(state.velocity),
                     forward: DVec3::from(state.rotation * Vec3::NEG_Z),
+                    // v0.1.6.33 (Prompt 6.8g): Der Align-Autopilot braucht die
+                    // aktuelle Bug-Ausrichtung; die Warp-Runtime rechnet in
+                    // f64 (Zwei-Ebenen-Regel).
+                    rotation: DQuat::from_xyzw(
+                        state.rotation.x as f64,
+                        state.rotation.y as f64,
+                        state.rotation.z as f64,
+                        state.rotation.w as f64,
+                    ),
                 },
                 None => {
                     finished_warps.push(*client_id);
@@ -581,6 +594,20 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     velocity_mps.x as f32,
                     velocity_mps.y as f32,
                     velocity_mps.z as f32,
+                );
+            }
+            // v0.1.6.33 (Prompt 6.8g): Der Align-Autopilot hat den Bug zum
+            // Ansteuerungsvektor gedreht — die neue Rotation zurueck in den
+            // Physik-Zustand (f64 -> f32, Zwei-Ebenen-Regel). Der naechste
+            // Tick leitet `forward` daraus ab (WarpShipState oben).
+            if let (Some(rotation), Some(state)) =
+                (outcome.rotation, ship_states.get_mut(client_id))
+            {
+                state.rotation = Quat::from_xyzw(
+                    rotation.x as f32,
+                    rotation.y as f32,
+                    rotation.z as f32,
+                    rotation.w as f32,
                 );
             }
             // Gate-Pass: Eintrittskosten abbuchen (alles-oder-nichts).
@@ -1816,9 +1843,10 @@ fn handle_hangar_transfer(
 /// Schub). Unbekannte Schiffe erhalten den Neutralwert `1.0`.
 ///
 /// v0.1.6.27 (Prompt 6.8b): `warped` trägt die Registry der
-/// Warp-Runtimes — Schiffe in Phase `Warping`/`Dropout` werden
+/// Warp-Runtimes — Schiffe in Phase `Aligning`/`Warping`/`Dropout` werden
 /// übersprungen (die Runtime steuert ihren Flug deterministisch aus dem
-/// WarpPlan, siehe Schritt 4b-bis im Tick-Loop).
+/// WarpPlan, siehe Schritt 4b-bis im Tick-Loop). v0.1.6.33 (Prompt 6.8g):
+/// Auch das Aligning läuft serverseitig (Autopilot), nicht mehr frei.
 fn step_all_ship_physics(
     ship_states: &mut HashMap<u64, ShipPhysicsState>,
     pending_flight_inputs: &mut HashMap<u64, FlightInput>,
@@ -1834,10 +1862,14 @@ fn step_all_ship_physics(
         // Warp-Runtime den Flug (Position/Geschwindigkeit werden pro Tick
         // aus dem WarpPlan überschrieben — Schritt 4b-bis); die freie
         // Physik läuft für diese Schiffe nicht und der Input wird
-        // verworfen. Im Aligning manövrieren Schiffe weiter frei.
+        // verworfen. v0.1.6.33 (Prompt 6.8g): Auch im Aligning steuert die
+        // Runtime den Flug — der Server-Autopilot dreht den Bug zum Ziel und
+        // Schubt zur Gate-Geschwindigkeit (keine freie Physik mehr dort).
         let runtime_drives_flight = matches!(
             warped.get(client_id).map(WarpRuntime::phase),
-            Some(WarpRuntimePhase::Warping(_)) | Some(WarpRuntimePhase::Dropout)
+            Some(WarpRuntimePhase::Warping(_))
+                | Some(WarpRuntimePhase::Dropout)
+                | Some(WarpRuntimePhase::Aligning)
         );
         if runtime_drives_flight {
             continue;

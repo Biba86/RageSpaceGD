@@ -6,7 +6,7 @@
 //! 6.8c, kein Verhaltenswechsel); die oeffentliche API bleibt ueber die
 //! Re-Exports in `crate::warp_runtime` identisch.
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use ragespace_shared::messages::WarpTelemetryPhase;
 use ragespace_shared::warp::WarpPhase;
 
@@ -20,6 +20,24 @@ use super::{
 /// (Telemetrie); danach endet der Warp und die normale Physik uebernimmt.
 pub const DROPOUT_WINDOW_S: f64 = 1.0;
 
+/// Server-Autopilot-Rotationsrate beim `Aligning` (Grad pro Sekunde).
+///
+/// Deterministisch (kein `rand`): das Schiff dreht seine Bug-Achse mit
+/// konstanter Rate zum Ansteuerungsvektor, bis die Hard-Start-Bedingung
+/// erfuellt ist.
+const ALIGN_ROTATION_RATE_DEG_S: f64 = 90.0;
+
+/// Server-Autopilot-Schub beim `Aligning` (m/s^2) entlang des
+/// Ansteuerungsvektors — beschleunigt das Schiff auf das Gate-Tempo
+/// (`align_speed_frac · max_subwarp_speed_mps`), auf das Subwarp-Maximum
+/// begrenzt.
+const ALIGN_THRUST_ACCEL_MPS2: f64 = 50.0;
+
+/// Winkel-Epsilon (Rad): darunter gilt die Bug-Achse als bereits auf den
+/// Ansteuerungsvektor ausgerichtet (vermeidet Division durch ~0 im
+/// rate-begrenzten slerp-Schritt).
+const ALIGN_ANGLED_EPSILON_RAD: f64 = 1e-9;
+
 /// Schiffszustand, den das Runtime pro Tick braucht (f64, aus der Physik).
 #[derive(Debug, Clone, Copy)]
 pub struct WarpShipState {
@@ -29,6 +47,10 @@ pub struct WarpShipState {
     pub velocity_mps: DVec3,
     /// Normalisierte Bug-Richtung (Align-Winkel-Pruefung).
     pub forward: DVec3,
+    /// Aktuelle Schiff-Rotation als Einheits-Quaternion (f64). Wird vom
+    /// Server-Autopiloten waehrend `Aligning` fortgeschrieben (Bug-Richtung
+    /// zum Ansteuerungsvektor); net.rs leitet `forward` daraus ab.
+    pub rotation: DQuat,
 }
 
 /// Ergebnis eines Runtime-Ticks — net.rs wendet es auf Physik/Telemetrie an.
@@ -37,11 +59,15 @@ pub struct WarpTickOutcome {
     /// Zu sendende Telemetrie; `None` = in diesem Tick nicht senden (~5-Hz-Gate
     /// + Phasenwechsel-Logik steckt im Runtime).
     pub telemetry: Option<WarpTelemetrySnapshot>,
-    /// Neue Welt-Position, wenn der Warp den Flug steuert (Warping/Dropout);
-    /// `None` = Physik laeuft normal weiter (Aligning/Idle).
+    /// Neue Welt-Position, wenn der Flug gesteuert wird (Aligning-Autopilot/
+    /// Warping/Dropout); `None` = Physik laeuft normal weiter (Idle).
     pub position_m: Option<DVec3>,
-    /// Neuer Geschwindigkeitsvektor im Warp-Fall; `None` wie oben.
+    /// Neuer Geschwindigkeitsvektor, wenn der Flug gesteuert wird; `None` wie oben.
     pub velocity_mps: Option<DVec3>,
+    /// Neue Schiff-Rotation (f64), wenn der Server-Autopilot waehrend
+    /// `Aligning` zum Ansteuerungsvektor bugt; `None` = Rotation unveraendert
+    /// (Warping/Dropout/Idle). net.rs wandelt f64 -> f32 (Zwei-Ebenen-Regel).
+    pub rotation: Option<DQuat>,
     /// `true` = Warp abgeschlossen; net.rs entfernt die Runtime.
     pub finished: bool,
     /// Energie in GJ, die in diesem Tick vom Capacitor abgebucht werden soll
@@ -51,15 +77,22 @@ pub struct WarpTickOutcome {
 impl WarpRuntime {
     /// Ein Tick der State-Maschine zur Weltzeit `now_s` (Sekunden).
     pub fn tick(&mut self, ship: &WarpShipState, now_s: f64) -> WarpTickOutcome {
+        // Autopilot-Delta (Sekunden): Differenz zum letzten Tick. Der erste
+        // Tick nach `start` hat kein Vorbild -> dt = 0 (das Schiff wird an
+        // diesem Tick nur geprueft/telemetriert, noch nicht manoeuvriert).
+        let dt_s = self.last_tick_s.map_or(0.0, |last| (now_s - last).max(0.0));
+        self.last_tick_s = Some(now_s);
+
         match self.phase {
             WarpRuntimePhase::Idle => WarpTickOutcome {
                 telemetry: None,
                 position_m: None,
                 velocity_mps: None,
+                rotation: None,
                 finished: false,
                 charge_gj: None,
             },
-            WarpRuntimePhase::Aligning => self.tick_aligning(ship, now_s),
+            WarpRuntimePhase::Aligning => self.tick_aligning(ship, now_s, dt_s),
             WarpRuntimePhase::Warping(_) => self.tick_warping(now_s),
             WarpRuntimePhase::Dropout => self.tick_dropout(now_s),
         }
@@ -67,32 +100,105 @@ impl WarpRuntime {
 }
 
 impl WarpRuntime {
-    /// Aligning-Phase: prueft die Hard-Start-Bedingung (Peilwinkel + Tempo);
-    /// bei `auto_warp` und ausrichtet wird Energie fuer den Gate-Pass
-    /// reserviert (`charge_gj`) und in `Warping(Accelerating)` gewechselt.
-    fn tick_aligning(&mut self, ship: &WarpShipState, now_s: f64) -> WarpTickOutcome {
+    /// Aligning-Phase: Server-Autopilot (v0.1.6.33 / Roadmap 6.8g) dreht die
+    /// Bug-Achse mit **konstanter Rate** zum Ansteuerungsvektor und Schubt
+    /// entlang desselben, bis die Hard-Start-Bedingung (Peilwinkel + Tempo)
+    /// erfuellt ist. Danach:
+    /// - `auto_warp = true` (Timed-Warp): Energie reservieren (`charge_gj`)
+    ///   und in `Warping(Accelerating)` wechseln.
+    /// - `auto_warp = false` (Align-Manoever ohne Warp, `AlignToCommand`): das
+    ///   Manoevr ist beendet (`finished = true`); net.rs sendet `Done` und
+    ///   verwirft die Runtime (kein `charge_gj`, kein Warping-Wechsel) — sonst
+    ///   bliebe die Client-Warp-HUD/FX fuer immer in `Aligning` haengen.
+    ///
+    /// Der Autopilot manoeuvriert nur, wenn seit dem letzten Tick Zeit
+    /// vergangen ist (`dt_s > 0`); der erste Tick nach `start`/`cancel`
+    /// (dt_s = 0) prueft/telemetriert nur.
+    fn tick_aligning(&mut self, ship: &WarpShipState, now_s: f64, dt_s: f64) -> WarpTickOutcome {
         let Some(aim) = self.aim else {
             return self.noop_outcome();
         };
-        let mut charge_gj = None;
-        if self.auto_warp && !self.charged && self.is_aligned(ship, aim) {
-            charge_gj = Some(self.profile.warp_entry_cost_gj);
-            self.charged = true;
-            self.warp_start_s = Some(now_s);
-            self.phase = WarpRuntimePhase::Warping(WarpPhase::Accelerating);
+
+        // Ansteuerungsvektor (Unit; in `start` aus delta/distance_m gesetzt)
+        // und das Gate-Tempo (Anteil der Subwarp-Maximalgeschwindigkeit).
+        let approach = self.approach_dir;
+        let gate_speed = self.profile.align_speed_frac * self.profile.max_subwarp_speed_mps;
+
+        // --- Server-Autopilot: Rotation + Schub (nur bei dt_s > 0). ---
+        let mut new_rotation = ship.rotation;
+        let mut new_velocity = ship.velocity_mps;
+        if dt_s > 0.0 {
+            // Aktuelle Bug-Richtung aus der Rotation ableiten (deckt sich mit
+            // `ship.forward`; net.rs leitet `forward = rotation * NEG_Z` ab).
+            let cur_forward = ship.rotation.mul_vec3(DVec3::NEG_Z);
+            let cur_len = cur_forward.length();
+            if cur_len > 1e-9 {
+                let cur_forward = cur_forward / cur_len;
+                let cos_angle = cur_forward.dot(approach).clamp(-1.0, 1.0);
+                let angle = cos_angle.acos();
+                if angle > ALIGN_ANGLED_EPSILON_RAD {
+                    // Konstante Rate: Schritt = min(Zielwinkel, rate * dt).
+                    // bewusst Axis-Angle statt slerp — slerp mit festem Faktor
+                    // gaebe eine ABKLINGENDE Rate (und braeuchte ~11 s).
+                    let rate_step = ALIGN_ROTATION_RATE_DEG_S.to_radians() * dt_s;
+                    let step = (angle.min(rate_step) / angle).clamp(0.0, 1.0);
+                    // Rotationsachse = cur_forward x approach (degeneriert bei
+                    // parallels/antiparallelem Vektor — dann nicht drehen).
+                    let axis = cur_forward.cross(approach);
+                    let axis_len = axis.length();
+                    if axis_len > 1e-9 {
+                        let axis = axis / axis_len;
+                        new_rotation = (DQuat::from_axis_angle(axis, angle * step) * ship.rotation)
+                            .normalize();
+                    }
+                }
+            }
+            // Schub entlang des Ansteuerungsvektors, auf das Gate-Tempo
+            // begrenzt — bremst ein bereits schnellere Schiff nicht.
+            let cur_speed = new_velocity.length();
+            if cur_speed < gate_speed {
+                let accel = (gate_speed - cur_speed).min(ALIGN_THRUST_ACCEL_MPS2 * dt_s);
+                new_velocity += approach * accel;
+            }
         }
+        let new_position = ship.position_m + new_velocity * dt_s;
+
+        // --- Hard-Start-Gate (Peilung + Tempo), gegen den Input-Zustand. ---
+        let mut charge_gj = None;
+        let mut finished = false;
+        if self.is_aligned(ship, aim) {
+            if self.auto_warp && !self.charged {
+                charge_gj = Some(self.profile.warp_entry_cost_gj);
+                self.charged = true;
+                self.warp_start_s = Some(now_s);
+                self.phase = WarpRuntimePhase::Warping(WarpPhase::Accelerating);
+            } else if !self.auto_warp {
+                // Align-Manoevr ohne Warp abgeschlossen:finished=true ->
+                // net.rs sendet `Done` + verwirft die Runtime (HUD/FX aus).
+                finished = true;
+                self.phase = WarpRuntimePhase::Idle;
+            }
+        }
+
+        // Telemetrie-Phase: nach dem Gate-Pass zeigt die Runtime schon die
+        // neue Warp-Phase (Accelerating); sonst bleibt sie beim Aligning.
+        let snap_phase = match self.phase {
+            WarpRuntimePhase::Warping(_) => self.phase.wire_phase(),
+            _ => WarpTelemetryPhase::Aligning,
+        };
         let remaining_m = (aim.target_position_m - ship.position_m).length();
         let snap = WarpTelemetrySnapshot {
-            phase: self.phase.wire_phase(),
-            speed_mps: ship.velocity_mps.length(),
+            phase: snap_phase,
+            speed_mps: new_velocity.length(),
             remaining_m,
             progress: 0.0,
         };
         WarpTickOutcome {
             telemetry: self.emit_telemetry(now_s, snap),
-            position_m: None,
-            velocity_mps: None,
-            finished: false,
+            position_m: Some(new_position),
+            velocity_mps: Some(new_velocity),
+            rotation: Some(new_rotation),
+            finished,
             charge_gj,
         }
     }
@@ -126,6 +232,7 @@ impl WarpRuntime {
                 telemetry: self.emit_telemetry(now_s, snap),
                 position_m: None,
                 velocity_mps: Some(self.approach_dir * sample.v_mps),
+                rotation: None,
                 finished: false,
                 charge_gj: None,
             };
@@ -144,6 +251,7 @@ impl WarpRuntime {
             telemetry: self.emit_telemetry(now_s, snap),
             position_m: Some(position_m),
             velocity_mps: Some(velocity_mps),
+            rotation: None,
             finished: false,
             charge_gj: None,
         }
@@ -175,6 +283,7 @@ impl WarpRuntime {
             telemetry: self.emit_telemetry(now_s, snap),
             position_m: Some(position_m),
             velocity_mps: Some(velocity_mps),
+            rotation: None,
             finished,
             charge_gj: None,
         }
@@ -211,6 +320,7 @@ impl WarpRuntime {
             telemetry: None,
             position_m: None,
             velocity_mps: None,
+            rotation: None,
             finished: false,
             charge_gj: None,
         }
@@ -243,6 +353,8 @@ mod tests {
             position_m: DVec3::ZERO,
             velocity_mps: DVec3::X * 250.0,
             forward: DVec3::X,
+            // forward = rotation * NEG_Z => Rotation dreht -Z um -90 Grad auf +X.
+            rotation: DQuat::from_axis_angle(DVec3::Y, -std::f64::consts::FRAC_PI_2),
         };
         // Tick 1: Aligning -> Gate-Pass -> Warping(Accelerating) + Abbuchung.
         let out1 = rt.tick(&ship, 0.0);
@@ -288,6 +400,8 @@ mod tests {
             position_m: DVec3::ZERO,
             velocity_mps: DVec3::X * 250.0,
             forward: DVec3::X,
+            // forward = rotation * NEG_Z => Rotation dreht -Z um -90 Grad auf +X.
+            rotation: DQuat::from_axis_angle(DVec3::Y, -std::f64::consts::FRAC_PI_2),
         };
         // Gate-Pass -> Warping (Streuung spaeter mit range_m).
         rt.tick(&ship, 0.0);
@@ -302,6 +416,237 @@ mod tests {
             d >= range_m - 1e-6 && d <= range_m + DROPOUT_SCATTER_RADIUS_M + 1e-6,
             "Ankunftsdistanz {d} ausserhalb [{range_m}, {}]",
             range_m + DROPOUT_SCATTER_RADIUS_M
+        );
+    }
+
+    /// Minimaler Nachbau des net.rs-Tick-Loops (Schritt 4b-bis): baut pro
+    /// Tick den [`WarpShipState`] aus dem lokalen Schiffszustand, tickt die
+    /// Runtime und wendet das Ergebnis (Position/Geschwindigkeit/Rotation)
+    /// wieder an. So testet der Autopilot deterministisch, was der Server im
+    /// Live-Betrieb tut (inkl. der Ein-Tick-Verzoegerung von `forward`).
+    struct TestShip {
+        position_m: DVec3,
+        velocity_mps: DVec3,
+        rotation: DQuat,
+    }
+
+    impl TestShip {
+        fn warp_ship_state(&self) -> WarpShipState {
+            WarpShipState {
+                position_m: self.position_m,
+                velocity_mps: self.velocity_mps,
+                forward: self.rotation.mul_vec3(DVec3::NEG_Z),
+                rotation: self.rotation,
+            }
+        }
+
+        fn apply(&mut self, outcome: &WarpTickOutcome) {
+            if let Some(p) = outcome.position_m {
+                self.position_m = p;
+            }
+            if let Some(v) = outcome.velocity_mps {
+                self.velocity_mps = v;
+            }
+            if let Some(r) = outcome.rotation {
+                self.rotation = r;
+            }
+        }
+    }
+
+    #[test]
+    fn autopilot_rotiert_bug_zum_ziel_dann_gate_pass() {
+        // v0.1.6.33 (Roadmap 6.8g): Vorher hing der Timed-Warp fuer immer in
+        // Aligning — es gab keinen Server-Autopiloten und der Bug zeigte
+        // seitlich weg vom Ziel, also wurde die Hard-Start-Bedingung (Peilung
+        // + Tempo) nie erfuellt. Jetzt dreht der Autopilot den Bug zum
+        // Ansteuerungsvektor; das Schiff coastet hier schon mit Gate-Tempo
+        // (+X >= 187.5 m/s), nur die Peilung fehlt. Nach dem Drehe wechselt
+        // auto_warp=true in Warping(Accelerating) und bucht die Gate-Energie.
+        let profil = test_profil();
+        let cost = profil.warp_entry_cost_gj;
+        let distance_m = 1.5e11;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        // Coastet mit +X (>= Gate-Tempo), Bug zeigt aber seitlich (-Z).
+        let mut ship = TestShip {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::X * 250.0,
+            rotation: DQuat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+        };
+        let dt = 1.0 / 30.0;
+        let mut now_s = 0.0;
+        let mut charged_at_s = f64::NEG_INFINITY;
+        let mut aligned_deg = 180.0;
+        for _ in 0..300 {
+            let outcome = rt.tick(&ship.warp_ship_state(), now_s);
+            if outcome.charge_gj == Some(cost) {
+                charged_at_s = now_s;
+            }
+            ship.apply(&outcome);
+            now_s += dt;
+            if matches!(rt.phase(), WarpRuntimePhase::Warping(_)) {
+                let fwd = ship.rotation.mul_vec3(DVec3::NEG_Z);
+                aligned_deg = fwd.dot(DVec3::X).clamp(-1.0, 1.0).acos().to_degrees();
+                break;
+            }
+        }
+        assert!(
+            matches!(rt.phase(), WarpRuntimePhase::Warping(_)),
+            "Timed-Warp muss aus Aligning in Warping wechseln (kein Haengen)"
+        );
+        assert!(charged_at_s.is_finite(), "Gate-Pass bucht Gate-Energie");
+        assert!(
+            charged_at_s < 2.0,
+            "Aligning darf nicht haengen (90 Grad bei 90 Grad/s)"
+        );
+        assert!(
+            aligned_deg <= profil.align_angle_deg,
+            "Bug muss zum Ziel zeigen"
+        );
+    }
+
+    #[test]
+    fn align_manoevr_ohne_auto_warp_endet_mit_done() {
+        // v0.1.6.33 (Roadmap 6.8g): AlignToCommand (auto_warp=false)
+        // manoeuvriert nur auf das Ziel, loest aber KEINEN Warp aus. Vorher
+        // blieb die Runtime nach dem Ausrichten fuer immer in Aligning — die
+        // Client-Warp-HUD/FX liefen dann ewig weiter (der gemeldete Haenged,
+        // main.gd treat jede Phase ausser idle/done als FX-aktiv). Jetzt endet
+        // das Manoevr mit finished=true: net.rs sendet Done und verwirft die
+        // Runtime (HUD/FX aus).
+        let profil = test_profil();
+        let distance_m = 1.5e11;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, false)
+            .expect("Start");
+        assert!(matches!(rt.phase(), WarpRuntimePhase::Aligning));
+        // Coastet mit Gate-Tempo zum Ziel (+X), Bug zeigt seitlich (-Z):
+        // der Autopilot dreht; sobald die Peilung passt, ist das Manoevr
+        // beendet (kein Warp, keine Abbuchung).
+        let mut ship = TestShip {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::X * 250.0,
+            rotation: DQuat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+        };
+        let dt = 1.0 / 30.0;
+        let mut now_s = 0.0;
+        let mut finished = false;
+        let mut saw_warping = false;
+        let mut saw_charge = false;
+        for _ in 0..300 {
+            let outcome = rt.tick(&ship.warp_ship_state(), now_s);
+            if matches!(rt.phase(), WarpRuntimePhase::Warping(_)) {
+                saw_warping = true;
+            }
+            if outcome.charge_gj.is_some() {
+                saw_charge = true;
+            }
+            ship.apply(&outcome);
+            now_s += dt;
+            if outcome.finished {
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            finished,
+            "Align-Manoevr muss enden (sonst haengt die Client-HUD in Aligning)"
+        );
+        assert!(matches!(rt.phase(), WarpRuntimePhase::Idle));
+        assert!(
+            !saw_warping,
+            "Align-Manoevr ohne Warp darf nie Warping werden"
+        );
+        assert!(
+            !saw_charge,
+            "Align-Manoevr ohne Warp bucht keine Gate-Energie"
+        );
+    }
+
+    #[test]
+    fn cancel_waehrend_aligning_setzt_idle() {
+        // v0.1.6.33 (Roadmap 6.8g): Ein CancelWarpCommand (oder Abbruch)
+        // waehrend des Aligning muss die Runtime sauber auf Idle zurueck —
+        // kein haengender Aligning-Zustand; ein Folgetick ist ein No-op.
+        let profil = test_profil();
+        let distance_m = 1.5e11;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        assert!(matches!(rt.phase(), WarpRuntimePhase::Aligning));
+        // Ein Autopilot-Tick (Bug dreht etwas), dann abbrechen.
+        let ship = TestShip {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::ZERO,
+            rotation: DQuat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+        };
+        let _ = rt.tick(&ship.warp_ship_state(), 0.0);
+        rt.cancel();
+        assert!(matches!(rt.phase(), WarpRuntimePhase::Idle));
+        assert!(!rt.is_active());
+        // Nach cancel: ein weiterer Tick ist ein No-op (Idle) — kein Panik,
+        // keine Telemetrie, nicht finished, keine Rotation.
+        let out = rt.tick(&ship.warp_ship_state(), 1.0);
+        assert!(!out.finished);
+        assert!(out.telemetry.is_none());
+        assert!(out.rotation.is_none());
+    }
+
+    #[test]
+    fn autopilot_schub_beschleunigt_entlang_ansteuerung() {
+        // v0.1.6.33 (Roadmap 6.8g): Steht das SchiffStill (Tempo < Gate-Tempo),
+        // Schubt der Autopilot entlang des Ansteuerungsvektors. Der Bug zeigt
+        // hier schon zum Ziel (+X), nur das Tempo fehlt — nach ~2 s (50 m/s^2)
+        // muss die Geschwindigkeit ~98 m/s betragen und die Phase noch
+        // Aligning sein (das Gate-Tempo 187.5 m/s ist noch nicht erreicht).
+        let profil = test_profil();
+        let distance_m = 1.5e11;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        // Stillstand, Bug zum Ziel (+X): nur der Schub fehlt.
+        let mut ship = TestShip {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::ZERO,
+            rotation: DQuat::from_axis_angle(DVec3::Y, -std::f64::consts::FRAC_PI_2),
+        };
+        let dt = 1.0 / 30.0;
+        let mut now_s = 0.0;
+        for _ in 0..60 {
+            // 60 Ticks * (1/30) s = 2 s (erster Tick dt=0, dann 59 Schub-Ticks).
+            let outcome = rt.tick(&ship.warp_ship_state(), now_s);
+            ship.apply(&outcome);
+            now_s += dt;
+        }
+        assert!(
+            matches!(rt.phase(), WarpRuntimePhase::Aligning),
+            "Phase bleibt Aligning, bis das Gate-Tempo erreicht ist"
+        );
+        let v = ship.velocity_mps;
+        assert!(
+            v.dot(DVec3::X) > 90.0,
+            "Schub beschleunigt zum Ziel (+X): {v:?}"
+        );
+        assert!(
+            v.length() < 110.0,
+            "Schub bleibt unter dem Gate-Tempo (nach 2 s < 110 m/s): {v:?}"
         );
     }
 }

@@ -118,6 +118,11 @@ pub struct WarpRuntime {
     warp_start_s: Option<f64>,
     dropout_start_s: Option<f64>,
     dropout_position_m: Option<DVec3>,
+    /// v0.1.6.33 (Roadmap 6.8g): Weltzeit des letzten `tick` — Basis für das
+    /// Autopilot-Delta `dt_s` im `Aligning` (der Server-Autopilot dreht den
+    /// Bug zum Ansteuerungsvektor und Schubt). `None` = noch kein Tick seit
+    /// `start`/`cancel` (erster Tick manövrieret nicht, nur Pruefung).
+    last_tick_s: Option<f64>,
     auto_warp: bool,
     charged: bool,
     seed: u64,
@@ -139,6 +144,7 @@ impl WarpRuntime {
             warp_start_s: None,
             dropout_start_s: None,
             dropout_position_m: None,
+            last_tick_s: None,
             auto_warp: false,
             charged: false,
             seed: 0,
@@ -211,6 +217,7 @@ impl WarpRuntime {
         self.warp_start_s = None;
         self.dropout_start_s = None;
         self.dropout_position_m = None;
+        self.last_tick_s = None;
         self.auto_warp = auto_warp;
         self.charged = false;
         self.last_telemetry_s = f64::NEG_INFINITY;
@@ -226,6 +233,7 @@ impl WarpRuntime {
         self.warp_start_s = None;
         self.dropout_start_s = None;
         self.dropout_position_m = None;
+        self.last_tick_s = None;
         self.charged = false;
     }
 }
