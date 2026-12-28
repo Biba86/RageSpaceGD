@@ -206,15 +206,9 @@ func _update_hover_pause() -> void:
 	_model.set_hover_paused(not _hover_row.is_empty() or not _hover_bracket.is_empty())
 
 
-## Rahmen: SVG-Asset ist Default (v0.1.6.16/6.6c); der prozedurale
-## StyleBoxFlat-Rahmen (overview_frame_builder.gd) bleibt der Fallback.
-## mouse_filter IGNORE, damit der Rahmen nie die Maus blockiert.
+## Rahmen: SVG-Asset ist Default (v0.1.6.16/6.6c); prozeduraler StyleBoxFlat-
+## Rahmen (overview_frame_builder.gd) bleibt der Fallback (mouse_filter IGNORE).
 func _build_frame() -> void:
-	# Zentrierte Panel-Box (Muster fitting_window.gd: zentrale Box mit
-	# PRESET_CENTER + Offsets; Rahmen und Content haengen als FULL_RECT-
-	# Kinder DARINN). Bugfix v0.1.6.9: content haengte bisher an der
-	# Fullscreen-Wurzel und layoutete viewport-weit oben-links am leeren
-	# Rahmen vorbei. mouse_filter IGNORE wie die Wurzel (NON-MODAL).
 	_panel_box = Control.new()
 	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_panel_box)
@@ -223,15 +217,16 @@ func _build_frame() -> void:
 	_panel_box.offset_top = -PANEL_H * 0.5
 	_panel_box.offset_right = PANEL_W * 0.5
 	_panel_box.offset_bottom = PANEL_H * 0.5
-	# Asset-Ladung (USE_FRAME_ASSET=true): Das SVG liegt seit v0.1.6.16 in
-	# res:// (assets/ui/overview_frame.svg) und wird vom Godot-4.8-Import zur
-	# CompressedTexture2D — ResourceLoader.exists()/load() genuegen (der
+	# Asset-Ladung (USE_FRAME_ASSET=true): SVG liegt seit v0.1.6.16 in res://
+	# und wird zum CompressedTexture2D importiert — load() genuegt (der
 	# FileAccess-Workaround v0.1.6.9 galt fuer das alte PNG ausserhalb res://).
-	# Fallback bleibt der prozedurale Rahmen (fehlender/kaputter Import).
+	# Fallback: prozeduraler Rahmen bei fehlendem/kaputtem Import.
 	var tex: Texture2D = null
 	if USE_FRAME_ASSET:
 		if ResourceLoader.exists(FRAME_PATH):
 			tex = load(FRAME_PATH) as Texture2D
+		else:
+			push_warning("overview_panel: Rahmen-Asset fehlt — prozeduraler Fallback (Godot einmal mit --import starten?)")
 	if tex != null:
 		var atlas := AtlasTexture.new()
 		atlas.atlas = tex
@@ -342,6 +337,7 @@ func _build_ui() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.clip_contents = true # v0.1.6.19: keine Zeilen ueber den Rahmen
 	vbox.add_child(scroll)
 	_row_list = OVERVIEW_ROW_LIST_SCRIPT.new()
 	_row_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL

@@ -45,7 +45,19 @@ static func column_widths(avail: float) -> Array:
 	var type_w := avail * COL_TYPE_FRAC
 	var speed_w := avail * COL_SPEED_FRAC
 	var name_w := avail - 4.0 * COL_SEP - glyph - dist - type_w - speed_w
-	return [glyph, dist, maxf(name_w, 0.0), type_w, speed_w]
+	# v0.1.6.19 (6.6e): Harte Obergrenze — falls die Summe (z. B. weil
+	# COL_DIST_MIN_W bei sehr schmaler Breite uebersteht) groesser als avail
+	# ist, alle Spalten proportional skalieren: Zeilen ueberstehen NIE.
+	name_w = maxf(name_w, 0.0)
+	var total := glyph + dist + type_w + speed_w + name_w + 4.0 * COL_SEP
+	if total > avail and total > 0.0:
+		var k := avail / total
+		glyph *= k
+		dist *= k
+		type_w *= k
+		speed_w *= k
+		name_w *= k
+	return [glyph, dist, name_w, type_w, speed_w]
 
 ## Zeilen-Glyphe je Art (Fallback fuer unbekannte Arten: "?").
 const GLYPHS := {
@@ -107,6 +119,11 @@ func _relayout_columns() -> void:
 		nodes["dist"].custom_minimum_size.x = float(widths[1])
 		nodes["type"].custom_minimum_size.x = float(widths[3])
 		nodes["speed"].custom_minimum_size.x = float(widths[4])
+		# v0.1.6.19 (6.6e): Zeilenpanels exakt auf Listenbreite zwingen —
+		# sonst koennte ein veralteter Mindestwert aus der Zeilen-Erzeugung
+		# (size.x vor dem ersten Layout) die Zeile ueberstehen lassen.
+		var row_panel: Control = nodes["panel"]
+		row_panel.custom_minimum_size.x = size.x
 	columns_resized.emit(size.x)
 
 
