@@ -188,34 +188,39 @@ func _place(node: Control, rect: Rect2) -> void:
 ## Balken leer/gedimmt, Wert "(demnächst)"). Zeile = Label + Steps-Balken
 ## + Wert; die Geometrie setzt _relayout (REGION_LEFT/RIGHT).
 func _build_bars() -> void:
-	_bar_boxes.append(_bar_column(["shield", "armor", "hull"], 3.4))
-	_bar_boxes.append(_bar_column(["power", "systems"], 5.6))
+	# v0.1.6.17 (6.7c): linke Spalte "dicht" — 3 Zeilen (SHO/ARM/HUL) müssen in
+	# die SVG-Trapez-Region (REGION_LEFT, Hoehe 43) passen; ohne verdichtung
+	# (Font 12 + Sep 3 + Balken 10) uebersteht HUL die Region unten.
+	_bar_boxes.append(_bar_column(["shield", "armor", "hull"], 3.4, true))
+	_bar_boxes.append(_bar_column(["power", "systems"], 5.6, false))
 	# Platzhalter-Balken einmalig konfigurieren (gedimmte Steps-Zellen;
 	# Value bleibt 0 — _apply_bar laeuft fuer PWR/SYS nie).
 	_configure_bar("power", _bars["power"], 8, ACCENT2)
 	_configure_bar("systems", _bars["systems"], 4, TEXT_C)
 
 
-func _bar_column(keys: Array, value_min_w: float) -> VBoxContainer:
+func _bar_column(keys: Array, value_min_w: float, dense := false) -> VBoxContainer:
 	var box := VBoxContainer.new()
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 3)
+	# v0.1.6.17 (6.7c): dichte Variante — kleiner Separation + Font, damit alle
+	# Zeilen in die SVG-Region passen (siehe _build_bars).
+	box.add_theme_constant_override("separation", 1 if dense else 3)
 	_root.add_child(box)
 	for key in keys:
 		var row := HBoxContainer.new()
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_theme_constant_override("separation", 6)
 		box.add_child(row)
-		var label := _scaled_label(LOCALES.t("hud.bar_" + key), ACCENT2, 12, 2.4)
+		var label := _scaled_label(LOCALES.t("hud.bar_" + key), ACCENT2, 10 if dense else 12, 2.4)
 		label.clip_text = true
 		row.add_child(label)
 		var bar := TextureProgressBar.new()
 		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		bar.custom_minimum_size = Vector2(24, 10)
+		bar.custom_minimum_size = Vector2(20.0 if dense else 24.0, 8.0 if dense else 10.0)
 		row.add_child(bar)
-		var value := _scaled_label("", TEXT_C, 11, value_min_w)
+		var value := _scaled_label("", TEXT_C, 10 if dense else 11, value_min_w)
 		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		value.clip_text = true
 		row.add_child(value)
