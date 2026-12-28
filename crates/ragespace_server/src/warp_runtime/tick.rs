@@ -29,9 +29,21 @@ const ALIGN_ROTATION_RATE_DEG_S: f64 = 90.0;
 
 /// Server-Autopilot-Schub beim `Aligning` (m/s^2) entlang des
 /// Ansteuerungsvektors — beschleunigt das Schiff auf das Gate-Tempo
-/// (`align_speed_frac · max_subwarp_speed_mps`), auf das Subwarp-Maximum
-/// begrenzt.
+/// (`align_speed_frac · max_subwarp_speed_mps`) zuzüglich
+/// [`ALIGN_GATE_MARGIN_MPS`], auf das Subwarp-Maximum begrenzt.
 const ALIGN_THRUST_ACCEL_MPS2: f64 = 50.0;
+
+/// Ueberhöhung-Marge (m/s) fuer den Autopilot-Schub beim `Aligning`
+/// (v0.1.6.34, Roadmap 6.8g-Followup): net.rs schreibt die Outcome-
+/// Velocity jeden Tick als f32 zurueck in den Physik-Zustand; ohne
+/// Marge pendelt sich das Tempo durch Vektor-Akkumulation + f32-Rundung
+/// bei generischen Ansteuerungsvektoren knapp UNTER das Gate-Tempo ein
+/// (187.49999359 < 187.5 fuer immer — Tick-Replay-belegter Deadlock),
+/// und das harte `>=`-Gate in `is_aligned` schnappt nie zu. Der Schub
+/// cappt deshalb auf `Gate-Tempo + Marge` (begrenzt auf das Subwarp-
+/// Maximum); `is_aligned` selbst BLEIBT streng bei `>= min_speed` — die
+/// Gate-Semantik aendert sich nicht.
+const ALIGN_GATE_MARGIN_MPS: f64 = 1.0;
 
 /// Winkel-Epsilon (Rad): darunter gilt die Bug-Achse als bereits auf den
 /// Ansteuerungsvektor ausgerichtet (vermeidet Division durch ~0 im
@@ -153,11 +165,19 @@ impl WarpRuntime {
                     }
                 }
             }
-            // Schub entlang des Ansteuerungsvektors, auf das Gate-Tempo
-            // begrenzt — bremst ein bereits schnellere Schiff nicht.
+            // Schub entlang des Ansteuerungsvektors, auf das Gate-Tempo PLUS
+            // Marge begrenzt — bremst ein bereits schnelleres Schiff nicht.
+            // v0.1.6.34: Die Marge ist Pflicht — net.rs schreibt die
+            // Outcome-Velocity jeden Tick als f32 zurueck in den Physik-
+            // Zustand; ohne Marge pendelt sich das Tempo durch Vektor-
+            // Akkumulation + f32-Rundung knapp UNTER das Gate-Tempo ein und
+            // das harte `>=`-Gate in `is_aligned` schnappt nie zu
+            // (Autopilot-Deadlock). `is_aligned` selbst bleibt streng.
+            let target_speed =
+                (gate_speed + ALIGN_GATE_MARGIN_MPS).min(self.profile.max_subwarp_speed_mps);
             let cur_speed = new_velocity.length();
-            if cur_speed < gate_speed {
-                let accel = (gate_speed - cur_speed).min(ALIGN_THRUST_ACCEL_MPS2 * dt_s);
+            if cur_speed < target_speed {
+                let accel = (target_speed - cur_speed).min(ALIGN_THRUST_ACCEL_MPS2 * dt_s);
                 new_velocity += approach * accel;
             }
         }
@@ -440,15 +460,31 @@ mod tests {
             }
         }
 
+        /// Wendet das Outcome an — emuliert den net.rs-Writeback (v0.1.6.34):
+        /// net.rs schreibt Position/Velocity/Rotation jeden Tick als f32 in
+        /// den Physik-Zustand (`as f32`-Cast, Zwei-Ebenen-Regel) und liest
+        /// sie im naechsten Tick wieder als f64. Der Helper jagt die Werte
+        /// pro Tick explizit durch f32 (f64 -> f32 -> f64) — sonst testet
+        /// er eine Praezision, die der Server live nie hat (v0.1.6.33 war
+        /// gruen, weil `TestShip` in reinem f64 rechnete, wo
+        /// `cur + (187.5 - cur) == 187.5` exakt ist; erst der f32-Writeback
+        /// kippt die Gleichheit -> Autopilot-Deadlock).
         fn apply(&mut self, outcome: &WarpTickOutcome) {
             if let Some(p) = outcome.position_m {
-                self.position_m = p;
+                self.position_m =
+                    DVec3::new(p.x as f32 as f64, p.y as f32 as f64, p.z as f32 as f64);
             }
             if let Some(v) = outcome.velocity_mps {
-                self.velocity_mps = v;
+                self.velocity_mps =
+                    DVec3::new(v.x as f32 as f64, v.y as f32 as f64, v.z as f32 as f64);
             }
             if let Some(r) = outcome.rotation {
-                self.rotation = r;
+                self.rotation = DQuat::from_xyzw(
+                    r.x as f32 as f64,
+                    r.y as f32 as f64,
+                    r.z as f32 as f64,
+                    r.w as f32 as f64,
+                );
             }
         }
     }
@@ -647,6 +683,79 @@ mod tests {
         assert!(
             v.length() < 110.0,
             "Schub bleibt unter dem Gate-Tempo (nach 2 s < 110 m/s): {v:?}"
+        );
+    }
+
+    #[test]
+    fn autopilot_gate_passyiert_mit_f32_physik_writeback() {
+        // v0.1.6.34 (Roadmap 6.8g-Followup): REGRESSIONSTEST fuer den
+        // Autopilot-Deadlock. Der Schub von v0.1.6.33 cappte auf GENAU das
+        // Gate-Tempo (187.5 m/s); net.rs schreibt die Outcome-Velocity jeden
+        // Tick als f32 zurueck in den Physik-Zustand. Durch Vektor-
+        // Akkumulation + f32-Rundung pendelt sich das Tempo bei generischen
+        // (nicht achsigen) Ansteuerungsvektoren bei ~187.49999 m/s ein —
+        // das harte `>=`-Gate in `is_aligned` schnappt NIE zu und die Phase
+        // haengt endlos in Aligning (Tick-Replay der exakten Logik bei 30 Hz:
+        // Winkel ~1e-6 Grad = OK, Tempo 187.49999359 < 187.5 fuer immer).
+        // Warum die 6.8g-Tests gruen waren: `TestShip` rechnete in reinem
+        // f64 OHNE f32-Round-Trip — dort ist `cur + (187.5 - cur) == 187.5`
+        // exakt und das Gate passiert. Der Helper emuliert den Round-Trip
+        // jetzt (siehe `TestShip::apply`).
+        //
+        // Setup: STILLSTAND, Bug zeigt WEG vom Ziel, Ziel in ~0,22 AU in
+        // Richtung (1,1,0)/sqrt(2) — bewusst NICHT auf einer Achse: auf der
+        // X-Achse allein ist 187.5 f32-exakt und der Deadlock fiel nicht auf.
+        // Erwartung (nach dem Marge-Fix): Wechsel nach Warping(Accelerating)
+        // innerhalb von <= 120 Simulationssekunden.
+        let profil = test_profil();
+        let cost = profil.warp_entry_cost_gj;
+        let distance_m = 0.22 * 1.496e11; // ~0,22 AU (f64-Weltkoordinaten)
+        let dir = DVec3::new(1.0, 1.0, 0.0).normalize();
+        let aim = WarpAim {
+            target_position_m: dir * distance_m,
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, 0.0, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        // Stillstand; Bug zeigt 180 Grad vom Ziel weg (dreht mit 90 Grad/s
+        // zurueck; auch die Rotation wird pro Tick f32 zurueckgeschrieben).
+        let away = -dir;
+        let rot_axis = DVec3::NEG_Z.cross(away).normalize();
+        let rot_angle = DVec3::NEG_Z.dot(away).acos();
+        let mut ship = TestShip {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::ZERO,
+            rotation: DQuat::from_axis_angle(rot_axis, rot_angle),
+        };
+        let dt = 1.0 / 30.0;
+        let mut now_s = 0.0;
+        let mut charged_at_s = f64::NEG_INFINITY;
+        // <= 120 Simulationssekunden bei 30 Hz = 3600 Ticks.
+        for _ in 0..3600 {
+            let outcome = rt.tick(&ship.warp_ship_state(), now_s);
+            if outcome.charge_gj == Some(cost) {
+                charged_at_s = now_s;
+            }
+            ship.apply(&outcome);
+            now_s += dt;
+            if matches!(rt.phase(), WarpRuntimePhase::Warping(_)) {
+                break;
+            }
+        }
+        assert!(
+            matches!(
+                rt.phase(),
+                WarpRuntimePhase::Warping(WarpPhase::Accelerating)
+            ),
+            "Timed-Warp muss innerhalb von 120 s nach Warping(Accelerating) \
+             wechseln — sonst Deadlock (Phase haengt in {:?}: der f32-Writeback \
+             verweigert das exakte Gate-Tempo 187.5 m/s)",
+            rt.phase()
+        );
+        assert!(
+            charged_at_s.is_finite(),
+            "Gate-Pass bucht Gate-Energie (kein Haengen in Aligning)"
         );
     }
 }
