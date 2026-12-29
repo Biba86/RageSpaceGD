@@ -101,6 +101,10 @@ const CONNECT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/connect_contr
 ## v0.1.6.49 (Roadmap 6.8t Phase 2a): Main-HUD-Controller (HUD-Zeilen,
 ## Statusbalken, f64-Absolutposition, Maus-Reticle) — Verbatim-Extrakt.
 const MAIN_HUD_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/main_hud_controller.gd")
+## v0.1.6.49 (Roadmap 6.8t Phase 2b): Flight-Input-Controller (Cruise-
+## Sync, 6-DOF-Server-Input, Maus-Steering, Maus-Flug-Toggle) —
+## Verbatim-Extrakt.
+const FLIGHT_INPUT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/flight_input_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -225,6 +229,9 @@ var warp_hud = null
 var connect_controller = null
 var ui_smoke_test = null
 var main_hud_controller = null
+## v0.1.6.49 (Roadmap 6.8t Phase 2b): Flight-Input-Controller (Cruise-
+## Sync, 6-DOF-Input, Maus-Steering/-Flug) — werden in _ready erzeugt.
+var flight_input_controller = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -320,6 +327,12 @@ func _ready() -> void:
 	main_hud_controller = MAIN_HUD_CONTROLLER_SCRIPT.new()
 	add_child(main_hud_controller)
 	main_hud_controller.setup(self)
+	# v0.1.6.49 (Roadmap 6.8t Phase 2b): Flight-Input-Controller erzeugen —
+	# Cruise-Sync, 6-DOF-Server-Input und Maus-Flug sind als Verbatim-
+	# Extrakte dorthin gewandert (Muster: .new() -> add_child -> setup).
+	flight_input_controller = FLIGHT_INPUT_CONTROLLER_SCRIPT.new()
+	add_child(flight_input_controller)
+	flight_input_controller.setup(self)
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
 	connect_controller._load_mod_packs()
@@ -437,7 +450,7 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	_handle_gameplay_actions()
-	_send_flight_input_if_connected(delta)
+	flight_input_controller._send_flight_input_if_connected(delta)
 	_update_orbit_state()
 	if _orbiting:
 		_update_orbit_camera()
@@ -459,12 +472,12 @@ func _handle_gameplay_actions() -> void:
 		if controls_menu.visible:
 			controls_menu.close_menu()
 		elif not fitting_window.visible:
-			_set_mouse_flight(false)
+			flight_input_controller._set_mouse_flight(false)
 			controls_menu.open_menu()
 		return
 	# v0.1.5.6 (Prompt 5.7): Cruise-Haltezustand spiegeln — bewusst VOR den
 	# Modal-Guards, damit ein verpasstes Loslassen Cruise nicht hängen lässt.
-	_sync_cruise_input()
+	flight_input_controller._sync_cruise_input()
 	if controls_menu.visible:
 		return
 	if CONTROLS.is_action_just_pressed("toggle_fitting"):
@@ -485,13 +498,13 @@ func _handle_gameplay_actions() -> void:
 		if overview_panel.visible:
 			overview_panel.close_window()
 		else:
-			_set_mouse_flight(false)
+			flight_input_controller._set_mouse_flight(false)
 			overview_panel.open_window()
 	# v0.1.6.28 (Roadmap 6.8c): Ctrl+Space ist der cancel_warp-Akkord. Godot
 	# matcht Aktionen non-exact, daher feuerte Ctrl+Space ZUSAETZLICH die
 	# schlichte Space-Bindung hier. Bei gehaltenem Ctrl also ueberspringen.
 	if CONTROLS.is_action_just_pressed("toggle_mouse_flight") and not Input.is_key_pressed(KEY_CTRL):
-		_set_mouse_flight(not _mouse_flight_active)
+		flight_input_controller._set_mouse_flight(not _mouse_flight_active)
 	if CONTROLS.is_action_just_pressed("target_nearest"):
 		_lock_nearest_target(-1)
 	if CONTROLS.is_action_just_pressed("target_next"):
@@ -513,153 +526,10 @@ func _handle_gameplay_actions() -> void:
 		overview_panel._request_cancel_warp()
 
 
-## v0.1.5.6 (Prompt 5.7): Cruise-Engine ist eine Halte-Aktion (Shift+W):
-## Halten = ToggleCruise(true) (Ladeverzögerung, dann Schub-Boost),
-## Loslassen = ToggleCruise(false) (Entladeverzögerung). Autorität für die
-## Phasen (0 = aus, 1 = lädt auf, 2 = aktiv, 3 = entlädt) hat der Server;
-## der Client bekommt die Phase im Snapshot zurück (`cruise_state`,
-## HUD-Zeile + Engine-FX in ship.gd). Bewusst Zustands-Spiegelung statt
-## Flanken-Event: `is_action_pressed` korrigiert auch dann, wenn ein
-## modales Fenster dazwischengekommen ist.
-func _sync_cruise_input() -> void:
-	var cruise_held := CONTROLS.is_action_pressed("cruise")
-	if cruise_held == _cruise_wanted:
-		return
-	_cruise_wanted = cruise_held
-	if not network.is_server_connected():
-		return
-	if network.toggle_cruise(cruise_held):
-		print("RageSpace: Cruise %s." % ["eingeleitet (Shift+W halten)" if cruise_held else "ausgeschaltet"])
-	else:
-		push_warning("RageSpace: Cruise-Befehl nicht gesendet (keine Verbindung?).")
-
-
-## Leitet den 6-DOF-Input pro Frame an den Server weiter. Der Server
-## legt ihn in einen Einzel-Slot pro Client ("letzter Wert gewinnt",
-## siehe net.rs) und wendet ihn genau einmal pro Tick an — jedes Frame
-## senden ist daher korrekt und deckt Tastentaps zwischen zwei Ticks
-## lueckenlos ab. Bleibt das Senden aus (modales Fenster offen),
-## entfernt der Server den Slot pro Tick und wendet dann von selbst
-## Null-Input an (das Schiff gleitet aus) — genau das gewollte Modell
-## fuer das Steuerungs-Menü: kein veralteter Schub aus dem Spiel.
-func _send_flight_input_if_connected(delta: float) -> void:
-	# v0.4.2/v0.5.4: solange ein modales Fenster offen ist, wird kein
-	# Flug-Input gesendet (Fitting/Steuerung soll nicht ins Schiff
-	# laufen); der Server applied in diesem Fall automatisch Null-Input.
-	if fitting_window.visible or controls_menu.visible:
-		return
-	if not network.is_server_connected():
-		return
-	var thrust := Vector3.ZERO
-	var rotation_input := Vector3.ZERO
-
-	# --- Schub (Freelancer-Throttle; lokal: -Z vorwaerts). ---
-	# W/S rampen `_throttle` in [-1, 1]; der linke Joystick-Stick setzt
-	# den Vorschub waehrend des Ausschlags direkt analog (Twin-Stick)
-	# und schreibt den Wert fuer diesen Frame zurueck.
-	# v0.1.6.47 (Roadmap 6.8s): Ohne jede Schub-Eingabe (beide Tasten
-	# los, Stick in der Deadzone — `get_axis_strength` wendet die
-	# Deadzone bereits an) => `_throttle = 0` — der Server-Bremse-
-	# Zustand (Schub == 0, `physics::BRAKE_STOP_SECONDS`) stoppt das
-	# Schiff dann aktiv statt es treiben zu lassen. Ausnahme: der
-	# Mausrad-Modus (`wheel_controls_throttle`) setzt den Schub absolut
-	# ueber das Mausrad — dessen Erhalten ist dort gewollt.
-	var thrust_input := false
-	if CONTROLS.is_action_pressed("throttle_up"):
-		_throttle = minf(_throttle + THROTTLE_RATE * delta, 1.0)
-		thrust_input = true
-	if CONTROLS.is_action_pressed("throttle_down"):
-		_throttle = maxf(_throttle - THROTTLE_RATE * delta, -1.0)
-		thrust_input = true
-	var joy_throttle := CONTROLS.get_axis_strength("joy_throttle")
-	if abs(joy_throttle) > 0.0:
-		_throttle = clampf(joy_throttle, -1.0, 1.0)
-		thrust_input = true
-	if not thrust_input and not bool(CONTROLS.get_option("wheel_controls_throttle")):
-		_throttle = 0.0
-	thrust.z -= _throttle
-
-	# --- Seitenschub/Hoehe (digital; +X steuerbord, +Y oben). ---
-	if CONTROLS.is_action_pressed("strafe_left"):
-		thrust.x -= 1.0
-	if CONTROLS.is_action_pressed("strafe_right"):
-		thrust.x += 1.0
-	if CONTROLS.is_action_pressed("strafe_up"):
-		thrust.y += 1.0
-	if CONTROLS.is_action_pressed("strafe_down"):
-		thrust.y -= 1.0
-
-	# --- Nick/Gier/Roll (Vorzeichen gem. ragespace_shared::physics:
-	# positives Gier dreht die Nase backbord, positives Roll rollt
-	# backbord). Im Maus-Flug steuert das Reticle Nick/Gier. ---
-	if _mouse_flight_active:
-		rotation_input += _mouse_steering()
-	else:
-		if CONTROLS.is_action_pressed("pitch_up"):
-			rotation_input.x += 1.0
-		if CONTROLS.is_action_pressed("pitch_down"):
-			rotation_input.x -= 1.0
-		if CONTROLS.is_action_pressed("yaw_left"):
-			rotation_input.y += 1.0
-		if CONTROLS.is_action_pressed("yaw_right"):
-			rotation_input.y -= 1.0
-	if CONTROLS.is_action_pressed("roll_left"):
-		rotation_input.z += 1.0
-	if CONTROLS.is_action_pressed("roll_right"):
-		rotation_input.z -= 1.0
-	# Twin-Stick (Deadzone via CONTROLS-Konfig): linker Stick X = Roll,
-	# rechter Stick = Nick/Gier — additiv, auch im Maus-Flug.
-	rotation_input.z += CONTROLS.get_axis_strength("joy_roll")
-	rotation_input.x += CONTROLS.get_axis_strength("joy_pitch")
-	rotation_input.y += CONTROLS.get_axis_strength("joy_yaw")
-
-	# Serverseitig wird nicht begrenzt: hier auf [-1, 1] klemmen,
-	# damit Maus + Joystick + Tastatur sich nicht unkontrolluell
-	# uebersteuern.
-	thrust = thrust.clamp(Vector3(-1.0, -1.0, -1.0), Vector3(1.0, 1.0, 1.0))
-	rotation_input = rotation_input.clamp(Vector3(-1.0, -1.0, -1.0), Vector3(1.0, 1.0, 1.0))
-	network.send_flight_input(thrust, rotation_input)
-
-
 # ---------------------------------------------------------------------------
 # v0.5.4 (Prompt 5.5): Freelancer-Steuerung — Maus-Flug (Twin-Stick),
 # Orbit-Kamera, Bergbau-Strahl und Ziel-Overlay.
 # ---------------------------------------------------------------------------
-
-## Maus-Flug-Steuervektor: Offset des virtuellen Reticles zum
-## Viewport-Zentrum -> Nick/Gier-Input. Volle Auslenkung (Offset 1.0) *
-## Empfindlichkeit * MOUSE_STEER_SCALE ergibt Rotation 1.0; innerhalb der
-## Maus-Deadzone (Option `mouse_deadzone`) wird nicht gesteuert.
-func _mouse_steering() -> Vector3:
-	var viewport_size := get_viewport().get_visible_rect().size
-	var center := viewport_size * 0.5
-	if center.x <= 0.0 or center.y <= 0.0:
-		return Vector3.ZERO
-	var offset := (_aim_reticle - center) / center # [-1, 1] pro Achse
-	if offset.length() < float(CONTROLS.get_option("mouse_deadzone")):
-		return Vector3.ZERO
-	var sensitivity := float(CONTROLS.get_option("mouse_sensitivity")) * MOUSE_STEER_SCALE
-	# Maus oben (offset.y < 0) -> Nase hoch (rotation.x +); `invert_y` dreht.
-	var invert := -1.0 if bool(CONTROLS.get_option("invert_y")) else 1.0
-	return Vector3(-offset.y * sensitivity * invert, -offset.x * sensitivity, 0.0)
-
-
-## Maus-Flug (Twin-Stick) ein/aus. Aktiv => die Maus wird capturet
-## (MOUSE_MODE_CAPTURED) und steuert ueber das Reticle, LMB feuert.
-## Inaktiv => Tastatur-/Pfeil-Steuerung, LMB pickt Ziele per Raycast.
-## Modale Fenster (Fitting/Steuerung) rufen das ebenfalls auf.
-func _set_mouse_flight(active: bool) -> void:
-	if active == _mouse_flight_active:
-		return
-	_mouse_flight_active = active
-	if active:
-		_aim_reticle = get_viewport().get_mouse_position()
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		print("RageSpace: Maus-Flug AKTIV (Leertaste = aus, LMB = Feuer).")
-	else:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		print("RageSpace: Maus-Flug AUS (Tastatur-Steuerung).")
-
 
 ## Orbit-Kamera-Modus verwalten: RMB halten = Orbit um das gefolgte
 ## Schiff; loslassen = zurueck zur (gegaetteten) Verfolgekamera.
@@ -1379,7 +1249,7 @@ func _toggle_fitting_window() -> void:
 	if followed_ship == null:
 		print("RageSpace: Kein Schiff im Snapshot — Fitting-Fenster nicht oeffenbar.")
 		return
-	_set_mouse_flight(false)
+	flight_input_controller._set_mouse_flight(false)
 	fitting_window.open_window(str(followed_ship.template_id))
 
 
