@@ -20,3 +20,8 @@ ragespace_world.db
 .local/
 # Godot-Editor-Lokale Einstellungen (lokal, nicht versionskontrollieren)
 .config/
+
+# Projekt-lokale Rust-Toolchain-Caches (6.9b-Befund: Cline-Umgebung legte
+# .cargo/ und .rustup/ im Repo an — Build-Müll, nie committen)
+.cargo/
+.rustup/
