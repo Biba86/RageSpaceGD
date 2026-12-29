@@ -137,6 +137,34 @@ pub const DEFAULT_ZONE_ID: &str = "sol_alpha_belt";
 /// Reichweiten sind Sublight-Skala).
 pub const STARGATE_JUMP_PROXIMITY_M: f64 = 2_500.0;
 
+/// v0.1.6.51 (Roadmap 6.9b): Gate-Cloak-Dauer nach einem Sprungtor-Sprung
+/// in Millisekunden (EVE-Jump-Installation: 60 s absolute Invulnerability
+/// + Unsichtbarkeit; Ende früher bei eigenem Waffenfeuer).
+const GATE_CLOAK_MS: u64 = 60_000;
+
+/// v0.1.6.51 (Roadmap 6.9b): Weapon-Timer / Sprungtor-Sperre nach eigenem
+/// PvP-Feuer in Millisekunden (EVE: 60 s; wird pro Schiffstreffer erneuert,
+/// Bergbau/NPC-Treffer setzen ihn nicht).
+const WEAPON_TIMER_MS: u64 = 60_000;
+
+/// v0.1.6.51 (Roadmap 6.9b): Wanduhr in Epochen-ms — gleiches Muster wie
+/// `crate::persistence` (`SystemTime`/`UNIX_EPOCH`, `map_or(0, …)` statt
+/// `expect`). WHY `0`: eine Uhr vor 1970 ist unmöglich; `0` bedeutet „sehr
+/// weit in der Vergangenheit" => Cloak/Weapon-Timer werden als abgelaufen
+/// gewertet (sichere Seite: keine Invulnerability-/Sperre durch kaputte Uhr).
+fn epoch_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// v0.1.6.51 (Roadmap 6.9b): Rest-Cloak-Zeit in ms, gesättigt bei
+/// `u32::MAX` (das Wire-Feld ist `u32`; Sättigung statt Wraparound —
+/// ROADMAP-Restriktion). `0` = nicht gecloakt / abgelaufen.
+fn cloak_remaining_ms_u32(cloak_until_ms: u64) -> u32 {
+    u32::try_from(cloak_until_ms.saturating_sub(epoch_ms_now())).unwrap_or(u32::MAX)
+}
+
 /// Physischer Aufenthalt eines Welt-Objekts (v0.5.0, Prompt 5.1).
 ///
 /// Kombination aus Sternsystem- und Zonen-ID: Alle Entities einer
@@ -272,6 +300,15 @@ pub enum CombatError {
     /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine lädt oder ist aktiv —
     /// Waffen und Bergbau sind in diesen Phasen serverseitig gesperrt.
     CruiseActive,
+    /// v0.1.6.51 (Roadmap 6.9b): Das Ziel ist gate-getarnt (Cloak nach
+    /// Sprungtor-Sprung) — absolute Invulnerability, kein Beschuss möglich.
+    Cloaked {
+        /// Die ID des gecloakten Zielschiffs.
+        entity_id: EntityId,
+    },
+    /// v0.1.6.51 (Roadmap 6.9b): Sprungtor durch den Weapon-Timer gesperrt
+    /// (das Schiff hat in den letzten 60 s eigenes PvP-Feuer abgefeuert).
+    WeaponTimerActive,
 }
 
 impl fmt::Display for CombatError {
@@ -348,6 +385,13 @@ impl fmt::Display for CombatError {
                 f,
                 "Cruise-Engine lädt/aktiv — Waffen und Bergbau sind gesperrt"
             ),
+            Self::Cloaked { entity_id } => {
+                write!(f, "Ziel {entity_id} ist gate-getarnt (unverwundbar)")
+            }
+            Self::WeaponTimerActive => write!(
+                f,
+                "Sprungtor durch Weapon-Timer gesperrt (nach letztem PvP-Feuer)"
+            ),
         }
     }
 }
@@ -390,6 +434,15 @@ pub struct ShipCombat {
     /// liest den Limit-Multiplikator über
     /// [`CombatWorld::cruise_speed_multiplier`].
     pub cruise: CruiseController,
+    /// v0.1.6.51 (Roadmap 6.9b): Epochen-ms, bis das Schiff nach einem
+    /// Sprungtor-Sprung gate-getarnt ist (`0` = nie/abgelaufen). Solange
+    /// `epoch_ms_now() < cloak_until_ms`: unverwundbar (Waffen +
+    /// Kollisionsschaden ignoriert) und client-seitig unsichtbar.
+    pub cloak_until_ms: u64,
+    /// v0.1.6.51 (Roadmap 6.9b): Epochen-ms des letzten own PvP-Schusses
+    /// (`0` = nie/abgelaufen). Sperrt [`CombatWorld::activate_stargate`]
+    /// für [`WEAPON_TIMER_MS`]; Bergbau/NPC-Treffer setzen ihn nicht.
+    pub last_aggression_ms: u64,
 }
 
 /// Ein Asteroid des deterministischen Startfelds (Prompt 4.2).
@@ -653,6 +706,9 @@ impl CombatWorld {
             zone: start_zone,
             // v0.1.5.6 (Prompt 5.7): Cruise-Engine startet ausgeschaltet.
             cruise: CruiseController::new(),
+            // v0.1.6.51 (Roadmap 6.9b): kein Cloak, kein Weapon-Timer.
+            cloak_until_ms: 0,
+            last_aggression_ms: 0,
         });
     }
 
@@ -681,6 +737,16 @@ impl CombatWorld {
         catalog: &GameCatalog,
     ) {
         if damage <= 0.0 {
+            return;
+        }
+        // v0.1.6.51 (Roadmap 6.9b): gecloakte Schiffe ignorieren ALLEN
+        // Kollisionsschaden (Defense-in-Depth; `crate::net` überspringt
+        // sie bereits VOR `resolve_ship_collisions`, damit kein Bump).
+        if self
+            .ships
+            .get(&entity_id)
+            .is_some_and(|ship| epoch_ms_now() < ship.cloak_until_ms)
+        {
             return;
         }
         let alive = self
@@ -838,6 +904,15 @@ impl CombatWorld {
         if !target_alive {
             return Err(CombatError::UnknownTarget { entity_id: target });
         }
+        // v0.1.6.51 (Roadmap 6.9b): gecloaktes Ziel ist unverwundbar
+        // (EVE absolute Invulnerability) — kein Beschuss, CombatError::Cloaked.
+        if self
+            .ships
+            .get(&target)
+            .is_some_and(|ship| epoch_ms_now() < ship.cloak_until_ms)
+        {
+            return Err(CombatError::Cloaked { entity_id: target });
+        }
         // 5) Waffen-Module in deterministischer Slot-Reihenfolge
         //    (High, Mid, Low) sammeln.
         let weapons: Vec<&ModuleTemplate> = {
@@ -906,6 +981,14 @@ impl CombatWorld {
             self.spawn_wreck(wreck_position, contents, wreck_zone, catalog);
             self.ships.remove(&target);
             self.pending_removals.push(target);
+        }
+        // v0.1.6.51 (Roadmap 6.9b): eigenes Feuer bricht den eigenen
+        // Gate-Cloak (EVE "as long as you take no actions") und setzt/
+        // erneuert den Weapon-Timer. Das Ziel ist per Guard 4 zwangsläufig
+        // ein ANDERES Schiff (PvP) — Bergbau/NPC-Treffer laufen nie hier.
+        if let Some(shooter_ship) = self.ships.get_mut(&shooter) {
+            shooter_ship.cloak_until_ms = 0;
+            shooter_ship.last_aggression_ms = epoch_ms_now();
         }
         Ok(FireReport {
             total_damage,
@@ -1072,6 +1155,20 @@ impl CombatWorld {
         self.ships.get(&entity_id).map(|ship| &ship.zone)
     }
 
+    /// v0.1.6.51 (Roadmap 6.9b): Ist ein Schiff gerade gate-getarnt
+    /// (Cloak nach Sprungtor-Sprung, noch nicht abgelaufen)? Grundlage:
+    /// `crate::net` überspringt gecloakte Schiffe VOR
+    /// `resolve_ship_collisions` (kein Bump/Push-out + kein
+    /// Kollisionsschaden); [`CombatWorld::fire_weapons`] verweigert
+    /// Beschuss gecloakter Ziele (`CombatError::Cloaked`). Unbekannte/
+    /// zerstoerene Schiffe: `false`.
+    #[must_use]
+    pub fn is_cloaked(&self, entity_id: EntityId) -> bool {
+        self.ships
+            .get(&entity_id)
+            .is_some_and(|ship| epoch_ms_now() < ship.cloak_until_ms)
+    }
+
     /// v0.1.6.27 (Prompt 6.8): Aktuelle Capacitor-Ladung eines
     /// Schiffes in GJ - Grundlage der Warp-Eintritts-Kostenpruefung
     /// (`crate::warp_runtime`). `None` fuer unbekannte/zerstoerte Schiffe.
@@ -1164,11 +1261,16 @@ impl CombatWorld {
     ///    (`crate::net`) braucht die Welt-Position des Ziel-Objekts),
     /// 5. das Schiff muss höchstens [`STARGATE_JUMP_PROXIMITY_M`]
     ///    (2500 m, EVE-Jump-Proximity) vom Tor entfernt stehen
-    ///    (`GateOutOfRange`).
+    ///    (`GateOutOfRange`), und
+    /// 6. der Weapon-Timer muss abgelaufen sein — wer in den letzten
+    ///    [`WEAPON_TIMER_MS`] (60 s) eigenes PvP-Feuer abgefeuert hat,
+    ///    kann nicht springen (`WeaponTimerActive`; v0.1.6.51, 6.9b).
     ///
     /// Bei Erfolg: Der [`ZoneLocation`]-Aufenthalt des Schiffes wird
     /// auf die Zielzone des Tors getauscht (ein anderes System ist so
-    /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben. Den
+    /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben, und das
+    /// Schiff wird für [`GATE_CLOAK_MS`] (60 s) gate-getarnt
+    /// (unverwundbar + unsichtbar; v0.1.6.51, Roadmap 6.9b). Den
     /// Physik-Zustand setzt `crate::net` auf den 12-km-Drop-out am
     /// **Ziel-Tor** (v0.1.6.50 — nicht mehr auf den Zonen-Ursprung).
     ///
@@ -1179,7 +1281,8 @@ impl CombatWorld {
     /// # Errors
     /// Liefert einen Fehler, wenn Schiff/Sprungtor unbekannt ist, das
     /// Sprungtor nicht in der aktuellen Zone liegt, das Ziel-Tupel
-    /// nicht auflöst oder die Jump-Proximity (2500 m) verletzt ist.
+    /// nicht auflöst, die Jump-Proximity (2500 m) verletzt ist oder
+    /// der Weapon-Timer (60 s nach eigenem PvP-Feuer) aktiv ist.
     pub fn activate_stargate(
         &mut self,
         entity_id: EntityId,
@@ -1241,14 +1344,26 @@ impl CombatWorld {
                 distance_m,
             });
         }
+        // v0.1.6.51 (Roadmap 6.9b): Weapon-Timer — wer in den letzten
+        // 60 s eigenes PvP-Feuer abgefeuert hat, kann nicht springen.
+        // `0` = nie gefeuert (Sentinel) => explizit übersprungen (robust
+        // gegen eine degenerate Uhr; s. `epoch_ms_now`).
+        let now_ms = epoch_ms_now();
+        if ship.last_aggression_ms != 0
+            && now_ms.saturating_sub(ship.last_aggression_ms) < WEAPON_TIMER_MS
+        {
+            return Err(CombatError::WeaponTimerActive);
+        }
         // Erfolg: Zone auf die Zielzone des Tors tauschen (kann ein
-        // anderes System sein), Lock + Bergbau-Flag aufheben.
+        // anderes System sein), Lock + Bergbau-Flag aufheben, und den
+        // Gate-Cloak gewähren (v0.1.6.51, Roadmap 6.9b).
         ship.zone = ZoneLocation {
             system_id: gate.target_system_id.clone(),
             zone_id: gate.target_zone_id.clone(),
         };
         ship.target = None;
         ship.mining = false;
+        ship.cloak_until_ms = now_ms + GATE_CLOAK_MS;
         Ok(ship.zone.clone())
     }
 
@@ -1458,6 +1573,9 @@ impl CombatWorld {
                     hull_hp: combat.damage.hull_hp,
                     max_hull_hp: base_template.max_hull_hp,
                     cruise_state: combat.cruise.phase().as_u8(),
+                    // v0.1.6.51 (Roadmap 6.9b): Rest-Gate-Cloak-Zeit
+                    // (gesättigt bei `u32::MAX`; 0 = nicht gecloakt).
+                    cloak_remaining_ms: cloak_remaining_ms_u32(combat.cloak_until_ms),
                 })
             })
             .collect();
@@ -2751,5 +2869,246 @@ mod tests {
         assert_eq!(ziel_zone.zone_id, "tau_ceti_belt");
         assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
         assert_eq!(world.cruise_speed_multiplier(SCHUTZE), 1.5);
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Ein gate-getarntes Ziel ist unverwundbar
+    /// (EVE absolute Invulnerability) — `fire_weapons` verweigert mit
+    /// `CombatError::Cloaked`, die HP bleiben unangetastet.
+    #[test]
+    fn cloaked_ziel_verweigert_waffenbeschuss() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
+        let mut world = CombatWorld::new();
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
+        // Ziel gate-getarnt (Cloak läuft noch).
+        world
+            .ships
+            .get_mut(&ZIEL)
+            .expect("Ziel existiert")
+            .cloak_until_ms = epoch_ms_now() + GATE_CLOAK_MS;
+        assert!(world.is_cloaked(ZIEL));
+        // Beschuss wird verweigert; HP bleiben voll.
+        assert_eq!(
+            world.fire_weapons(SCHUTZE, &positions, &catalog),
+            Err(CombatError::Cloaked { entity_id: ZIEL })
+        );
+        let ziel = &world.ships[&ZIEL];
+        assert_eq!(ziel.damage.shield_hp, template.max_shield_hp);
+        assert_eq!(ziel.damage.hull_hp, template.max_hull_hp);
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): `is_cloaked` ist die Grundlage für den
+    /// Kollisionsskip in `crate::net` (gecloakte Schiffe kollidieren
+    /// nicht und nehmen keinen Kollisionsschaden). Fixiert den
+    /// Zustandsübergang, auf dem der Skip aufsetzt.
+    #[test]
+    fn is_cloaked_ist_die_grundlage_fuer_den_kollisionsskip() {
+        let template = test_ship_template();
+        let mut world = CombatWorld::new();
+        world.ensure_ship(ZIEL, &template);
+        // Frisches Schiff: nicht gecloakt (Kollisionen wirken).
+        assert!(!world.is_cloaked(ZIEL));
+        // Cloak läuft: net.rs überspringt Kollision + Schaden.
+        world
+            .ships
+            .get_mut(&ZIEL)
+            .expect("Ziel existiert")
+            .cloak_until_ms = epoch_ms_now() + GATE_CLOAK_MS;
+        assert!(world.is_cloaked(ZIEL));
+        // Abgelaufen: nicht mehr gecloakt.
+        world
+            .ships
+            .get_mut(&ZIEL)
+            .expect("Ziel existiert")
+            .cloak_until_ms = epoch_ms_now().saturating_sub(1_000);
+        assert!(!world.is_cloaked(ZIEL));
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Läuft der Cloak ab (`cloak_until_ms` in
+    /// der Vergangenheit), ist das Ziel wieder verwundbar.
+    #[test]
+    fn cloak_laesst_sich_ausheizen() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
+        let mut world = CombatWorld::new();
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
+        // Cloak bereits abgelaufen (1 s in der Vergangenheit).
+        world
+            .ships
+            .get_mut(&ZIEL)
+            .expect("Ziel existiert")
+            .cloak_until_ms = epoch_ms_now().saturating_sub(1_000);
+        assert!(!world.is_cloaked(ZIEL));
+        // Beschuss wirkt wieder (75 Schaden auf den Schild).
+        world
+            .fire_weapons(SCHUTZE, &positions, &catalog)
+            .expect("Salve muss feuern");
+        assert_eq!(
+            world.ships[&ZIEL].damage.shield_hp,
+            template.max_shield_hp - 75.0
+        );
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Eigenes Feuer bricht den eigenen
+    /// Gate-Cloak sofort und setzt den Weapon-Timer (Sprungtor-Sperre).
+    #[test]
+    fn eigenes_feuer_bricht_den_cloak_und_setzt_weapon_timer() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
+        let mut world = CombatWorld::new();
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
+        // Schütze ist selbst gecloakt.
+        world
+            .ships
+            .get_mut(&SCHUTZE)
+            .expect("Schütze existiert")
+            .cloak_until_ms = epoch_ms_now() + GATE_CLOAK_MS;
+        assert!(world.is_cloaked(SCHUTZE));
+        // Salve aufs (ungecloakte) Ziel -> Erfolg, Cloak bricht.
+        world
+            .fire_weapons(SCHUTZE, &positions, &catalog)
+            .expect("Salve muss feuern");
+        assert!(!world.is_cloaked(SCHUTZE), "Eigenes Feuer bricht den Cloak");
+        assert_eq!(world.ships[&SCHUTZE].cloak_until_ms, 0);
+        assert_ne!(world.ships[&SCHUTZE].last_aggression_ms, 0);
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): `cloak_remaining_ms` im Snapshot
+    /// sättigt bei `u32::MAX` (beliebig weit in der Zukunft liegender
+    /// Cloak); ein frisches Schiff meldet 0, ein normaler Cloak den
+    /// Restwert (~60 s).
+    #[test]
+    fn snapshot_cloak_remaining_saturiert_bei_u32_max() {
+        let template = test_ship_template();
+        let ship_states: HashMap<EntityId, ShipPhysicsState> =
+            HashMap::from([(SCHUTZE, ShipPhysicsState::new())]);
+        let mut welt = CombatWorld::new();
+        welt.ensure_ship(SCHUTZE, &template);
+        // Frisches Schiff: 0 (nie gecloakt).
+        let snaps = welt.build_ship_snapshots(&ship_states, &template);
+        assert_eq!(snaps[0].cloak_remaining_ms, 0);
+        // Normaler Cloak (60 s): Restwert ~60 s (nicht gesättigt).
+        welt.ships
+            .get_mut(&SCHUTZE)
+            .expect("Schütze existiert")
+            .cloak_until_ms = epoch_ms_now() + GATE_CLOAK_MS;
+        let snaps = welt.build_ship_snapshots(&ship_states, &template);
+        let remaining = snaps[0].cloak_remaining_ms;
+        assert!(
+            (55_000..=60_000).contains(&remaining),
+            "Cloak-Restwert muss ~60 s sein, war {remaining}"
+        );
+        // u64::MAX (weit in der Zukunft): Remaining > u32::MAX => Sättigung.
+        welt.ships
+            .get_mut(&SCHUTZE)
+            .expect("Schütze existiert")
+            .cloak_until_ms = u64::MAX;
+        let snaps = welt.build_ship_snapshots(&ship_states, &template);
+        assert_eq!(snaps[0].cloak_remaining_ms, u32::MAX);
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Wer frisch eigenes PvP-Feuer abgesetzt
+    /// hat, kann nicht springen (`CombatError::WeaponTimerActive`); die
+    /// Zone bleibt unverändert (totale Ablehnung).
+    #[test]
+    fn weapon_timer_blockiert_sprungtor() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
+        world.ensure_ship(SCHUTZE, &template);
+        world.ensure_ship(ZIEL, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        world
+            .lock_target(SCHUTZE, ZIEL)
+            .expect("Lock muss gelingen");
+        // PvP-Feuer -> Weapon-Timer startet.
+        world
+            .fire_weapons(SCHUTZE, &positions, &catalog)
+            .expect("Salve muss feuern");
+        assert_ne!(world.ships[&SCHUTZE].last_aggression_ms, 0);
+        // Sprungtor direkt danach -> Sperre (Weapon-Timer aktiv).
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        assert_eq!(
+            world.activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog),
+            Err(CombatError::WeaponTimerActive)
+        );
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Läuft der Weapon-Timer ab
+    /// (`last_aggression_ms` älter als `WEAPON_TIMER_MS`), ist das
+    /// Sprungtor wieder frei — und der erfolgreiche Sprung gewährt den
+    /// Gate-Cloak.
+    #[test]
+    fn weapon_timer_laesst_sich_ausheizen_und_sprung_gewaehrt_cloak() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
+        world.ensure_ship(SCHUTZE, &template);
+        // Weapon-Timer bereits abgelaufen (älter als WEAPON_TIMER_MS).
+        world
+            .ships
+            .get_mut(&SCHUTZE)
+            .expect("Schütze existiert")
+            .last_aggression_ms = epoch_ms_now().saturating_sub(WEAPON_TIMER_MS + 1_000);
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        world
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog)
+            .expect("Sprungtor nach abgelaufenem Weapon-Timer muss aktivierbar sein");
+        assert!(
+            world.is_cloaked(SCHUTZE),
+            "Erfolgreicher Sprung gewährt Cloak"
+        );
+    }
+
+    /// v0.1.6.51 (Roadmap 6.9b): Bergbau setzt den Weapon-Timer NICHT
+    /// (`last_aggression_ms` bleibt 0) — das Sprungtor ist trotz
+    /// laufendem Bergbau sofort nutzbar.
+    #[test]
+    fn bergbau_setzt_keinen_weapon_timer() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
+        world.ensure_ship(SCHUTZE, &template);
+        world.set_fitting(SCHUTZE, ein_mining_laser());
+        let asteroid_id = world.asteroid_snapshots()[0].entity_id;
+        world
+            .lock_target(SCHUTZE, asteroid_id)
+            .expect("Lock muss gelingen");
+        world
+            .start_mining(SCHUTZE, &positions, &catalog)
+            .expect("Bergbau muss starten");
+        world.tick(1.0, &positions, &catalog);
+        // Weapon-Timer wurde durch den Bergbau nicht gesetzt.
+        assert_eq!(world.ships[&SCHUTZE].last_aggression_ms, 0);
+        // Sprungtor trotz Bergbau sofort nutzbar.
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        world
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog)
+            .expect("Bergbau darf das Sprungtor nicht sperren");
     }
 }

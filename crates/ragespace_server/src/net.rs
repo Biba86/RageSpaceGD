@@ -734,6 +734,14 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             if warp_runtimes.contains_key(client_id) {
                 continue;
             }
+            // v0.1.6.51 (Roadmap 6.9b): gecloakte Schiffe kollidieren
+            // nicht — kein Bump/Push-out und kein Kollisionsschaden (EVE:
+            // gate-getarnte Schiffe sind unverwundbar). WHY skip VOR
+            // `resolve_ship_collisions`: sonst wird das Schiff noch
+            // weggedrueckt, obwohl es unverwundbar sein soll.
+            if combat.is_cloaked(*client_id) {
+                continue;
+            }
             let Some(system_id) = combat
                 .ship_zone(*client_id)
                 .map(|zone| zone.system_id.clone())

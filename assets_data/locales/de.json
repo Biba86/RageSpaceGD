@@ -25,6 +25,8 @@
   "hud.cruise_charging": "lädt auf",
   "hud.cruise_active": "aktiv (Tempo ×1,5)",
   "hud.cruise_discharging": "lädt ab",
+  "hud.cloak": "Gate-Cloak: %s s",
+  "hud.weapon_timer": "Sprungtor-Sperre: %s s",
   "hud.bar_armor": "ARM",
   "hud.bar_hull": "HUL",
   "hud.bar_power": "PWR",

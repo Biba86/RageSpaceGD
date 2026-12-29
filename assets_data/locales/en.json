@@ -25,6 +25,8 @@
   "hud.cruise_charging": "spooling up",
   "hud.cruise_active": "active (speed ×1.5)",
   "hud.cruise_discharging": "spooling down",
+  "hud.cloak": "Gate Cloak: %s s",
+  "hud.weapon_timer": "Jump lock: %s s",
   "hud.bar_armor": "ARM",
   "hud.bar_hull": "HUL",
   "hud.bar_power": "PWR",

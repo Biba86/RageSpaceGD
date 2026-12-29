@@ -6,7 +6,8 @@ extends Node
 ## — nur die Zugriffe auf main's Variablen/Knoten (`network`,
 ## `own_entity_id`, `_mouse_flight_active`, `ships`, `asteroids`,
 ## `wrecks`, `followed_ship`, `_throttle`, `_combat_status`,
-## `_combat_status_until_ms`, `_warp_status`, `_warp_status_until_ms`,
+## `_combat_status_until_ms`, `_last_fire_ticks_ms`, `_warp_status`,
+## `_warp_status_until_ms`,
 ## `info_label`, die sechs Status-Balken-Labels/-Bars, `_own_hp`,
 ## `_last_snapshot`, `_aim_reticle` sowie die Methoden `_get_own_position`
 ## und `_find_entity_position`) sind mit `_main.` praefixiert; weil
@@ -16,6 +17,12 @@ extends Node
 ## main.gd's `_ready` erzeugt; `_process` bleibt der Orchestrator.
 
 const LOCALES := preload("res://scripts/locales.gd")
+
+## v0.1.6.51 (Roadmap 6.9b): Weapon-Timer-Dauer (Sprungtor-Sperre nach
+## eigenem PvP-Feuer) in ms — Spiegel des Server-Werts (combat.rs
+## WEAPON_TIMER_MS). Der HUD-Countdown zaehlt lokal ab dem letzten
+## Feuerbefehl (_main._last_fire_ticks_ms); Autoritaet bleibt der Server.
+const WEAPON_TIMER_MS := 60000
 
 ## Main-Szene (Context) — ungetypt (main.gd hat keinen class_name;
 ## Muster wie overview_rmb_selftest.gd, das main ebenfalls ueber eine
@@ -113,6 +120,18 @@ func _update_hud() -> void:
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Statuszeile (Quittung/Absturz, 4 s).
 	if _main._warp_status != "" and Time.get_ticks_msec() < _main._warp_status_until_ms:
 		lines.append(_main._warp_status)
+	# v0.1.6.51 (Roadmap 6.9b): Gate-Cloak-Countdown (aus dem eigenen
+	# Snapshot-Eintrag `cloak_remaining_ms`); nur solange gecloakt.
+	var cloak_ms: int = int(_main._own_hp.get("cloak_remaining_ms", 0))
+	if cloak_ms > 0:
+		lines.append(LOCALES.t("hud.cloak", [int(ceil(cloak_ms / 1000.0))]))
+	# v0.1.6.51 (Roadmap 6.9b): Weapon-Timer / Sprungtor-Sperre (lokale
+	# Naeherung ab dem letzten Feuerbefehl); nur solange aktiv.
+	var last_fire: int = _main._last_fire_ticks_ms
+	if last_fire > 0:
+		var fire_elapsed: int = Time.get_ticks_msec() - last_fire
+		if fire_elapsed < WEAPON_TIMER_MS:
+			lines.append(LOCALES.t("hud.weapon_timer", [int(ceil((WEAPON_TIMER_MS - fire_elapsed) / 1000.0))]))
 	lines.append(LOCALES.t("hud.keys_flight"))
 	lines.append(LOCALES.t("hud.keys_camera"))
 	lines.append(LOCALES.t("hud.keys_actions"))

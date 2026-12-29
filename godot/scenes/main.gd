@@ -289,6 +289,12 @@ var _cruise_wanted: bool = false
 var _combat_status: String = ""
 var _combat_status_until_ms: int = 0
 
+## v0.1.6.51 (Roadmap 6.9b): Ms-Zeitstempel (Time.get_ticks_msec) des
+## letzten eigenen Feuerbefehls — lokale Naeherung des server-seitigen
+## Weapon-Timers (Sprungtor-Sperre) fuer den HUD-Countdown. 0 = nie /
+## zurueckgesetzt (Trennung).
+var _last_fire_ticks_ms: int = 0
+
 ## v0.1.6.28 (Roadmap 6.8c): letzte Warp-Rueckmeldung fuer das HUD (Text +
 ## Ablaufzeit in ms), 4 s sichtbar wie die Kampf-Zeile (Quote/Absturz).
 var _warp_status: String = ""
@@ -541,6 +547,9 @@ func _handle_gameplay_actions() -> void:
 		_throttle = 0.0
 	if CONTROLS.is_action_just_pressed("fire"):
 		if network.fire_weapons():
+			# v0.1.6.51 (Roadmap 6.9b): Weapon-Timer-Spiegel fuer den HUD-
+			# Countdown (lokale Naeherung; die Autoritaet hat der Server).
+			_last_fire_ticks_ms = Time.get_ticks_msec()
 			print("RageSpace: Feuerbefehl gesendet (Salve).")
 		else:
 			push_warning("RageSpace: Feuerbefehl nicht gesendet (keine Verbindung?).")
@@ -833,6 +842,8 @@ func _clear_ships() -> void:
 	# erneut (sobald wieder verbunden).
 	_cruise_wanted = false
 	_combat_status = ""
+	# v0.1.6.51 (Roadmap 6.9b): Weapon-Timer-Spiegel zuruecksetzen.
+	_last_fire_ticks_ms = 0
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
 	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
 	# v0.1.6.47 (6.8s): Warp-Zielzeile mitgeloescht.

@@ -235,6 +235,14 @@ pub struct ShipSnapshot {
     /// 2 = aktiv, 3 = entlädt (siehe
     /// [`CruisePhase::as_u8`](crate::physics::CruisePhase::as_u8)).
     pub cruise_state: u8,
+    /// v0.1.6.51 (Roadmap 6.9b): Rest-Gate-Cloak-Zeit in Millisekunden
+    /// (`0` = nicht gecloakt). Solange `> 0`, ist das Schiff nach einem
+    /// Sprungtor-Sprung unverwundbar und unsichtbar. WHY `u32` mit
+    /// Sättigung: nötig, damit FREMDE gecloakte Schiffe client-seitig
+    /// versteckbar sind (EVE „not appear visibly on grid") — der Renderer
+    /// verbirgt Schiffe mit `cloak_remaining_ms > 0`. Sattiniert bei
+    /// `u32::MAX` statt zu wraparounden (siehe ROADMAP-Restriktion).
+    pub cloak_remaining_ms: u32,
 }
 
 /// Momentaufnahme eines Asteroiden im Welt-Zustand (Prompt 4.2, v0.4.1).
@@ -564,6 +572,8 @@ mod tests {
                 max_hull_hp: 250.0,
                 // v0.1.5.6 (Prompt 5.7): Phase 2 = Active (Roundtrip-Wert).
                 cruise_state: 2,
+                // v0.1.6.51 (Roadmap 6.9b): Mittel-Wert (kein Cloak).
+                cloak_remaining_ms: 30_000,
             },
             ShipSnapshot {
                 entity_id: 42,
@@ -578,6 +588,8 @@ mod tests {
                 hull_hp: 0.0,
                 max_hull_hp: 0.0,
                 cruise_state: 0,
+                // v0.1.6.51 (Roadmap 6.9b): zweites Schiff = 0 (kein Cloak).
+                cloak_remaining_ms: 0,
             },
         ];
         // v0.4.1 (Prompt 4.2): zusätzlich ein Asteroid und ein Wrack.
@@ -609,6 +621,36 @@ mod tests {
         assert_eq!(msg, decoded);
     }
 
+    /// v0.1.6.51 (Roadmap 6.9b): Der Sättigungswert `u32::MAX` (weit im
+    /// Zukunft liegender Cloak) übersteht den Wire-Roundtrip unverändert
+    /// — neben den Roundtrip-Werten 0/Mittel aus dem Welt-Snapshot-Test.
+    /// Die Sättigungslogik selbst tested `combat.rs`.
+    #[test]
+    fn cloak_remaining_ms_roundtrip_0_mittel_u32_max() {
+        for remaining in [0u32, 30_000, u32::MAX] {
+            let ship = ShipSnapshot {
+                entity_id: 1,
+                ship_template_id: "frigate_01".to_string(),
+                position_m_f64: [0.0; 3],
+                rotation: Quat::IDENTITY,
+                velocity: Vec3::ZERO,
+                shield_hp: 0.0,
+                max_shield_hp: 0.0,
+                armor_hp: 0.0,
+                max_armor_hp: 0.0,
+                hull_hp: 0.0,
+                max_hull_hp: 0.0,
+                cruise_state: 0,
+                cloak_remaining_ms: remaining,
+            };
+            let bytes = bincode::serialize(&ship).expect("Serialisierung muss klappen");
+            let decoded: ShipSnapshot =
+                bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+            assert_eq!(ship, decoded);
+            assert_eq!(decoded.cloak_remaining_ms, remaining);
+        }
+    }
+
     #[test]
     fn world_snapshot_wire_format_index_eins() {
         // Dokumentiert das Wire-Format: u32 little-endian Varianten-Index
@@ -628,6 +670,7 @@ mod tests {
                 hull_hp: 0.0,
                 max_hull_hp: 0.0,
                 cruise_state: 0,
+                cloak_remaining_ms: 0,
             }],
             // v0.4.1 (Prompt 4.2): Leere Zusatz-Listen ändern das
             // Präfix-Layout NICHT (`ships` bleibt die erste Payload-Liste).
@@ -846,6 +889,7 @@ mod tests {
             hull_hp: 250.0,
             max_hull_hp: 250.0,
             cruise_state: 0,
+            cloak_remaining_ms: 0,
         };
         let bytes =
             bincode::serialize(&ship).expect("Serialisierung von ShipSnapshot muss klappen");

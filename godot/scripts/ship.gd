@@ -95,6 +95,11 @@ func set_target(entry: Dictionary, own_velocity: Vector3 = Vector3.ZERO, is_own:
 	if cruise != _cruise_state:
 		_cruise_state = cruise
 		_apply_cruise_fx()
+	# v0.1.6.51 (Roadmap 6.9b): Gate-Cloak — solange das Schiff getarnt
+	# ist (cloak_remaining_ms > 0), verschwindet es komplett (EVE:
+	# "not appear visibly on grid"). Gilt fuer eigene UND fremde Schiffe;
+	# der eigene Cloak-Countdown im HUD ersetzt die Orientierung.
+	visible = int(entry.get("cloak_remaining_ms", 0)) == 0
 
 
 ## Setzt Position/Orientierung sofort auf den Zielzustand - fuer den

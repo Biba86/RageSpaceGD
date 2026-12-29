@@ -33,6 +33,11 @@
 //! tragen die Position als `position_m_f64: [f64; 3]` (absolute Welt-
 //! koordinaten, f64 — nicht mehr `Vec3`/f32); `PROTOCOL_ID` steigt von
 //! 4 auf 5.
+//!
+//! v0.1.6.51 (Roadmap 6.9b): `ShipSnapshot` erhält das Feld
+//! `cloak_remaining_ms: u32` (Rest-Gate-Cloak-Zeit, gesättigt bei
+//! `u32::MAX`) — das Wire-Format ändert sich, `PROTOCOL_ID` steigt von
+//! 5 auf 6.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -41,7 +46,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 5;
+pub const PROTOCOL_ID: u64 = 6;
 
 #[cfg(test)]
 mod tests {
@@ -62,6 +67,8 @@ mod tests {
         // Bookmark-Warp) anhängt.
         // v0.1.6.36 (Prompt 6.8i): 4 -> 5, weil die Snapshot-Positionen
         // `position_m_f64: [f64; 3]` werden (absolute Weltkoordinaten).
-        assert_eq!(PROTOCOL_ID, 5);
+        // v0.1.6.51 (Roadmap 6.9b): 5 -> 6, weil `ShipSnapshot` das Feld
+        // `cloak_remaining_ms: u32` erhält (Rest-Gate-Cloak-Zeit).
+        assert_eq!(PROTOCOL_ID, 6);
     }
 }

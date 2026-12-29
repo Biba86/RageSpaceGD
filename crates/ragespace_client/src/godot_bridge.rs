@@ -1122,6 +1122,10 @@ fn snapshot_dictionary(
         // v0.1.5.6 (Prompt 5.7): Cruise-Engine-Phase (0=aus, 1=laedt,
         // 2=aktiv, 3=entlaedt) — serverautoritater Boost-Zustand.
         entry.set("cruise_state", i64::from(ship.cruise_state));
+        // v0.1.6.51 (Roadmap 6.9b): Rest-Gate-Cloak-Zeit (ms, u32 -> i64
+        // fuer Godot-Variant). > 0 = gecloakt: ship.gd verbirgt das
+        // Schiff (eigene UND fremde), das HUD zeigt den Countdown.
+        entry.set("cloak_remaining_ms", i64::from(ship.cloak_remaining_ms));
         ship_entries.push(&entry);
     }
 
@@ -1303,6 +1307,7 @@ mod tests {
             hull_hp: 250.0,
             max_hull_hp: 250.0,
             cruise_state: 0,
+            cloak_remaining_ms: 0,
         }
     }
 
