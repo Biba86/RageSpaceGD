@@ -482,11 +482,22 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 ServerEvent::ClientConnected { client_id } => {
                     // v0.2.1: Neue Verbindung bekommt das Startschiff im
-                    // Ruhezustand (Nullort, keine Bewegung) zugewiesen.
+                    // Ruhezustand (keine Bewegung) zugewiesen.
                     // v0.4.0: dazu die effektive Vorlage (Kopie) — bei
                     // gültigem `UpdateFitting` wird deren `mass_kg` auf
                     // die Effective-Masse gesetzt.
-                    ship_states.insert(client_id, ShipPhysicsState::new());
+                    let mut state = ShipPhysicsState::new();
+                    // v0.1.6.42 (Roadmap 6.8o): Spawn-Versatz — die
+                    // Startwelt (Landmarken) verankert Schiff UND
+                    // Landmarken bei `start_world::spawn_position_m`
+                    // (~3 km neben der Raumstation); ohne Stations-Anker
+                    // (Test-Kataloge, leeres Feld) bleibt der Nullort.
+                    if matches!(cfg.start_world, StartWorldContent::Landmarks) {
+                        if let Some(spawn_m) = crate::start_world::spawn_position_m(&cfg.catalog) {
+                            state.position = spawn_m;
+                        }
+                    }
+                    ship_states.insert(client_id, state);
                     ship_templates.insert(client_id, cfg.initial_ship.clone());
                     pending_flight_inputs.remove(&client_id);
                     // v0.4.1: Kampfschaden-Welt — volle HP aus der
@@ -578,7 +589,7 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             // defensiv verwerfen.
             let ship = match ship_states.get(client_id) {
                 Some(state) => WarpShipState {
-                    position_m: DVec3::from(state.position),
+                    position_m: state.position,
                     velocity_mps: DVec3::from(state.velocity),
                     forward: DVec3::from(state.rotation * Vec3::NEG_Z),
                     // v0.1.6.33 (Prompt 6.8g): Der Align-Autopilot braucht die
@@ -598,16 +609,12 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             };
             let outcome = runtime.tick(&ship, now_s);
             // Flug-Überschreibung: Warping/Dropout steuert den Flug
-            // deterministisch aus dem Plan. f64 -> f32: explizite
-            // Floating-Origin-Konversion (Zwei-Ebenen-Regel).
+            // deterministisch aus dem Plan. Position ist seit v0.1.6.42
+            // (Roadmap 6.8o) direkt f64 — keine Konversion mehr.
             if let (Some(position_m), Some(state)) =
                 (outcome.position_m, ship_states.get_mut(client_id))
             {
-                state.position = Vec3::new(
-                    position_m.x as f32,
-                    position_m.y as f32,
-                    position_m.z as f32,
-                );
+                state.position = position_m;
             }
             if let (Some(velocity_mps), Some(state)) =
                 (outcome.velocity_mps, ship_states.get_mut(client_id))
@@ -921,7 +928,7 @@ struct MessageContext<'a> {
 /// [`CombatWorld::fire_weapons`], [`CombatWorld::start_mining`] und
 /// [`CombatWorld::tick`]. Pro Tick genau einmal (vor Schritt 4)
 /// erzeugt — Reichweiten-Prüfungen nutzen die Lagen zum Tick-Start.
-fn world_positions(ship_states: &HashMap<EntityId, ShipPhysicsState>) -> HashMap<EntityId, Vec3> {
+fn world_positions(ship_states: &HashMap<EntityId, ShipPhysicsState>) -> HashMap<EntityId, DVec3> {
     ship_states
         .iter()
         .map(|(entity_id, state)| (*entity_id, state.position))
@@ -1069,7 +1076,7 @@ fn item_unit_mass_kg(item_id: &str) -> f32 {
 /// eine eigene Schleife mit frischem Enum-Wert.
 fn handle_client_messages(
     server: &mut RenetServer,
-    positions: &HashMap<EntityId, Vec3>,
+    positions: &HashMap<EntityId, DVec3>,
     ctx: &mut MessageContext<'_>,
 ) {
     for client_id in server.clients_id() {
@@ -1110,7 +1117,7 @@ fn handle_raw_message(
     server: &mut RenetServer,
     client_id: u64,
     raw: &[u8],
-    positions: &HashMap<EntityId, Vec3>,
+    positions: &HashMap<EntityId, DVec3>,
     ctx: &mut MessageContext<'_>,
 ) {
     match decode::<ClientMessage>(raw) {
@@ -1563,9 +1570,9 @@ fn handle_resolved_warp(
             ranged_dropout_position(seed, aim.target_position_m, aim.exclusion_radius_m, range_m);
         if let Some(state) = ctx.ship_states.get_mut(&client_id) {
             *state = ShipPhysicsState::new();
-            // f64 -> f32: explizite Floating-Origin-Konversion
-            // (Zwei-Ebenen-Regel); Ruhezustand aus `ShipPhysicsState::new()`.
-            state.position = Vec3::new(scatter_m.x as f32, scatter_m.y as f32, scatter_m.z as f32);
+            // v0.1.6.42 (Roadmap 6.8o): Position ist direkt f64;
+            // Ruhezustand (Geschwindigkeit/Rotation) aus `new()`.
+            state.position = scatter_m;
         }
         debug!(
             client_id,
@@ -1593,7 +1600,7 @@ fn handle_resolved_warp(
     }
     // 2) Eigenen Physik-Zustand + Capacitorstand lesen.
     let ship_position_m = match ctx.ship_states.get(&client_id) {
-        Some(state) => DVec3::from(state.position),
+        Some(state) => state.position,
         None => {
             return warp_result_err("Eigenes Schiff fehlt in der Physik-Registry".to_string());
         }
@@ -1675,7 +1682,7 @@ fn resolve_warp_aim(
         TargetRef::Entity(entity_id) => {
             let state = ctx.ship_states.get(entity_id)?;
             Some(WarpAim {
-                target_position_m: DVec3::from(state.position),
+                target_position_m: state.position,
                 exclusion_radius_m: 0.0,
             })
         }
@@ -1950,12 +1957,12 @@ fn broadcast_world_snapshot(
             .unwrap_or_else(ZoneLocation::start_zone);
         // v0.1.6.6 (Prompt 6.4a): Grid-AOI des Empfängers — eigene
         // Grid-Zuordnung (Fallback DeepSpace für Zuschauer ohne
-        // Schiff) plus Welt-Position in Metern (f32 -> f64,
-        // Zwei-Ebenen-Regel).
+        // Schiff) plus Welt-Position in Metern (f64 — Zwei-Ebenen-
+        // Regel, seit v0.1.6.42 ohne Konversion).
         let own_grid = grid_state.grid_of(client_id).unwrap_or(DEEP_SPACE_GRID_ID);
         let viewer_pos_m = ship_states
             .get(&client_id)
-            .map_or(DVec3::ZERO, |state| DVec3::from(state.position));
+            .map_or(DVec3::ZERO, |state| state.position);
         // Schiffe: gleiches System (DeepSpace ist systemblind) und
         // für das eigene Grid sichtbar.
         let ships: Vec<_> = combat
@@ -1972,12 +1979,7 @@ fn broadcast_world_snapshot(
                     return false;
                 };
                 other_zone.system_id == zone.system_id
-                    && is_visible_to(
-                        own_grid,
-                        viewer_pos_m,
-                        other_grid,
-                        DVec3::from(state.position),
-                    )
+                    && is_visible_to(own_grid, viewer_pos_m, other_grid, state.position)
             })
             .collect();
         // Asteroiden/Wracks: Spawn-`grid_id` + System-Filter intern.
@@ -2432,7 +2434,7 @@ mod tests {
         rig.ship_states
             .get_mut(&8)
             .expect("Ziel-Schiff muss registriert sein")
-            .position = Vec3::new(0.0, 0.0, -1_000_000.0);
+            .position = DVec3::new(0.0, 0.0, -1_000_000.0);
 
         let capacitor_before = rig.combat.capacitor_gj(7);
         rig.send(&ClientMessage::WarpToCommand {
@@ -2447,7 +2449,7 @@ mod tests {
             Some(WarpRuntimePhase::Aligning),
             "WarpToCommand (Timed) muss die Runtime starten"
         );
-        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+        assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
         assert_eq!(rig.combat.capacitor_gj(7), capacitor_before);
 
         // Cancel entfernt die Runtime; ein zweites Cancel ist ein No-op.
@@ -2470,7 +2472,7 @@ mod tests {
             rig.warp_runtimes.get(&7).map(WarpRuntime::phase),
             Some(WarpRuntimePhase::Aligning)
         );
-        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+        assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
     }
 
     /// `Instant`-Modus: `WarpToCommand` springt sofort an den
@@ -2513,7 +2515,7 @@ mod tests {
             "Instant-Modus darf keine Runtime anlegen"
         );
         let position = rig.ship_states[&7].position;
-        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+        let expected_v3 = DVec3::new(expected.x, expected.y, expected.z);
         assert!(
             (position - expected_v3).length() < 0.5,
             "Sprung muss an den Streu-Punkt führen: {position} vs {expected_v3}"
@@ -2546,7 +2548,7 @@ mod tests {
             range_m: 0.0,
         });
         assert!(rig.warp_runtimes.is_empty());
-        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+        assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
 
         // Eigene Position als Entity-Ziel: Distanz 0 -> TargetTooClose;
         // der Runtime-Eintrag wird wieder entfernt (keine Zombie-Runtime).
@@ -2555,7 +2557,7 @@ mod tests {
             range_m: 0.0,
         });
         assert!(rig.warp_runtimes.is_empty());
-        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO);
+        assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
     }
 
     /// v0.1.6.29 (Prompt 6.8d): `Instant`-Warp mit Reichweite landet
@@ -2586,12 +2588,12 @@ mod tests {
             range_m: RANGE_M,
         });
         let position = rig.ship_states[&7].position;
-        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+        let expected_v3 = DVec3::new(expected.x, expected.y, expected.z);
         assert!(
             (position - expected_v3).length() < 0.5,
             "Sprung an range-weiten Streu-Punkt: {position} vs {expected_v3}"
         );
-        let distance_m = (DVec3::from(position) - aim.target_position_m).length();
+        let distance_m = (position - aim.target_position_m).length();
         assert!(
             distance_m >= RANGE_M,
             "Ankunft >= Range ({RANGE_M} m): {distance_m} m"
@@ -2613,7 +2615,7 @@ mod tests {
                 target: TargetRef::Object("sol_alpha_p1".into()),
                 range_m,
             });
-            assert_eq!(rig.ship_states[&7].position, Vec3::ZERO, "Range {range_m}");
+            assert_eq!(rig.ship_states[&7].position, DVec3::ZERO, "Range {range_m}");
             assert!(rig.warp_runtimes.is_empty(), "Range {range_m}");
         }
         let mut rig = WarpRig::new();
@@ -2622,7 +2624,7 @@ mod tests {
             position_m_f64: [f64::NAN, 0.0, 0.0],
             range_m: 0.0,
         });
-        assert_eq!(rig.ship_states[&7].position, Vec3::ZERO, "NaN-Koordinate");
+        assert_eq!(rig.ship_states[&7].position, DVec3::ZERO, "NaN-Koordinate");
         assert!(rig.warp_runtimes.is_empty());
     }
 
@@ -2636,7 +2638,7 @@ mod tests {
         const RANGE_M: f64 = 5_000.0;
         let position_m = DVec3::new(POSITION_M[0], POSITION_M[1], POSITION_M[2]);
         let expected = ranged_dropout_position(position_seed(position_m), position_m, 0.0, RANGE_M);
-        let expected_v3 = Vec3::new(expected.x as f32, expected.y as f32, expected.z as f32);
+        let expected_v3 = DVec3::new(expected.x, expected.y, expected.z);
 
         let mut rig_a = WarpRig::new();
         rig_a.warp_mode = WarpMode::Instant;
@@ -2661,7 +2663,7 @@ mod tests {
                 (position - expected_v3).length() < 0.5,
                 "Positions-Warp an Streu-Punkt: {position} vs {expected_v3}"
             );
-            let distance_m = (DVec3::from(position) - position_m).length();
+            let distance_m = (position - position_m).length();
             assert!(
                 distance_m >= RANGE_M,
                 "Ankunft >= Range ({RANGE_M} m): {distance_m} m"

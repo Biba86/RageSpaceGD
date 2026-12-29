@@ -48,7 +48,7 @@
 //! [`CRUISE_SPEED_MULTIPLIER`]; die Lade-/Entlade-Verzögerungen laufen
 //! deterministisch über [`CruiseController::update`] pro Tick.
 
-use glam::{Quat, Vec3};
+use glam::{DVec3, Quat, Vec3};
 
 use crate::templates::ShipTemplate;
 
@@ -72,8 +72,13 @@ pub struct FlightInput {
 /// Geschwindigkeit, Orientierung und Winkelgeschwindigkeit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShipPhysicsState {
-    /// Welt-Position in Metern.
-    pub position: Vec3,
+    /// Welt-Position in Metern — **f64** (v0.1.6.42, Roadmap 6.8o):
+    /// die Zwei-Ebenen-Regel verlangt f64-Meter für Welt-/Navigations-
+    /// koordinaten. mit f32 wäre die Position ab ~1e8 m quantisiert
+    /// (ULP ≈ 16 m); bei Anker-Distanzen ~3e10 m (Raumstation) liegt
+    /// der ULP bei ~2 km und die Sublight-Physik (≤ 8 m pro Tick) würde
+    /// komplett abgeschnitten — das Schiff friert ein.
+    pub position: DVec3,
     /// Welt-Geschwindigkeit in m/s.
     pub velocity: Vec3,
     /// Orientierung als Einheits-Quaternion
@@ -89,7 +94,7 @@ impl ShipPhysicsState {
     /// Ruhezustand: Nullort, keine Bewegung, keine Rotation.
     pub fn new() -> Self {
         Self {
-            position: Vec3::ZERO,
+            position: DVec3::ZERO,
             velocity: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             angular_velocity: Vec3::ZERO,
@@ -159,8 +164,8 @@ pub fn step_ship_physics(
         .velocity
         .clamp_length_max(template.max_speed_m_s * speed_multiplier);
 
-    // 6) Position integrating.
-    state.position += state.velocity * dt;
+    // 6) Position integrating (f64-Akkumulation — siehe Feld-Doku).
+    state.position += state.velocity.as_dvec3() * f64::from(dt);
 }
 
 /// Phase der Cruise-Engine (v0.1.5.6, Prompt 5.7).
@@ -421,11 +426,11 @@ mod tests {
             state.position.z
         );
         // … und geflossene Strecke wie Geschwindigkeit müssen der
-        // unabhängigen f64-Referenzintegration entsprechen (f32-
-        // Akkumulationsfehler nach 90 Schritten liegen weit unter 1e-3).
+        // unabhängigen f64-Referenzintegration entsprechen (Integrations-
+        // Fehler nach 90 Schritten liegen weit unter 1e-3).
         let (soll_position, soll_velocity) = reference_3s_forward(&tpl);
         assert!(
-            (state.position.z as f64 - soll_position).abs() < 1e-3,
+            (state.position.z - soll_position).abs() < 1e-3,
             "Soll-Position verfehlt: ist {} m, soll {soll_position} m",
             state.position.z
         );

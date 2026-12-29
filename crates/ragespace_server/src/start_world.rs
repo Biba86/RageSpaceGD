@@ -32,8 +32,19 @@
 //! Die Trefferpunkte kommen aus [`crate::combat::DEFAULT_ASTEROID_HP`]
 //! (wie im alten Platzhalterfeld — bergbar), das Spawnen selbst macht
 //! [`crate::combat::CombatWorld::with_start_landmarks`].
+//!
+//! # Spawn-Versatz (v0.1.6.42, Roadmap 6.8o)
+//! Das Spielerschiff spawnnt nicht mehr im Sonnen-Zentrum (Sonne lag
+//! auf (0,0,0) — Overview zeigte „Stern 0 m", der Celestial-Renderer
+//! fiel in die `FALLBACK_DIRECTION`), sondern [`spawn_position_m`] ~3 km
+//! neben der Raumstation `sol_alpha_station` (25-km-Grid, Centered).
+//! Die Landmarkenschalen werden entsprechend um denselben Anker
+//! verschoben, damit die Motion Cues beim Start erhalten bleiben — und
+//! das Schiff liegt im Stations-Grid (AOI: Station + Landmarken
+//! sichtbar).
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
+use ragespace_shared::{GameCatalog, SpaceObjectKind};
 
 /// Anzahl der Landmarken-Asteroiden im Startfeld (2 Schalen zu
 /// [`START_LANDMARK_SHELL_SIZE`]).
@@ -74,9 +85,53 @@ fn shell_positions(count: usize, radius: f32, phase_rad: f32) -> Vec<Vec3> {
         .collect()
 }
 
+/// Radialer Versatz der Start-Position vom Stations-Zentrum (m) —
+/// innen liegend, damit Schiff + Landmarken im Stations-Grid (AOI)
+/// bleiben und die Station sofort als Referenz sichtbar ist.
+pub const START_SPAWN_OFFSET_M: f64 = 3_000.0;
+
+/// Absolute Start-Position des Spielerschiffs (v0.1.6.42, Roadmap 6.8o):
+/// ~[`START_SPAWN_OFFSET_M`] radial vom Zentrum der ersten Station im
+/// **Startsystem** ([`crate::combat::DEFAULT_SYSTEM_ID`]; deterministisch:
+/// `space_objects`-Reihenfolge) in Richtung außerhalb des Systems.
+/// WHY das Startsystem: „erste Station im Gesamt-Katalog" zieht z. B.
+/// die Sirius-Station (~8,2e10 m) — Schiff und Landmarken würden im
+/// falschen Anker-Grid landen.
+///
+/// WHY der Versatz überhaupt: Der Nullort (0,0,0) ist das Zentrum von
+/// `sol_alpha_star` —
+/// dort spawnnt das Schiff exakt IM Stern: die Overview zeigte
+/// „Stern 0–100 m", der Celestial-Renderer (Beobachter = System-
+/// zentrum) fiel in seine `FALLBACK_DIRECTION` (Sonne immer gleiche
+/// Screen-Richtung). `None`, wenn der Katalog keine Station mit
+/// echtem Anker-Grid enthält (dann bleibt der Nullort der Anker).
+#[must_use]
+pub fn spawn_position_m(catalog: &GameCatalog) -> Option<DVec3> {
+    let station = catalog
+        .systems
+        .get(crate::combat::DEFAULT_SYSTEM_ID)
+        .into_iter()
+        .flat_map(|system| system.space_objects.iter())
+        .find(|object| {
+            matches!(object.kind, SpaceObjectKind::Station) && object.grid_radius_m > 0.0
+        })?;
+    let center = station.grid_center_m();
+    // Richtung: radial vom System-Zentrum nach außen. as_vec3 ist ein
+    // as-Cast — der Präzisionsverlust ist für die RICHTUNG irrelevant;
+    // normalisiert wird in f32, die Länge trägt nichts bei.
+    let direction = center.as_vec3();
+    let outward = if direction.length_squared() > 0.0 {
+        direction.normalize_or_zero()
+    } else {
+        Vec3::X
+    };
+    Some(center + DVec3::from(outward) * START_SPAWN_OFFSET_M)
+}
+
 /// Deterministische Landmarken-Positionen (nahe Schale zuerst, dann
-/// die ferne) — Speise für
-/// [`crate::combat::CombatWorld::with_start_landmarks`].
+/// die ferne) um den Nullort — Speise für
+/// [`crate::combat::CombatWorld::with_start_landmarks`], das sie um
+/// [`spawn_position_m`] verschiebt.
 #[must_use]
 pub fn landmark_positions() -> Vec<Vec3> {
     let mut positions =
@@ -138,6 +193,50 @@ mod tests {
             assert!(
                 position.length() <= limit,
                 "Landmarke {position:?} liegt außerhalb des DeepSpace-Radius"
+            );
+        }
+    }
+
+    #[test]
+    fn spawn_position_3km_vom_stationszentrum_und_weg_vom_stern() {
+        // v0.1.6.42 (Roadmap 6.8o): Start-Push aus dem Sonnen-
+        // Zentrum (~3 km neben der Raumstation) und Landmarken
+        // bleiben im Stations-Grid sichtbar.
+        let catalog =
+            GameCatalog::load_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"))
+                .expect("assets_data/ muss parsebar sein");
+        let spawn = spawn_position_m(&catalog).expect("assets_data hat eine Station");
+
+        let station = catalog
+            .systems
+            .get(crate::combat::DEFAULT_SYSTEM_ID)
+            .expect("Startsystem im Katalog")
+            .space_objects
+            .iter()
+            .find(|object| {
+                matches!(object.kind, SpaceObjectKind::Station) && object.grid_radius_m > 0.0
+            })
+            .expect("Station mit Anker-Grid");
+        let center = station.grid_center_m();
+
+        // Exakt START_SPAWN_OFFSET_M vom Stations-Zentrum entfernt…
+        assert!(
+            ((spawn - center).length() - START_SPAWN_OFFSET_M).abs() < 1.0,
+            "Spawn liegt nicht ~3 km vom Stations-Zentrum"
+        );
+        // …und weit weg vom Sonnen-Zentrum (Nullort = Sternmittelpunkt).
+        assert!(
+            spawn.length() > 1.0e9,
+            "Spawn muss aus dem Sonnen-Zentrum heraus sein"
+        );
+
+        // Landmarken (ferne Schale + Versatz <= 6 km) bleiben im
+        // Stations-Grid (25 km) => AOI-sichtbar für das Startschiff.
+        for position in landmark_positions() {
+            let landmark = spawn + DVec3::from(position);
+            assert!(
+                (landmark - center).length() <= station.grid_radius_m,
+                "Landmarke liegt außerhalb des Stations-Grids"
             );
         }
     }

@@ -17,9 +17,9 @@
 //!
 //! ## Hysterese & Zwei-Ebenen-Regel
 //! [`GridState::update_tick`] rechnet mit `f64`-Metern (Welt-
-//! koordinaten); die `f32`-Position aus [`ShipPhysicsState`] wird per
-//! [`DVec3::from`] explizit konvertiert (Floating-Origin-Transformation
-//! beim Aufrufer). Die Hysterese gegen Grenz-Flapping trägt
+//! koordinaten); die Position aus [`ShipPhysicsState`] ist seit
+//! v0.1.6.42 (Roadmap 6.8o) selbst f64 — keine Konversion mehr.
+//! Die Hysterese gegen Grenz-Flapping trägt
 //! [`ragespace_shared::grid::GRID_HYSTERESIS_M`] und wird über das
 //! Vor-Tick-Grid (`self.grids`) behaftet — nach einem Warp evaluiert
 //! die Hysterese die Anker des neuen Systems aus der neuen Position
@@ -139,8 +139,8 @@ impl GridState {
     /// [`DEFAULT_SYSTEM_ID`]). Neue Clients (noch kein Eintrag) erhalten
     /// hier ihre Erst-Zuordnung; Schiffe, die nicht (mehr) in
     /// `ship_states` stehen (zerstoert/getrennt), werden verworfen
-    /// (Retain). Die Position wird `f32` -> `f64` explizit konvertiert
-    /// (Zwei-Ebenen-Regel).
+    /// (Retain). Die Position ist seit v0.1.6.42 (Roadmap 6.8o) direkt
+    /// f64 (Zwei-Ebenen-Regel).
     pub fn update_tick(
         &mut self,
         ship_states: &HashMap<EntityId, ShipPhysicsState>,
@@ -161,9 +161,8 @@ impl GridState {
             let anchors = anchor_cache
                 .entry(system_id)
                 .or_insert_with(|| system_anchors(catalog, system_id));
-            // f32 -> f64: explizite Floating-Origin-Konversion.
             let current_grid = self.grids.get(client_id).map(String::as_str);
-            let assignment = resolve_grid(DVec3::from(state.position), anchors, current_grid);
+            let assignment = resolve_grid(state.position, anchors, current_grid);
             self.grids.insert(*client_id, assignment.grid_id);
         }
         // 2) Retention: zerstoere oder getrennte Clients (nicht mehr in
@@ -176,7 +175,7 @@ impl GridState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
+    use glam::DVec3;
 
     const TEST_ENTITY_A: EntityId = 101;
     const TEST_ENTITY_B: EntityId = 102;
@@ -200,7 +199,7 @@ mod tests {
     }
 
     /// Physik-Zustand mit fester Welt-Position (Reste = Ruhezustand).
-    fn physics_at(position: Vec3) -> ShipPhysicsState {
+    fn physics_at(position: DVec3) -> ShipPhysicsState {
         let mut state = ShipPhysicsState::new();
         state.position = position;
         state
@@ -322,7 +321,7 @@ mod tests {
 
         // 1) Nullort in der Startzone: kein Anker in Reichweite =>
         //    DeepSpace.
-        ship_states.insert(TEST_ENTITY_A, physics_at(Vec3::ZERO));
+        ship_states.insert(TEST_ENTITY_A, physics_at(DVec3::ZERO));
         grid_state.update_tick(&ship_states, &combat, &catalog);
         assert_eq!(grid_state.grid_of(TEST_ENTITY_A), Some(DEEP_SPACE_GRID_ID));
 
@@ -330,7 +329,7 @@ mod tests {
         //    gewinnt (Zentrum = Kernposition, Distanz ~0).
         ship_states.insert(
             TEST_ENTITY_A,
-            physics_at(Vec3::new(
+            physics_at(DVec3::new(
                 -21_000_000_000.0,
                 608_000_000.0,
                 25_009_000_000.0,
@@ -339,15 +338,14 @@ mod tests {
         grid_state.update_tick(&ship_states, &combat, &catalog);
         assert_eq!(grid_state.grid_of(TEST_ENTITY_A), Some("sol_alpha_belt_2"));
 
-        // 3) Hysterese: knapp aus dem Grid heraus (51_000 m; die
-        //    f32-Granularitaet von ~1,5 km bei 21 Mrd. m Restfehler
-        //    bleibt unter dem 2_500-m-Puffer bis 52_500 m) => das Grid
-        //    wird gehalten. (Greift stattdessen die frische Aufloesung,
-        //    ergaebe sich derselbe Wert — die Hysterese-Mathematik
-        //    selbst ist in ragespace_shared::grid unit-getestet.)
+        // 3) Hysterese: knapp aus dem Grid heraus (51_000 m > Radius)
+        //    => das Grid wird gehalten. (Greift stattdessen die frische
+        //    Aufloesung, ergaebe sich derselbe Wert — die Hysterese-
+        //    Mathematik selbst ist in ragespace_shared::grid
+        //    unit-getestet.)
         ship_states.insert(
             TEST_ENTITY_A,
-            physics_at(Vec3::new(
+            physics_at(DVec3::new(
                 -21_000_000_000.0 + 51_000.0,
                 608_000_000.0,
                 25_009_000_000.0,
@@ -360,7 +358,7 @@ mod tests {
         //    Aufloesung findet keinen Anker => DeepSpace.
         ship_states.insert(
             TEST_ENTITY_A,
-            physics_at(Vec3::new(
+            physics_at(DVec3::new(
                 -21_000_000_000.0 + 110_000.0,
                 608_000_000.0,
                 25_009_000_000.0,

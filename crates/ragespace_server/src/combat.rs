@@ -83,7 +83,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 
 use crate::grid_state::{is_visible_to, resolve_spawn_grid};
 use ragespace_shared::{
@@ -343,8 +343,10 @@ pub struct ShipCombat {
 pub struct Asteroid {
     /// Server-generierte Entity-ID (ab `SERVER_ENTITY_ID_BASE` + 1).
     pub entity_id: EntityId,
-    /// Welt-Position in Metern.
-    pub position: Vec3,
+    /// Welt-Position in Metern — f64 (v0.1.6.42, Roadmap 6.8o: mit
+    /// f32 wären Positionen in Anker-Nähe ~2 km quantisiert;
+    /// die 800-m-Landmarkenschale würde dabei kollabieren).
+    pub position: DVec3,
     /// Aktuelle Trefferpunkte; bei `<= 0.0` erschöpft.
     pub hp: f32,
     /// Maximale Trefferpunkte (Snapshot-Feld für die Client-HP-Anzeige).
@@ -366,8 +368,9 @@ pub struct Asteroid {
 pub struct Wreck {
     /// Server-generierte Entity-ID (ab `SERVER_ENTITY_ID_BASE` + 1).
     pub entity_id: EntityId,
-    /// Welt-Position der Zerstörung/Erschöpfung in Metern.
-    pub position: Vec3,
+    /// Welt-Position der Zerstörung/Erschöpfung in Metern — f64
+    /// (siehe [`Asteroid::position`]).
+    pub position: DVec3,
     /// Beute-Inhalt: Modul-IDs (Schiff) oder `"ore"` (Asteroid).
     pub contents: Vec<String>,
     /// v0.5.0 (Prompt 5.1): Zone, in der das Wrack entstanden ist
@@ -478,10 +481,10 @@ impl CombatWorld {
             // Deterministische Ring-Position: gleichmäßige Winkelschritte,
             // Start bei +X-Achse (Winkel 0), Y-Ebene = 0.
             let angle = index as f32 * (std::f32::consts::TAU / count);
-            let position = Vec3::new(
-                DEFAULT_ASTEROID_RADIUS_M * angle.cos(),
+            let position = DVec3::new(
+                f64::from(DEFAULT_ASTEROID_RADIUS_M) * f64::from(angle.cos()),
                 0.0,
-                DEFAULT_ASTEROID_RADIUS_M * angle.sin(),
+                f64::from(DEFAULT_ASTEROID_RADIUS_M) * f64::from(angle.sin()),
             );
             world.spawn_asteroid(position, DEFAULT_ASTEROID_HP, catalog);
         }
@@ -491,8 +494,10 @@ impl CombatWorld {
     /// Wie [`CombatWorld::new`], aber mit dem Landmarken-Feld aus
     /// [`crate::start_world`] (Motion Cues, v0.1.6.40 / Roadmap 6.8m):
     /// [`start_world::START_LANDMARK_COUNT`] Asteroiden in zwei
-    /// deterministischen Schalen (800 m / 3 km, 3D-verteilt) um den
-    /// Nullort, alle mit [`DEFAULT_ASTEROID_HP`] Trefferpunkten.
+    /// deterministischen Schalen (800 m / 3 km, 3D-verteilt) um die
+    /// Start-Position (`start_world::spawn_position_m` — seit 6.8o nahe
+    /// der Raumstation, nicht mehr um den Nullort), alle mit
+    /// [`DEFAULT_ASTEROID_HP`] Trefferpunkten.
     /// WHY: seit 6.8i ist die Szene schiff-zentriert und die Starfield-
     /// Schale klebt im selben Frame (6.8l) — ohne Welt-Objekte in
     /// Reichweite gibt es beim Fliegen keinen visuellen Bezugspunkt;
@@ -502,8 +507,13 @@ impl CombatWorld {
     #[must_use]
     pub fn with_start_landmarks(catalog: &GameCatalog) -> Self {
         let mut world = Self::new();
+        // v0.1.6.42 (Roadmap 6.8o): Landmarken um die Start-Position
+        // verankern (sonst lägen sie ~3e10 m vom Spawn entfernt im
+        // DeepSpace-Grid und wären unsichtbar). Ohne Stations-Anker im
+        // Katalog bleibt der Nullort der Anker.
+        let anchor = crate::start_world::spawn_position_m(catalog).unwrap_or_default();
         for position in crate::start_world::landmark_positions() {
-            world.spawn_asteroid(position, DEFAULT_ASTEROID_HP, catalog);
+            world.spawn_asteroid(anchor + DVec3::from(position), DEFAULT_ASTEROID_HP, catalog);
         }
         world
     }
@@ -513,18 +523,17 @@ impl CombatWorld {
     /// [`SERVER_ENTITY_ID_BASE`] + 1 — deterministisch und kollisionsfrei
     /// zu renet-Client-IDs). v0.1.6.6 (Prompt 6.4a): `catalog` liefert
     /// die Objekt-Anker; das Grid des Asteroiden ergibt sich aus
-    /// [`resolve_spawn_grid`] an der Spawn-Position (f32 -> f64:
-    /// explizite Floating-Origin-Konversion).
+    /// [`resolve_spawn_grid`] an der Spawn-Position.
     pub fn spawn_asteroid(
         &mut self,
-        position: Vec3,
+        position: DVec3,
         max_hp: f32,
         catalog: &GameCatalog,
     ) -> EntityId {
         let entity_id = self.next_server_entity;
         self.next_server_entity += 1;
         let zone = self.default_zone.clone();
-        let grid_id = resolve_spawn_grid(DVec3::from(position), &zone.system_id, catalog);
+        let grid_id = resolve_spawn_grid(position, &zone.system_id, catalog);
         self.asteroids.push(Asteroid {
             entity_id,
             position,
@@ -644,14 +653,14 @@ impl CombatWorld {
     /// Wrack-Position.
     fn spawn_wreck(
         &mut self,
-        position: Vec3,
+        position: DVec3,
         contents: Vec<String>,
         zone: ZoneLocation,
         catalog: &GameCatalog,
     ) -> EntityId {
         let entity_id = self.next_server_entity;
         self.next_server_entity += 1;
-        let grid_id = resolve_spawn_grid(DVec3::from(position), &zone.system_id, catalog);
+        let grid_id = resolve_spawn_grid(position, &zone.system_id, catalog);
         self.wrecks.push(Wreck {
             entity_id,
             position,
@@ -694,7 +703,7 @@ impl CombatWorld {
     pub fn fire_weapons(
         &mut self,
         shooter: EntityId,
-        positions: &HashMap<EntityId, Vec3>,
+        positions: &HashMap<EntityId, DVec3>,
         catalog: &GameCatalog,
     ) -> Result<FireReport, CombatError> {
         // 1) Ausführendes Schiff muss existieren.
@@ -740,8 +749,8 @@ impl CombatWorld {
         }
         // 6) Reichweite: Zielentfernung (Positionen aus dem letzten
         //    Physik-Schritt) gegen die Reichweite jedes Moduls.
-        let shooter_pos = positions.get(&shooter).copied().unwrap_or(Vec3::ZERO);
-        let target_pos = positions.get(&target).copied().unwrap_or(Vec3::ZERO);
+        let shooter_pos = positions.get(&shooter).copied().unwrap_or_default();
+        let target_pos = positions.get(&target).copied().unwrap_or_default();
         let distance_m = (target_pos - shooter_pos).length();
         let max_range_m = weapons
             .iter()
@@ -750,11 +759,11 @@ impl CombatWorld {
         let firing: Vec<&ModuleTemplate> = weapons
             .iter()
             .copied()
-            .filter(|module| distance_m <= module.range_m)
+            .filter(|module| distance_m <= f64::from(module.range_m))
             .collect();
         if firing.is_empty() {
             return Err(CombatError::OutOfRange {
-                distance_m,
+                distance_m: distance_m as f32,
                 range_m: max_range_m,
             });
         }
@@ -785,7 +794,7 @@ impl CombatWorld {
             // Wrack mit den IDs aller montierten Module als Loot
             // spawnen; das Schiff verlässt die Kampfschaden-Welt und
             // wird über take_destroyed_ships an crate::net gemeldet.
-            let wreck_position = positions.get(&target).copied().unwrap_or(Vec3::ZERO);
+            let wreck_position = positions.get(&target).copied().unwrap_or_default();
             // v0.5.0 (Prompt 5.1): Das Wrack erbt die Zone des
             // zerstörten Schiffes (Zerstörungsort).
             let (contents, wreck_zone) = match self.ships.get(&target) {
@@ -826,7 +835,7 @@ impl CombatWorld {
     pub fn start_mining(
         &mut self,
         shooter: EntityId,
-        positions: &HashMap<EntityId, Vec3>,
+        positions: &HashMap<EntityId, DVec3>,
         catalog: &GameCatalog,
     ) -> Result<(), CombatError> {
         // 1) Ausführendes Schiff muss existieren.
@@ -872,15 +881,15 @@ impl CombatWorld {
         }
         // 6) Reichweite: Distanz Schiff -> Asteroid gegen die größte
         //    montierte Reichweite.
-        let shooter_pos = positions.get(&shooter).copied().unwrap_or(Vec3::ZERO);
+        let shooter_pos = positions.get(&shooter).copied().unwrap_or_default();
         let distance_m = (asteroid_position - shooter_pos).length();
         let max_range_m = lasers
             .iter()
             .map(|module| module.range_m)
             .fold(f32::MIN, f32::max);
-        if distance_m > max_range_m {
+        if distance_m > f64::from(max_range_m) {
             return Err(CombatError::OutOfRange {
-                distance_m,
+                distance_m: distance_m as f32,
                 range_m: max_range_m,
             });
         }
@@ -1116,7 +1125,7 @@ impl CombatWorld {
     pub fn tick(
         &mut self,
         dt: f32,
-        positions: &HashMap<EntityId, Vec3>,
+        positions: &HashMap<EntityId, DVec3>,
         catalog: &GameCatalog,
     ) -> TickReport {
         let mut report = TickReport::default();
@@ -1167,9 +1176,9 @@ impl CombatWorld {
                 .iter()
                 .map(|module| module.range_m)
                 .fold(f32::MIN, f32::max);
-            let shooter_pos = positions.get(&miner_id).copied().unwrap_or(Vec3::ZERO);
+            let shooter_pos = positions.get(&miner_id).copied().unwrap_or_default();
             let distance_m = (asteroid.position - shooter_pos).length();
-            if lasers.is_empty() || distance_m > max_range_m {
+            if lasers.is_empty() || distance_m > f64::from(max_range_m) {
                 // Keine Laser mehr montiert oder Reichweite verloren.
                 auto_stop.push(miner_id);
                 continue;
@@ -1201,7 +1210,7 @@ impl CombatWorld {
         // 3d) Erschöpfte Asteroiden entfernen + Erz-Container spawnen.
         //     v0.5.0 (Prompt 5.1): Das Wrack erbt die Zone des
         //     Asteroiden (Erschörungsort).
-        let depleted: Vec<(EntityId, Vec3, ZoneLocation)> = self
+        let depleted: Vec<(EntityId, DVec3, ZoneLocation)> = self
             .asteroids
             .iter()
             .filter(|asteroid| asteroid.hp <= 0.0)
@@ -1283,11 +1292,9 @@ impl CombatWorld {
                     // f64-Wire-Feld (absolute Weltkoordinaten; die
                     // Floating-Origin-Relativierung passiert clientseitig,
                     // siehe `ShipSnapshot::position_m_f64`).
-                    position_m_f64: [
-                        f64::from(state.position.x),
-                        f64::from(state.position.y),
-                        f64::from(state.position.z),
-                    ],
+                    // v0.1.6.42 (Roadmap 6.8o): Position ist seit dem
+                    // f64-Physik-Umstieg direkt f64.
+                    position_m_f64: [state.position.x, state.position.y, state.position.z],
                     rotation: state.rotation,
                     velocity: state.velocity,
                     shield_hp: combat.damage.shield_hp,
@@ -1341,17 +1348,18 @@ impl CombatWorld {
                     viewer_grid,
                     viewer_pos_m,
                     &asteroid.grid_id,
-                    DVec3::from(asteroid.position),
+                    asteroid.position,
                 )
             })
             .map(|asteroid| AsteroidSnapshot {
                 entity_id: asteroid.entity_id,
                 // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
-                // `ShipSnapshot::position_m_f64`).
+                // `ShipSnapshot::position_m_f64`); v0.1.6.42: die
+                // Welt-Position selbst ist f64.
                 position_m_f64: [
-                    f64::from(asteroid.position.x),
-                    f64::from(asteroid.position.y),
-                    f64::from(asteroid.position.z),
+                    asteroid.position.x,
+                    asteroid.position.y,
+                    asteroid.position.z,
                 ],
                 hp: asteroid.hp,
                 max_hp: asteroid.max_hp,
@@ -1371,11 +1379,12 @@ impl CombatWorld {
             .map(|asteroid| AsteroidSnapshot {
                 entity_id: asteroid.entity_id,
                 // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
-                // `ShipSnapshot::position_m_f64`).
+                // `ShipSnapshot::position_m_f64`); v0.1.6.42: die
+                // Welt-Position selbst ist f64.
                 position_m_f64: [
-                    f64::from(asteroid.position.x),
-                    f64::from(asteroid.position.y),
-                    f64::from(asteroid.position.z),
+                    asteroid.position.x,
+                    asteroid.position.y,
+                    asteroid.position.z,
                 ],
                 hp: asteroid.hp,
                 max_hp: asteroid.max_hp,
@@ -1416,22 +1425,14 @@ impl CombatWorld {
             .iter()
             .filter(|wreck| wreck.zone.system_id == system_id)
             .filter(|wreck| {
-                is_visible_to(
-                    viewer_grid,
-                    viewer_pos_m,
-                    &wreck.grid_id,
-                    DVec3::from(wreck.position),
-                )
+                is_visible_to(viewer_grid, viewer_pos_m, &wreck.grid_id, wreck.position)
             })
             .map(|wreck| WreckSnapshot {
                 entity_id: wreck.entity_id,
                 // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
-                // `ShipSnapshot::position_m_f64`).
-                position_m_f64: [
-                    f64::from(wreck.position.x),
-                    f64::from(wreck.position.y),
-                    f64::from(wreck.position.z),
-                ],
+                // `ShipSnapshot::position_m_f64`); v0.1.6.42: die
+                // Welt-Position selbst ist f64.
+                position_m_f64: [wreck.position.x, wreck.position.y, wreck.position.z],
                 contents: wreck.contents.clone(),
             })
             .collect();
@@ -1449,12 +1450,9 @@ impl CombatWorld {
             .map(|wreck| WreckSnapshot {
                 entity_id: wreck.entity_id,
                 // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
-                // `ShipSnapshot::position_m_f64`).
-                position_m_f64: [
-                    f64::from(wreck.position.x),
-                    f64::from(wreck.position.y),
-                    f64::from(wreck.position.z),
-                ],
+                // `ShipSnapshot::position_m_f64`); v0.1.6.42: die
+                // Welt-Position selbst ist f64.
+                position_m_f64: [wreck.position.x, wreck.position.y, wreck.position.z],
                 contents: wreck.contents.clone(),
             })
             .collect();
@@ -1589,19 +1587,28 @@ mod tests {
             assert_eq!(asteroid.hp, DEFAULT_ASTEROID_HP);
             assert_eq!(asteroid.max_hp, DEFAULT_ASTEROID_HP);
         }
-        // AOI: Das eigene Schiff startet im Nullort — dort liegt das
-        // DeepSpace-Grid (nächster Anker ~11,9 Mrd. m entfernt);
-        // alle Landmarken müssen für genau diesen Beobachter sichtbar
-        // sein (DeepSpace-Paar, ≤ DEEP_SPACE_GRID_RADIUS_M).
-        let visible = world.asteroid_snapshots_visible_to(
-            DEFAULT_SYSTEM_ID,
-            ragespace_shared::DEEP_SPACE_GRID_ID,
-            DVec3::ZERO,
-        );
+        // AOI (v0.1.6.42, Roadmap 6.8o): Das eigene Schiff startet ~3 km
+        // neben der Raumstation — Landmarken und Startschiff liegen im
+        // Stations-Grid; alle Landmarken müssen für genau diesen
+        // Beobachter sichtbar sein.
+        let spawn_m = crate::start_world::spawn_position_m(&catalog)
+            .expect("test_catalog hat eine Station mit Anker-Grid");
+        let station = catalog
+            .systems
+            .get(DEFAULT_SYSTEM_ID)
+            .expect("Startsystem im Test-Katalog")
+            .space_objects
+            .iter()
+            .find(|object| {
+                matches!(object.kind, ragespace_shared::SpaceObjectKind::Station)
+                    && object.grid_radius_m > 0.0
+            })
+            .expect("Station mit Anker-Grid");
+        let visible = world.asteroid_snapshots_visible_to(DEFAULT_SYSTEM_ID, &station.id, spawn_m);
         assert_eq!(
             visible.len(),
             crate::start_world::START_LANDMARK_COUNT,
-            "Landmarken müssen aus dem Nullort (DeepSpace) AOI-sichtbar sein"
+            "Landmarken müssen aus der Start-Position (Stations-Grid) AOI-sichtbar sein"
         );
         // Determinismus: ein zweiter Aufbau liefert identische Listen.
         let world2 = CombatWorld::with_start_landmarks(&catalog);
@@ -1669,7 +1676,8 @@ mod tests {
     fn schiff_zerstoerung_spawnt_wrack_mit_modul_loot() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(100.0, 0.0, 0.0))]);
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
@@ -1728,7 +1736,7 @@ mod tests {
     fn schadens_kaskade_schild_panzerung_rumpf() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(50.0, 0.0, 0.0))]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(50.0, 0.0, 0.0))]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
@@ -1761,7 +1769,7 @@ mod tests {
         // Null-Rumpf (Clamping, siehe ragespace_shared::combat).
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::X * 10.0)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::X * 10.0)]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
@@ -1818,7 +1826,8 @@ mod tests {
             Err(CombatError::TargetNotShip)
         );
         // Ziel außer Reichweite (5000 m > 3000 m).
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(5000.0, 0.0, 0.0))]);
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(5000.0, 0.0, 0.0))]);
         world
             .lock_target(SCHUTZE, ZIEL)
             .expect("Schiff-Lock muss gelingen");
@@ -1830,7 +1839,8 @@ mod tests {
             })
         );
         // Im Reichweite, aber Capacitor leer.
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, Vec3::new(100.0, 0.0, 0.0))]);
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, DVec3::new(100.0, 0.0, 0.0))]);
         world
             .ships
             .get_mut(&SCHUTZE)
@@ -1868,7 +1878,7 @@ mod tests {
         // Asteroid 0 liegt bei (500, 0, 0) — für den Nullort-Schiff
         // 500 m entfernt, also innerhalb der 1500-m-Reichweite.
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
 
         // Aktivierung: 0,5 GJ einmalig abgebucht, mining-Flag an.
@@ -1912,7 +1922,7 @@ mod tests {
     fn start_mining_fehlerpfade() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
@@ -1937,7 +1947,7 @@ mod tests {
         );
         // Außer Reichweite (5000 m > 1500 m).
         let ferner_asteroid =
-            world.spawn_asteroid(Vec3::new(5000.0, 0.0, 0.0), DEFAULT_ASTEROID_HP, &catalog);
+            world.spawn_asteroid(DVec3::new(5000.0, 0.0, 0.0), DEFAULT_ASTEROID_HP, &catalog);
         world
             .lock_target(SCHUTZE, ferner_asteroid)
             .expect("Asteroid-Lock muss gelingen");
@@ -1970,7 +1980,7 @@ mod tests {
     fn capacitor_laedt_im_tick_auf_und_stop_mining_ist_idempotent() {
         let template = test_ship_template();
         let catalog = test_catalog();
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         let mut world = CombatWorld::new();
         world.ensure_ship(SCHUTZE, &template);
         world.set_fitting(SCHUTZE, ein_mining_laser());
@@ -2104,7 +2114,7 @@ mod tests {
         world.ensure_ship(SCHUTZE, &template);
         // Lock auf einen Asteroiden der Startzone + aktiver Bergbau.
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         world.set_fitting(SCHUTZE, ein_mining_laser());
         assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
         world
@@ -2254,7 +2264,7 @@ mod tests {
         world.ensure_ship(SCHUTZE, &template);
         world.set_fitting(SCHUTZE, ein_mining_laser());
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
         world
             .start_mining(SCHUTZE, &positions, &catalog)
@@ -2290,7 +2300,7 @@ mod tests {
         // stoppen (Sperrwirkung greift konsistent).
         world.set_fitting(SCHUTZE, ein_mining_laser());
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO)]);
+        let positions = HashMap::from([(SCHUTZE, DVec3::ZERO)]);
         assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
         world
             .start_mining(SCHUTZE, &positions, &catalog)
@@ -2327,7 +2337,8 @@ mod tests {
         world.ensure_ship(SCHUTZE, &template);
         world.ensure_ship(ZIEL, &template);
         world.set_fitting(SCHUTZE, drei_laser());
-        let positions = HashMap::from([(SCHUTZE, Vec3::ZERO), (ZIEL, -Vec3::new(100.0, 0.0, 0.0))]);
+        let positions =
+            HashMap::from([(SCHUTZE, DVec3::ZERO), (ZIEL, -DVec3::new(100.0, 0.0, 0.0))]);
         // Vorab-Bedingung: Ohne Cruise-Engine feuern beide frei (nur
         // damit die Sperre eindeutig isoliert prüfbar ist).
         assert_eq!(world.lock_target(SCHUTZE, ZIEL), Ok(()));

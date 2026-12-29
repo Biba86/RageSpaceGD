@@ -104,6 +104,17 @@ const SNAPSHOT_LOG_INTERVAL: int = 30
 const CAMERA_POSITION_RATE: float = 6.0
 const CAMERA_ROTATION_RATE: float = 5.0
 
+## v0.1.6.42 (Roadmap 6.8o): Kamera-Lag bei Schub — die Verfolgekamera
+## zieht ihre Wunschposition GEGEN die Fluggeschwindigkeit:
+## Lag-Meter = min(Geschwindigkeit * CAMERA_SPEED_LAG_S,
+## CAMERA_SPEED_LAG_MAX_M). In der schiff-zentrierten Szene (6.8i)
+## steht das Schiff fest im Bild — dieser Gegen-Lag ist der Motion-Cue,
+## dass beschleunigt wird (wie vor der Floating-Origin-Umstellung, wo
+## die Kamera bei Schub einfach hinterherhaengte). Bei 6 m/s ~5 m,
+## bei vollem Schub (~250 m/s) das Cap.
+const CAMERA_SPEED_LAG_S: float = 0.35
+const CAMERA_SPEED_LAG_MAX_M: float = 45.0
+
 ## Versatz der Verfolgekamera im lokalen Schiffsraum: hinter (+Z) und
 ## ueber (+Y) dem Bug, mit der Schiffsausrichtung ausgerichtet. Nur die
 ## RICHTUNG zaehlt — der Abstand skaliert mit `_orbit_distance`, damit
@@ -949,6 +960,12 @@ func _update_chase_camera(delta: float) -> void:
 	var ship_basis: Basis = followed_ship.global_basis
 	var chase_direction: Vector3 = CAMERA_OFFSET.normalized()
 	var desired_position: Vector3 = followed_ship.global_position + ship_basis * chase_direction * _orbit_distance
+	# v0.1.6.42 (Roadmap 6.8o): Geschwindigkeits-Lag gegen den Flugvektor
+	# (Motion-Cue bei Schub; siehe CAMERA_SPEED_LAG_*-Kommentar).
+	var speed: float = followed_ship.velocity.length()
+	if speed > 0.5:
+		var lag_m: float = minf(speed * CAMERA_SPEED_LAG_S, CAMERA_SPEED_LAG_MAX_M)
+		desired_position -= followed_ship.velocity.normalized() * lag_m
 	var pos_weight: float = 1.0 - exp(-CAMERA_POSITION_RATE * delta)
 	camera.global_position = camera.global_position.lerp(desired_position, pos_weight)
 	var desired_rotation: Quaternion = ship_basis.get_rotation_quaternion()
