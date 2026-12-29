@@ -16,7 +16,9 @@ extends WorldEnvironment
 ## 3000-7000 WE) sind der naehe Parallax-Foreground, das Panorama die ferne
 ## Kulisse. Fehlt die PNG, faellt der Hintergrund exakt auf den alten
 ## BG_COLOR-Pfad zurueck (headless-sichtbar per push_warning, Konvention
-## locales.gd). Ambient-Licht + Glow bleiben unveraendert (Prompt 3.3).
+## locales.gd). Ambient-Licht bleibt unveraendert (Prompt 3.3); Glow und
+## Farbkorrektur kamen in 6.8k (v0.1.6.48) dazu — kein Dome, keine zweite
+## Panorama-Textur.
 
 
 ## Panorama-Pfad RELATIV zum Projektordner (godot/) - die Assets liegen in
@@ -32,6 +34,29 @@ const PANORAMA_REL := "../assets_data/environment/space_panorama.png"
 ## multiplier"). 0.85 dimmt die Kulisse leicht, damit sie die Schiffs-
 ## Effect-Gloehe nicht ueberstrahlt, die Sterne aber sichtbar bleiben.
 const PANORAMA_ENERGY := 0.85
+
+## Glow-Feinabstimmung (6.8k, v0.1.6.48). WHY Mapping: der revertete
+## 6.8j-Versuch (v0.1.6.37, Revert 2e65af9) mappete die Prompt-Namen
+## glow_threshold/glow_softness auf glow_hdr_threshold/glow_hdr_scale mit
+## 0.85/0.3 — ein Threshold UNTER dem Engine-Default 1.0 laesst auch
+## gaenzlich glimmende Reflekte auf glatten Schiffsrumpfen aufleuchten
+## (altes WHY im Revert-Diff). 6.8k pinnt den Threshold deshalb
+## explizit auf 1.0 (Engine-Default — kein Rumpf-Highlight-Bloom) und
+## verjuengt das Knie: glow_hdr_scale glaettet den Uebergang ueber dem
+## Threshold, 0.1 begrenzt den Glow auf die hellsten Kanten (6.8j hatte
+## 0.3). glow_intensity bleibt 0.7 (6.8h-Abnahme).
+const GLOW_HDR_THRESHOLD := 1.0
+const GLOW_HDR_SCALE := 0.1
+
+## Farbkorrektur (6.8k): adjustment_* sind multiplikativ (Engine-Default
+## je 1.0) und wirken nur mit adjustment_enabled — die Prompt-Werte
+## 1.06/1.03 geben Himmel/Panorama dezent mehr Saettigung und Kontrast,
+## ohne den 6.8h-Look zu kippen. Bewusst KEIN tonemap_mode-Wechsel: ACES
+## wuerde den Gesamt-Look filmisch abdunkeln — nicht Teil dieses Prompts
+## (der Projekt-Vermerk "ACES + glow_hdr_threshold > 1.2" waere erst mit
+## einem eigenen Tonemapping-Prompt zu ziehen).
+const ADJUSTMENT_SATURATION := 1.06
+const ADJUSTMENT_CONTRAST := 1.03
 
 
 func _ready() -> void:
@@ -65,6 +90,16 @@ func _ready() -> void:
 	# (Antriebsgloehe, Cockpit) weich aufleuchten.
 	env.glow_enabled = true
 	env.glow_intensity = 0.7
+
+	# Glow-Feinabstimmung + Farbkorrektur (6.8k): Threshold bleibt am
+	# Engine-Default 1.0 (kein Rumpf-Highlight-Bloom wie beim 6.8j-Versuch
+	# mit 0.85), Knie verjuengt auf 0.1. adjustment_enabled ist der
+	# Enabler — ohne ihn waeren Saettigung/Kontrast No-ops.
+	env.glow_hdr_threshold = GLOW_HDR_THRESHOLD
+	env.glow_hdr_scale = GLOW_HDR_SCALE
+	env.adjustment_enabled = true
+	env.adjustment_saturation = ADJUSTMENT_SATURATION
+	env.adjustment_contrast = ADJUSTMENT_CONTRAST
 
 	environment = env
 

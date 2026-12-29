@@ -13,3 +13,18 @@ config_version=5
 config/name="RageSpace"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8")
+
+; --- HQ (Roadmap 6.8k, v0.1.6.48) ---
+; 3D-Kanten-AA gegen subpixel-Aliasing des Sternfelds: die Stern-Wuerfel
+; (10-26 m Kantenlaenge bei 3-7 km Schalenradius) liegen je nach Distanz
+; im Subpixel-Bereich (~9.9 m/px bei 1080p/75-Grad-FOV, 7 km) — 4x
+; Forward-MSAA glaettet ihre Kanten. Fuer diese Szene (kein
+; Deferred-/Post-Effekt-Stack) praktisch kostenlos.
+; WERT-WHY (Runtime-Sonde, Godot 4.8): msaa_3d ist in diesem Build ein
+; ENUM-INDEX (Property-Hint: "Disabled (Fastest),2x,4x,8x" => 0/1/2/3),
+; KEINE Stichprobenzahl — der prompt-seitige Wert 4 ("4x" nach altem
+; Schema) crashte mit "Index p_msaa = 4 is out of bounds (MSAA_MAX = 4)".
+; 4x ist hier also Index 2.
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2
