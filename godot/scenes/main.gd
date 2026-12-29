@@ -108,6 +108,10 @@ const FLIGHT_INPUT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/flight_i
 ## v0.1.6.49 (Roadmap 6.8t Phase 3a): Camera-Orbit-Controller (Orbit-
 ## Zustand, Orbit-/Verfolgekamera) — Verbatim-Extrakt.
 const CAMERA_ORBIT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/camera_orbit_controller.gd")
+## v0.1.6.49 (Roadmap 6.8t Phase 3b): Space-Objects-Controller (Bergbau-
+## Strahl, Ziel-Overlay, Targeting, Asteroiden-/Wrack-Sync) —
+## Verbatim-Extrakt.
+const SPACE_OBJECTS_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/space_objects_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -238,6 +242,9 @@ var flight_input_controller = null
 ## v0.1.6.49 (Roadmap 6.8t Phase 3a): Camera-Orbit-Controller (Orbit-/
 ## Verfolgekamera) — wird in _ready erzeugt.
 var camera_orbit_controller = null
+## v0.1.6.49 (Roadmap 6.8t Phase 3b): Space-Objects-Controller
+## (Bergbau-/Ziel-/Spawn-Sync) — wird in _ready erzeugt.
+var space_objects_controller = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -345,6 +352,13 @@ func _ready() -> void:
 	camera_orbit_controller = CAMERA_ORBIT_CONTROLLER_SCRIPT.new()
 	add_child(camera_orbit_controller)
 	camera_orbit_controller.setup(self)
+	# v0.1.6.49 (Roadmap 6.8t Phase 3b): Space-Objects-Controller erzeugen —
+	# Bergbau-Strahl, Ziel-Overlay, Klick-Targeting und der Asteroiden-/-
+	# Wrack-Sync sind als Verbatim-Extrakte dorthin gewandert
+	# (Muster: .new() -> add_child -> setup).
+	space_objects_controller = SPACE_OBJECTS_CONTROLLER_SCRIPT.new()
+	add_child(space_objects_controller)
+	space_objects_controller.setup(self)
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
 	connect_controller._load_mod_packs()
@@ -468,8 +482,8 @@ func _process(delta: float) -> void:
 		camera_orbit_controller._update_orbit_camera()
 	else:
 		camera_orbit_controller._update_chase_camera(delta)
-	_update_mining_beam()
-	_update_aim_overlay()
+	space_objects_controller._update_mining_beam()
+	space_objects_controller._update_aim_overlay()
 	main_hud_controller._update_hud()
 	_update_celestial_bodies()
 	_update_space_structures()
@@ -547,235 +561,6 @@ func _handle_gameplay_actions() -> void:
 ## (das Menue kann ausserhalb der Panel-Box liegen, z. B. am unteren Rand).
 func _overview_menu_open() -> bool:
 	return overview_panel != null and overview_panel.is_context_menu_open()
-
-
-## Bergbau-Strahl: kosmetischer Puls-Zylinder vom eigenen Schiff zum
-## abgebauten Asteroiden. Nur wenn aktiv + Ziel ein Asteroid ist; die
-## Autoritaet liegt beim Server (start_mining/stop_mining).
-func _update_mining_beam() -> void:
-	if mining_beam == null:
-		return
-	var show_beam := false
-	if _mining_active and followed_ship != null:
-		var locked_id := network.get_locked_target()
-		if locked_id >= 0 and _is_asteroid(locked_id):
-			var target_pos = _find_entity_position(locked_id)
-			if target_pos != null:
-				mining_beam.update_beam(followed_ship.global_position, target_pos, true)
-				show_beam = true
-	if not show_beam:
-		mining_beam.update_beam(Vector3.ZERO, Vector3.ZERO, false)
-
-
-## true, wenn `entity_id` ein Asteroid aus dem letzten Snapshot ist
-## (Bergbau nur auf Asteroiden; der Server prueft das autoritativ).
-func _is_asteroid(entity_id: int) -> bool:
-	for entry in _last_snapshot.get("asteroids", []):
-		if int(entry.get("entity_id", -1)) == entity_id:
-			return true
-	return false
-
-
-## Ziel-Overlay pro Frame speisen: Maus-Flug-Reticle, Flugrichtungs-
-## Vektor (wohin das Schiff fliegt) und Ziel-Backen um den Lock.
-func _update_aim_overlay() -> void:
-	if aim_overlay == null:
-		return
-	aim_overlay.aim_active = _mouse_flight_active
-	aim_overlay.reticle_pos = _aim_reticle
-	# Flugrichtungs-Vektor: nur bei nennenswertem Tempo sichtbar.
-	var show_flight := false
-	if followed_ship != null:
-		var velocity: Vector3 = followed_ship.velocity
-		if velocity.length() > 0.5:
-			var ship_screen: Vector2 = camera.unproject_position(followed_ship.global_position)
-			var ahead_screen: Vector2 = camera.unproject_position(
-				followed_ship.global_position + velocity.normalized() * 60.0)
-			aim_overlay.flight_dir_start = ship_screen
-			aim_overlay.flight_dir_end = ahead_screen
-			show_flight = true
-	aim_overlay.flight_dir_visible = show_flight
-	# Ziel-Backen um das gesperrte Ziel (Schiff/Asteroid/Wrack).
-	var locked_id := network.get_locked_target()
-	aim_overlay.target_locked = false
-	if locked_id >= 0:
-		var target_pos = _find_entity_position(locked_id)
-		if target_pos != null:
-			aim_overlay.target_screen_pos = camera.unproject_position(target_pos)
-			aim_overlay.target_locked = true
-	aim_overlay.queue_redraw()
-
-
-## Linksklick-Targeting: Raycast von der Kamera durch die Cursor-
-## Position; pickt das naechste Schiff / einen Asteroiden / ein Wrack
-## (Kugel-Intersection — die Visuals haben keine Collision-Shapes).
-func _pick_target_at_cursor() -> void:
-	if not network.is_server_connected():
-		return
-	var mouse_pos := get_viewport().get_mouse_position()
-	var ray_origin := camera.project_ray_origin(mouse_pos)
-	var ray_dir := camera.project_ray_normal(mouse_pos)
-	var best_id := -1
-	var best_dist := INF
-	for entity_id in ships:
-		var ship_node = ships[entity_id]
-		if ship_node == null or not is_instance_valid(ship_node) or entity_id == own_entity_id:
-			continue
-		var hit := _ray_sphere(ray_origin, ray_dir, ship_node.global_position, SHIP_PICK_RADIUS)
-		if hit >= 0.0 and hit < best_dist:
-			best_dist = hit
-			best_id = entity_id
-	for entity_id in asteroids:
-		var ast = asteroids[entity_id]
-		if ast == null or not is_instance_valid(ast):
-			continue
-		var hit := _ray_sphere(ray_origin, ray_dir, ast.global_position, _asteroid_radius(entity_id))
-		if hit >= 0.0 and hit < best_dist:
-			best_dist = hit
-			best_id = entity_id
-	for entity_id in wrecks:
-		var wr = wrecks[entity_id]
-		if wr == null or not is_instance_valid(wr):
-			continue
-		var hit := _ray_sphere(ray_origin, ray_dir, wr.global_position, WRECK_PICK_RADIUS)
-		if hit >= 0.0 and hit < best_dist:
-			best_dist = hit
-			best_id = entity_id
-	if best_id < 0:
-		print("RageSpace: Kein Ziel unter dem Cursor.")
-		return
-	if network.lock_target(best_id):
-		print("RageSpace: Ziel per Klick gesperrt: entity_id=%d." % best_id)
-	else:
-		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % best_id)
-
-
-## Ray-Kugel-Intersection (`ray_dir` normiert): gibt die Distanz zum
-## ersten Treffer zurueck, -1 wenn kein Treffer vor dem Ursprung.
-func _ray_sphere(ray_origin: Vector3, ray_dir: Vector3, center: Vector3, radius: float) -> float:
-	var oc := ray_origin - center
-	var half_b := oc.dot(ray_dir)
-	var c := oc.length_squared() - radius * radius
-	var disc := half_b * half_b - c
-	if disc < 0.0:
-		return -1.0
-	var sq := sqrt(disc)
-	var t := -half_b - sq
-	if t < 0.0:
-		t = -half_b + sq
-	if t < 0.0:
-		return -1.0
-	return t
-
-
-## Deterministischer Pseudo-Zufall (0..1) aus einer entity_id — fuer
-## stabile Asteroiden-Groessen/Form ohne Snapshot-Radius (reine Kosmetik).
-func _hash01(entity_id: int) -> float:
-	var x := entity_id * 1103515245 + 12345
-	x = posmod(x, 2147483647)
-	return float(x % 10000) / 10000.0
-
-
-## Asteroiden-Radius in Metern (deterministisch aus der entity_id).
-func _asteroid_radius(entity_id: int) -> float:
-	return lerpf(ASTEROID_MIN_RADIUS, ASTEROID_MAX_RADIUS, _hash01(entity_id))
-
-
-## Asteroiden-Skalvektor: Radius * deterministische Form-Streuung *
-## HP-Verhaeltnis (schrumpft sichtbar, waehrend der Asteroid abgebaut wird).
-func _asteroid_scale(entity_id: int, hp_ratio: float) -> Vector3:
-	var radius := _asteroid_radius(entity_id)
-	return Vector3(
-		radius * lerpf(0.75, 1.25, _hash01(entity_id + 7)),
-		radius * lerpf(0.75, 1.25, _hash01(entity_id + 13)),
-		radius * lerpf(0.75, 1.25, _hash01(entity_id + 29))
-	) * hp_ratio
-
-
-## Spawnet ein Asteroiden-Visual (facettierter, unregelmassiger
-## Grauellipsoid) unter $Asteroids; `hp_ratio` skaliert die Groesse.
-func _spawn_asteroid(entity_id: int, pos: Vector3, hp_ratio: float) -> void:
-	var mesh := SphereMesh.new()
-	mesh.radius = 1.0
-	mesh.height = 2.0
-	mesh.radial_segments = 8
-	mesh.rings = 6
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.46, 0.43, 0.39)
-	mat.roughness = 1.0
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.material_override = mat
-	mi.scale = _asteroid_scale(entity_id, hp_ratio)
-	asteroids_root.add_child(mi)
-	mi.global_position = pos
-	asteroids[entity_id] = mi
-
-
-## Spawnet ein Wrack-Visual (dunkler, metallischer Klotz, deterministisch
-## tumblende Rotation) unter $Wrecks.
-func _spawn_wreck(entity_id: int, pos: Vector3) -> void:
-	var mesh := BoxMesh.new()
-	mesh.size = Vector3(3.0, 2.0, 5.0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.30, 0.30, 0.33)
-	mat.roughness = 0.85
-	mat.metallic = 0.4
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.material_override = mat
-	mi.rotation = Vector3(
-		_hash01(entity_id + 3) * TAU,
-		_hash01(entity_id + 11) * TAU,
-		_hash01(entity_id + 29) * TAU)
-	wrecks_root.add_child(mi)
-	mi.global_position = pos
-	wrecks[entity_id] = mi
-
-
-## Spiegelt die Asteroiden-Liste des Snapshots (Spawn/Move/Despawn).
-## versaesselt/abgebaute Asteroiden (nicht mehr im Snapshot) verschwinden.
-func _sync_asteroids(list: Array) -> void:
-	var seen := {}
-	for entry in list:
-		var entity_id := int(entry.get("entity_id", -1))
-		if entity_id < 0:
-			continue
-		var pos: Vector3 = entry.get("position", Vector3.ZERO)
-		var hp_ratio := 1.0
-		var max_hp := float(entry.get("max_hp", 0.0))
-		if max_hp > 0.0:
-			hp_ratio = clampf(float(entry.get("hp", 0.0)) / max_hp, 0.2, 1.0)
-		if asteroids.has(entity_id):
-			var node = asteroids[entity_id]
-			node.global_position = pos
-			node.scale = _asteroid_scale(entity_id, hp_ratio)
-		else:
-			_spawn_asteroid(entity_id, pos, hp_ratio)
-		seen[entity_id] = true
-	for entity_id in asteroids.keys():
-		if not seen.has(entity_id):
-			asteroids[entity_id].queue_free()
-			asteroids.erase(entity_id)
-
-
-## Spiegelt die Wrack-Liste des Snapshots (Spawn/Move/Despawn).
-func _sync_wrecks(list: Array) -> void:
-	var seen := {}
-	for entry in list:
-		var entity_id := int(entry.get("entity_id", -1))
-		if entity_id < 0:
-			continue
-		var pos: Vector3 = entry.get("position", Vector3.ZERO)
-		if wrecks.has(entity_id):
-			wrecks[entity_id].global_position = pos
-		else:
-			_spawn_wreck(entity_id, pos)
-		seen[entity_id] = true
-	for entity_id in wrecks.keys():
-		if not seen.has(entity_id):
-			wrecks[entity_id].queue_free()
-			wrecks.erase(entity_id)
 
 
 ## Mausrad (Zoom/Throttle): laeuft bewusst in `_input` — VOR der GUI-
@@ -865,7 +650,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				# Linksklick: Ziel unter dem Cursor sperren (Raycast). Im
 				# Maus-Flug feuert LMB (fire-Action) statt zu picken.
 				if not _mouse_flight_active:
-					_pick_target_at_cursor()
+					space_objects_controller._pick_target_at_cursor()
 		return
 
 
@@ -932,8 +717,8 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	# v0.5.4 (Prompt 5.5): Asteroiden- und Wrack-Visuals aus dem Snapshot
 	# spiegeln (Spawn/Despawn unter $Asteroids/$Wrecks; deterministische
 	# Kosmetik-Groesse, da der Snapshot keinen Radius traegt).
-	_sync_asteroids(snapshot.get("asteroids", []))
-	_sync_wrecks(snapshot.get("wrecks", []))
+	space_objects_controller._sync_asteroids(snapshot.get("asteroids", []))
+	space_objects_controller._sync_wrecks(snapshot.get("wrecks", []))
 
 	# v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung aus dem Snapshot (AOI-Basis
 	# des serverseitigen Filters); Spiegel fuer Debug/HUD.
