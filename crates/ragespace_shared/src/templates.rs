@@ -119,6 +119,8 @@ pub struct ShipTemplate {
     /// Höchstgeschwindigkeit des Trägheitsdämpfers in m/s.
     pub max_speed_m_s: f32,
     /// Trägheitsdämpfung als Faktor (1.0 = reibungsfrei, kleiner = stärker).
+    /// Wirkt kontinuierlich auf die Winkelgeschwindigkeit; die Linear-
+    /// geschwindigkeit wird nur OHNE Schub gedämpft (s. `step_ship_physics`).
     pub inertia_damping: f32,
     /// Powergrid-Erzeugung in MW.
     pub powergrid_mw: f32,

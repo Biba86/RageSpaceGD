@@ -31,9 +31,13 @@
 //!    Dämpfung anwenden und den Quaternionen integrieren,
 //! 3. Schub im lokalen Raum in die Weltrichtung drehen,
 //!    `a = F / mass_kg`, Geschwindigkeit semi-implizit integrating,
-//! 4. Trägheitsdämpfer **kontinuierlich** auf `velocity` und
-//!    `angular_velocity` wirken lassen (Faktor
-//!    `1 - inertia_damping * dt`, abgesichert auf `>= 0`),
+//! 4. Trägheitsdämpfer: `angular_velocity` wird **kontinuierlich**
+//!    gedämpft (Faktor `1 - inertia_damping * dt`, abgesichert auf
+//!    `>= 0`); die Lineargeschwindigkeit wird dagegen nur **ohne
+//!    Schub** gedämpft (v0.1.6.43, Roadmap 6.8p) — mit Schub
+//!    beschleunigt das Schiff bis zum strikten Limit
+//!    `max_speed_m_s` (sonst würde der Dämpfer die Endgeschwindigkeit
+//!    auf `a / inertia_damping` begrenzen: ~5,9 m/s statt 250 m/s),
 //! 5. Geschwindigkeitslimit `max_speed_m_s * speed_multiplier` strikt
 //!    einhalten (`clamp_length_max`) — der Multiplikator stammt aus der
 //!    Cruise-Engine (v0.1.5.6, Prompt 5.7),
@@ -153,9 +157,17 @@ pub fn step_ship_physics(
     let force = state.rotation * (thrust * template.max_thrust_n);
     state.velocity += (force / template.mass_kg) * dt;
 
-    // 4) Trägheitsdämpfer wirkt kontinuierlich (auch unter Schub) —
-    //    ohne ihn würde das Schiff im Vakuum für immer beschleunigen.
-    state.velocity *= damping;
+    // 4) Trägheitsdämpfer: Die Winkelgeschwindigkeit wird kontinuierlich
+    //    gedämpft (nach Input-Stopp muss sie abbauen). Die Linear-
+    //    geschwindigkeit dagegen wird NUR ohne Schub gedämpft
+    //    (v0.1.6.43, Roadmap 6.8p): Wirke der Dämpfer auch unter Schub,
+    //    begrenzt er die Endgeschwindigkeit auf a / inertia_damping
+    //    (~5,9 m/s bei der Fregatte) — das strikte Limit aus Schritt 5
+    //    (`max_speed_m_s` = 250 m/s) würde nie erreicht. Ohne Schub
+    //    bremst der Dämpfer weiterhin sanft ab.
+    if thrust == Vec3::ZERO {
+        state.velocity *= damping;
+    }
 
     // 5) Geschwindigkeitslimit strikt einhalten — mit Cruise-Boost
     //    (v0.1.5.6, Prompt 5.7) wird das Limit um den Faktor
@@ -347,7 +359,7 @@ mod tests {
     const ASSETS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data");
 
     /// Echtes Startschiff (`frigate_01`: 120 t, 600 kN Schub => 5 m/s²,
-    /// Dämpfung 0,85, Limit 250 m/s).
+    /// Dämpfung 0,85 (nur ohne Schub), Limit 250 m/s).
     fn frigate() -> ShipTemplate {
         ShipTemplate::load_from_file(Path::new(ASSETS_DIR).join("ships/frigate_01.ron"))
             .expect("assets_data/ships/frigate_01.ron muss parsebar sein")
@@ -390,12 +402,14 @@ mod tests {
     /// nigung negativ), nicht den Betrag.
     fn reference_3s_forward(tpl: &ShipTemplate) -> (f64, f64) {
         let dt = DT as f64;
-        let damping = 1.0 - tpl.inertia_damping as f64 * dt;
         // Voller Schub Richtung -Z => signed Beschleunigung negativ.
+        // v0.1.6.43: Unter Schub wirkt keine Trägheitsdämpfung mehr —
+        // die Referenz integriert daher ungedämpft (das Limit von
+        // 250 m/s wird in 3 s bei a = 5 m/s² ohnehin nie erreicht).
         let accel = -(tpl.max_thrust_n as f64 / tpl.mass_kg as f64);
         let (mut velocity, mut position) = (0.0_f64, 0.0_f64);
         for _ in 0..TICKS_3S {
-            velocity = (velocity + accel * dt) * damping;
+            velocity += accel * dt;
             position += velocity * dt;
         }
         (position, velocity)
@@ -440,11 +454,17 @@ mod tests {
             state.velocity.z
         );
 
-        // Plausibilität: Dämpfungslimit a/d ≈ 5,88 m/s, also nach 3 s
-        // ~5,4 m/s — deutlich unter dem Template-Limit von 250 m/s.
+        // Plausibilität: ungedämpft unter Schub gilt v = a·t = 15 m/s
+        // und Strecke ≈ a·t²/2 ≈ 22,5 m — deutlich unter dem
+        // Template-Limit von 250 m/s (erst nach ~50 s erreichbar).
         assert!(state.velocity.z.abs() <= tpl.max_speed_m_s);
         assert!(
-            state.position.z.abs() < 20.0,
+            (state.velocity.z.abs() - 15.0).abs() < 0.5,
+            "Volllast 3 s ohne Dämpfung: v muss ~15 m/s sein, war {}",
+            state.velocity.z.abs()
+        );
+        assert!(
+            state.position.z.abs() < 30.0,
             "Strecke unplausibel: {} m",
             state.position.z.abs()
         );
