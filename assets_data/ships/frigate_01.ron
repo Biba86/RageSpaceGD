@@ -12,8 +12,11 @@
     name: "Light Frigate Mk I",
     // Leermasse in kg (~120 t: leichte Fregatte).
     mass_kg: 120000.0,
-    // Maximaler Hauptschub in N: 600 kN ergeben a = F/m = 5 m/s² bei Vollast.
-    max_thrust_n: 600000.0,
+    // Maximaler Hauptschub in N: 6 MN ergeben a = F/m = 50 m/s² bei
+    // Vollast — v0.1.6.45 (Roadmap 6.8q, Nutzerwunsch): 0 → 250 m/s
+    // (max_speed_m_s) in exakt 5 s (250 / 50 = 5; unter Schub wirkt
+    // seit 6.8p keine Lineardämpfung, s. step_ship_physics).
+    max_thrust_n: 6000000.0,
     // Maximale Rotationsbeschleunigung in rad/s² (Pitch/Yaw/Roll).
     angular_accel_rad_s2: 1.5,
     // Höchstgeschwindigkeit des Trägheitsdämpfers in m/s (wirkt ab Prompt 2.2).

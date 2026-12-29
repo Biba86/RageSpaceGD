@@ -358,8 +358,9 @@ mod tests {
     /// Test-Läufers (gleiches Muster wie in `templates::tests`).
     const ASSETS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data");
 
-    /// Echtes Startschiff (`frigate_01`: 120 t, 600 kN Schub => 5 m/s²,
-    /// Dämpfung 0,85 (nur ohne Schub), Limit 250 m/s).
+    /// Echtes Startschiff (`frigate_01`: 120 t, 6 MN Schub => 50 m/s²,
+    /// Dämpfung 0,85 (nur ohne Schub), Limit 250 m/s — v0.1.6.45:
+    /// 0 → 250 m/s in 5 s).
     fn frigate() -> ShipTemplate {
         ShipTemplate::load_from_file(Path::new(ASSETS_DIR).join("ships/frigate_01.ron"))
             .expect("assets_data/ships/frigate_01.ron muss parsebar sein")
@@ -405,7 +406,8 @@ mod tests {
         // Voller Schub Richtung -Z => signed Beschleunigung negativ.
         // v0.1.6.43: Unter Schub wirkt keine Trägheitsdämpfung mehr —
         // die Referenz integriert daher ungedämpft (das Limit von
-        // 250 m/s wird in 3 s bei a = 5 m/s² ohnehin nie erreicht).
+        // 250 m/s wird bei a = 50 m/s² erst nach 5 s = 150 Ticks
+        // erreicht; das Szenario endet mit 90 Ticks bei 150 m/s).
         let accel = -(tpl.max_thrust_n as f64 / tpl.mass_kg as f64);
         let (mut velocity, mut position) = (0.0_f64, 0.0_f64);
         for _ in 0..TICKS_3S {
@@ -454,17 +456,17 @@ mod tests {
             state.velocity.z
         );
 
-        // Plausibilität: ungedämpft unter Schub gilt v = a·t = 15 m/s
-        // und Strecke ≈ a·t²/2 ≈ 22,5 m — deutlich unter dem
-        // Template-Limit von 250 m/s (erst nach ~50 s erreichbar).
+        // Plausibilität: ungedämpft unter Schub gilt v = a·t = 50·3 =
+        // 150 m/s und Strecke ≈ a·t²/2 ≈ 225 m — unter dem Template-
+        // Limit von 250 m/s (exakt nach 5 s erreichbar, v0.1.6.45).
         assert!(state.velocity.z.abs() <= tpl.max_speed_m_s);
         assert!(
-            (state.velocity.z.abs() - 15.0).abs() < 0.5,
-            "Volllast 3 s ohne Dämpfung: v muss ~15 m/s sein, war {}",
+            (state.velocity.z.abs() - 150.0).abs() < 5.0,
+            "Volllast 3 s ohne Dämpfung: v muss ~150 m/s sein, war {}",
             state.velocity.z.abs()
         );
         assert!(
-            state.position.z.abs() < 30.0,
+            state.position.z.abs() < 300.0,
             "Strecke unplausibel: {} m",
             state.position.z.abs()
         );
