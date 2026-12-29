@@ -947,6 +947,27 @@ func _update_chase_camera(delta: float) -> void:
 	camera.global_basis = Basis(current_rotation.slerp(desired_rotation, rot_weight))
 
 
+## v0.1.6.38 (Roadmap 6.8j): rekonstruiert die ABSOLUTE Welt-Position
+## (f64 Meter) eines Schiffs aus dem schiff-zentrierten Snapshot (6.8i):
+## eigenes Schiff -> `origin_m` (der Anker-Punkt selbst); Remote ->
+## relative Eintrags-Position + `origin_m` elementweise addiert. Fehlt
+## `origin_m` im Snapshot (alter Bridge-Pfad), laeuft `(0,0,0)` — wie
+## bisher. Rueckgabe als PackedFloat64Array (f64!): NICHT ueber
+## Vector3 rechnen — f32 wuerde Katalogdistanzen ab ~1e8 m
+## abschneiden (Zwei-Ebenen-Regel, ROADMAP Z. 155).
+func _absolute_position_f64(entity_id: int) -> PackedFloat64Array:
+	var origin: PackedFloat64Array = _last_snapshot.get("origin_m", PackedFloat64Array())
+	if origin.size() != 3:
+		return PackedFloat64Array([0.0, 0.0, 0.0])
+	if entity_id == own_entity_id:
+		return origin
+	for entry in _last_snapshot.get("ships", []):
+		if int(entry.get("entity_id", -1)) == entity_id:
+			var rel: Vector3 = entry.get("position", Vector3.ZERO)
+			return PackedFloat64Array([origin[0] + rel.x, origin[1] + rel.y, origin[2] + rel.z])
+	return PackedFloat64Array([0.0, 0.0, 0.0])
+
+
 ## HUD (CanvasLayer/InfoLabel): Verbindungsstatus, eigene entity_id,
 ## Schiffsanzahl, Tempo/Position des gefolgten Schiffs, Ziel-Lock,
 ## Kampf-Statuszeile + Tastenuebersicht; dazu die Statusbalken fuer
@@ -970,13 +991,20 @@ func _update_hud() -> void:
 		LOCALES.t("hud.control_mode", [flight_mode, int(round(_throttle * 100.0))]),
 	]
 	if followed_ship != null:
+		# v0.1.6.38 (Roadmap 6.8j): "Gefolgt @" zeigt die ABSOLUTE
+		# Welt-Position (f64) — global_position ist schiff-zentriert
+		# (fuer das eigene Schiff permanent (0,0,0)). Die f64-
+		# Komponenten vermeiden das f32-Abschneiden von
+		# Katalogdistanzen (Zwei-Ebenen-Regel); das Tempo bleibt
+		# unveraendert (f32-Bereich, Quantisierung unkritisch).
+		var followed_pos: PackedFloat64Array = _absolute_position_f64(ships.find_key(followed_ship))
 		lines.append(
 			LOCALES.t("hud.followed", [
 				followed_ship.template_id,
 				followed_ship.velocity.length(),
-				followed_ship.global_position.x,
-				followed_ship.global_position.y,
-				followed_ship.global_position.z,
+				followed_pos[0],
+				followed_pos[1],
+				followed_pos[2],
 			])
 		)
 	# v0.4.2: Ziel-Lock-Zeile (client-lokaler Zustand der Bridge).
@@ -1224,6 +1252,15 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	_last_snapshot = snapshot
 	_own_hp = {}
 	var snapshot_ships: Array = snapshot.get("ships", [])
+	# v0.1.6.38 (Roadmap 6.8j): ZUERST die eigene Welt-Geschwindigkeit
+	# extrahieren — Remote-Schiffe betreiben ihr Dead Reckoning mit der
+	# RELATIVEN Geschwindigkeit (`v_remote - v_own`), weil der Snapshot-
+	# Frame seit 6.8i am eigenen Schiff verankert ist (Floating Origin).
+	var own_velocity := Vector3.ZERO
+	for entry in snapshot_ships:
+		if int(entry.get("entity_id", -1)) == own_entity_id:
+			own_velocity = entry.get("velocity", Vector3.ZERO)
+			break
 	var seen: Dictionary = {}
 	for entry in snapshot_ships:
 		var entity_id: int = int(entry.get("entity_id", -1))
@@ -1236,7 +1273,10 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 			ship_node = SHIP_SCENE.instantiate()
 			ships_root.add_child(ship_node)
 			ships[entity_id] = ship_node
-		ship_node.set_target(entry)
+		# v0.1.6.38 (Roadmap 6.8j): eigene Geschwindigkeit + is_own
+		# durchreichen — eigenes Schiff ohne Dead-Reckoning-Drift (ruhig
+		# am relativen Ziel verankert), Remote mit relativer Drift.
+		ship_node.set_target(entry, own_velocity, entity_id == own_entity_id)
 		# v0.4.2: HP-Kaskade des eigenen Schiffs fuer die Balken cachen.
 		if entity_id == own_entity_id:
 			_own_hp = entry
@@ -1291,18 +1331,21 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	_snapshot_counter += 1
 	if _snapshot_counter % SNAPSHOT_LOG_INTERVAL == 0:
 		var count: int = int(snapshot.get("ship_count", 0))
-		var followed_pos := Vector3.ZERO
+		# v0.1.6.38 (Roadmap 6.8j): absolute Welt-Position (f64) statt
+		# der schiff-zentrierten global_position — fuer das eigene
+		# Schiff waere diese permanent (0,0,0) (Anzeige luege sonst).
+		var followed_pos := PackedFloat64Array([0.0, 0.0, 0.0])
 		if followed_ship != null:
-			followed_pos = followed_ship.global_position
+			followed_pos = _absolute_position_f64(ships.find_key(followed_ship))
 		print(
 			"RageSpace: Snapshot #%d, %d Schiff(e), Grid %s, gefolgt @ (%.1f, %.1f, %.1f)"
 			% [
 				_snapshot_counter,
 				count,
 				_current_grid_id,
-				followed_pos.x,
-				followed_pos.y,
-				followed_pos.z
+				followed_pos[0],
+				followed_pos[1],
+				followed_pos[2]
 			]
 		)
 

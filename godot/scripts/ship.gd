@@ -26,7 +26,9 @@ const ROTATION_SMOOTH_RATE: float = 14.0
 ## Ziel das fixe Snapshot-Ergebnis (kein Driften bei Pakverlust).
 const MAX_DEAD_RECKONING_S: float = 0.25
 
-## Zielzustand aus dem neuesten Snapshot (Welt-Koordinaten).
+## Zielzustand aus dem neuesten Snapshot. Seit 6.8i schiff-zentriert:
+## die Bridge relativiert alle Positionen gegen `origin_m` (eigenes
+## Schiff) — fuer das eigene Schiff ist das Ziel permanent ~(0,0,0).
 var target_position: Vector3 = Vector3.ZERO
 
 ## Ziel-Orientierung aus dem neuesten Snapshot.
@@ -35,6 +37,18 @@ var target_rotation: Quaternion = Quaternion.IDENTITY
 ## Vom Server gemeldete Geschwindigkeit (Welt-Koordinaten) -
 ## Grundlage des Dead Reckonings.
 var velocity: Vector3 = Vector3.ZERO
+
+## v0.1.6.38 (Roadmap 6.8j): Welt-Geschwindigkeit des EIGENEN Schiffs
+## (aus dessen Snapshot-Eintrag). Remote-Schiffe driften mit der
+## RELATIVEN Geschwindigkeit (`velocity - _own_velocity`), weil der
+## Szenen-Frame selbst mit dem eigenen Schiff mitwandert (6.8i).
+var _own_velocity: Vector3 = Vector3.ZERO
+
+## v0.1.6.38 (Roadmap 6.8j): True, wenn dieser Knoten das eigene Schiff
+## ist — dann KEIN Dead-Reckoning-Drift: das relative Ziel ist bereits
+## fest am Szenen-Ursprung verankert; Welt-Drift liesse den Knoten
+## cm-umher zittern, statt ruhig verankert zu sein.
+var _is_own: bool = false
 
 ## Schiffstyp-Bezeichner aus dem Snapshot (z. B. "frigate_01") -
 ## reine Info fuer HUD/Logs, ohne Physik-Wirkung.
@@ -64,10 +78,15 @@ var _age_s: float = 0.0
 ## `snapshot_dictionary` in godot_bridge.rs: entity_id,
 ## ship_template_id, position, rotation, velocity, sowie v0.1.5.6:
 ## cruise_state) und setzt das Dead-Reckoning-Alter zurueck.
-func set_target(entry: Dictionary) -> void:
+## v0.1.6.38 (Roadmap 6.8j): `own_velocity` = Welt-Geschwindigkeit des
+## eigenen Schiffs (Basis der relativen Drift von Remote-Schiffen);
+## `is_own` markiert das eigene Schiff (kein Drift — vgl. `_is_own`).
+func set_target(entry: Dictionary, own_velocity: Vector3 = Vector3.ZERO, is_own: bool = false) -> void:
 	target_position = entry.get("position", Vector3.ZERO)
 	target_rotation = entry.get("rotation", Quaternion.IDENTITY)
 	velocity = entry.get("velocity", Vector3.ZERO)
+	_own_velocity = own_velocity
+	_is_own = is_own
 	template_id = str(entry.get("ship_template_id", ""))
 	_age_s = 0.0
 	# v0.1.5.6 (Prompt 5.7): Cruise-Phase uebernehmen; FX nur bei
@@ -90,8 +109,14 @@ func _process(delta: float) -> void:
 	# 1) Dead Reckoning: zwischen zwei Snapshots (30 Hz) blind mit der
 	#    gemeldeten Geschwindigkeit weiterrechnen, begrenzt auf
 	#    MAX_DEAD_RECKONING_S.
+	#    v0.1.6.38 (Roadmap 6.8j) frame-korrekt: Die Szene ist seit 6.8i
+	#    schiff-zentriert — das eigene Schiff driftet nicht mit der Welt-
+	#    Geschwindigkeit (sonst zou der Knoten um das verankerte Ziel
+	#    herum); Remote-Schiffe mit der RELATIVEN Geschwindigkeit.
 	_age_s = minf(_age_s + delta, MAX_DEAD_RECKONING_S)
-	var drift_target: Vector3 = target_position + velocity * _age_s
+	var drift_target: Vector3 = target_position
+	if not _is_own:
+		drift_target += (velocity - _own_velocity) * _age_s
 
 	# 2) Frame-Raten-unabhaengige exponentielle Glaettung:
 	#    w = 1 - exp(-rate * delta) - pro Frame staerker bei niedriger,
