@@ -105,6 +105,9 @@ const MAIN_HUD_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/main_hud_con
 ## Sync, 6-DOF-Server-Input, Maus-Steering, Maus-Flug-Toggle) —
 ## Verbatim-Extrakt.
 const FLIGHT_INPUT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/flight_input_controller.gd")
+## v0.1.6.49 (Roadmap 6.8t Phase 3a): Camera-Orbit-Controller (Orbit-
+## Zustand, Orbit-/Verfolgekamera) — Verbatim-Extrakt.
+const CAMERA_ORBIT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/camera_orbit_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -232,6 +235,9 @@ var main_hud_controller = null
 ## v0.1.6.49 (Roadmap 6.8t Phase 2b): Flight-Input-Controller (Cruise-
 ## Sync, 6-DOF-Input, Maus-Steering/-Flug) — werden in _ready erzeugt.
 var flight_input_controller = null
+## v0.1.6.49 (Roadmap 6.8t Phase 3a): Camera-Orbit-Controller (Orbit-/
+## Verfolgekamera) — wird in _ready erzeugt.
+var camera_orbit_controller = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -333,6 +339,12 @@ func _ready() -> void:
 	flight_input_controller = FLIGHT_INPUT_CONTROLLER_SCRIPT.new()
 	add_child(flight_input_controller)
 	flight_input_controller.setup(self)
+	# v0.1.6.49 (Roadmap 6.8t Phase 3a): Camera-Orbit-Controller erzeugen —
+	# Orbit-Zustand und Orbit-/Verfolgekamera sind als Verbatim-Extrakte
+	# dorthin gewandert (Muster: .new() -> add_child -> setup).
+	camera_orbit_controller = CAMERA_ORBIT_CONTROLLER_SCRIPT.new()
+	add_child(camera_orbit_controller)
+	camera_orbit_controller.setup(self)
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
 	connect_controller._load_mod_packs()
@@ -451,11 +463,11 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	_handle_gameplay_actions()
 	flight_input_controller._send_flight_input_if_connected(delta)
-	_update_orbit_state()
+	camera_orbit_controller._update_orbit_state()
 	if _orbiting:
-		_update_orbit_camera()
+		camera_orbit_controller._update_orbit_camera()
 	else:
-		_update_chase_camera(delta)
+		camera_orbit_controller._update_chase_camera(delta)
 	_update_mining_beam()
 	_update_aim_overlay()
 	main_hud_controller._update_hud()
@@ -531,67 +543,10 @@ func _handle_gameplay_actions() -> void:
 # Orbit-Kamera, Bergbau-Strahl und Ziel-Overlay.
 # ---------------------------------------------------------------------------
 
-## Orbit-Kamera-Modus verwalten: RMB halten = Orbit um das gefolgte
-## Schiff; loslassen = zurueck zur (gegaetteten) Verfolgekamera.
-## v0.1.6.30 (Bugfix): Zeiger ueber dem Uebersichts-Panel (oder dessen
-## Kontextmenue offen) sperrt das Orbit. WHY: der Input-Singleton setzt den
-## Aktions-Zustand UNABHAENGIG von der GUI-Acceptance — Control::accept_event
-## wirkt nur auf das GUI-Flag (Input::_parse_input_event_impl), die Poll-
-## Abfrage hierueber sieht die RMB einer Zeile trotzdem und _start_orbit
-## schwenkte die Kamera weg, statt das Kontextmenue der Zeile zu bedienen.
-func _update_orbit_state() -> void:
-	var ui_busy := _pointer_over_overview_panel() or _overview_menu_open()
-	var want_orbit := (not ui_busy) and CONTROLS.is_action_pressed("orbit_camera") and followed_ship != null
-	if want_orbit and not _orbiting:
-		_start_orbit()
-	elif not want_orbit:
-		_orbiting = false
-
-
-## v0.1.6.30: Zeiger liegt auf der Uebersichts-Panel-Box — gleiches Gate wie
-## der Mausrad-Handler in _input (window_rect().has_point): dann gehoert die
-## RMB dem Panel, nicht der Orbit-Kamera.
-func _pointer_over_overview_panel() -> bool:
-	if overview_panel == null or not overview_panel.visible:
-		return false
-	return overview_panel.window_rect().has_point(get_viewport().get_mouse_position())
-
-
 ## v0.1.6.30: Das Zeilen-Kontextmenue ist offen — RMB gehoert dann dem Menue
 ## (das Menue kann ausserhalb der Panel-Box liegen, z. B. am unteren Rand).
 func _overview_menu_open() -> bool:
 	return overview_panel != null and overview_panel.is_context_menu_open()
-
-
-## Initialisiert Yaw/Pitch/Distanz aus der aktuellen Kameraposition
-## relativ zum Schiff — sanfter Übergang von der Verfolgekamera.
-func _start_orbit() -> void:
-	_orbiting = true
-	if followed_ship == null:
-		return
-	var offset: Vector3 = camera.global_position - followed_ship.global_position
-	var length := offset.length()
-	if length < 0.001:
-		_orbit_distance = CAMERA_OFFSET.z
-		_orbit_yaw = 0.0
-		_orbit_pitch = 0.25
-		return
-	_orbit_distance = clampf(length, ORBIT_MIN_DIST, ORBIT_MAX_DIST)
-	_orbit_pitch = clampf(asin(clampf(offset.y / length, -1.0, 1.0)), -1.45, 1.45)
-	_orbit_yaw = atan2(offset.x, offset.z)
-
-
-## Positioniert die Kamera kugelkoordinaten-basiert um das gefolgte
-## Schiff (Yaw/Pitch/Distanz); Blick stets zum Schiff.
-func _update_orbit_camera() -> void:
-	if followed_ship == null:
-		_orbiting = false
-		return
-	var target: Vector3 = followed_ship.global_position
-	var cos_pitch := cos(_orbit_pitch)
-	var direction := Vector3(cos_pitch * sin(_orbit_yaw), sin(_orbit_pitch), cos_pitch * cos(_orbit_yaw))
-	camera.global_position = target + direction * _orbit_distance
-	camera.look_at(target, Vector3.UP)
 
 
 ## Bergbau-Strahl: kosmetischer Puls-Zylinder vom eigenen Schiff zum
@@ -821,30 +776,6 @@ func _sync_wrecks(list: Array) -> void:
 		if not seen.has(entity_id):
 			wrecks[entity_id].queue_free()
 			wrecks.erase(entity_id)
-
-
-## Verfolgekamera: hinter (+Z) und ueber (+Y) dem Schiff, mit dessen
-## Orientierung ausgerichtet (rollt bei 6-DOF-Manoevern mit - lebendiger
-## Bildaufbau). Exponentielle, frame-ratenunabhaengige Glaettung.
-## Der Abstand zum Schiff ist `_orbit_distance` — dieselbe Mausrad-Distanz
-## wie in der Orbit-Kamera; CAMERA_OFFSET liefert nur die Richtung.
-func _update_chase_camera(delta: float) -> void:
-	if followed_ship == null:
-		return
-	var ship_basis: Basis = followed_ship.global_basis
-	var chase_direction: Vector3 = CAMERA_OFFSET.normalized()
-	var desired_position: Vector3 = followed_ship.global_position + ship_basis * chase_direction * _orbit_distance
-	# v0.1.6.44 (6.8o-Followup): Der Geschwindigkeits-Lag gegen den Flugvektor
-	# aus v0.1.6.42 ist auf Wunsch des Nutzers WIEDER ABGESCHALTET und
-	# wurde entfernt — bitte nicht backen: die Verfolgekamera ist ein
-	# reiner Lock auf die Schiffshinterkante (Motion-Cues kommen aus
-	# Landmarken/Starfield, 6.8m).
-	var pos_weight: float = 1.0 - exp(-CAMERA_POSITION_RATE * delta)
-	camera.global_position = camera.global_position.lerp(desired_position, pos_weight)
-	var desired_rotation: Quaternion = ship_basis.get_rotation_quaternion()
-	var current_rotation: Quaternion = camera.global_basis.get_rotation_quaternion()
-	var rot_weight: float = 1.0 - exp(-CAMERA_ROTATION_RATE * delta)
-	camera.global_basis = Basis(current_rotation.slerp(desired_rotation, rot_weight))
 
 
 ## Mausrad (Zoom/Throttle): laeuft bewusst in `_input` — VOR der GUI-
