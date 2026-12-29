@@ -1259,7 +1259,15 @@ impl CombatWorld {
                 Some(ShipSnapshot {
                     entity_id: *entity_id,
                     ship_template_id: base_template.id.clone(),
-                    position: state.position,
+                    // v0.1.6.36 (Prompt 6.8i): f32-Physik-Zustand ->
+                    // f64-Wire-Feld (absolute Weltkoordinaten; die
+                    // Floating-Origin-Relativierung passiert clientseitig,
+                    // siehe `ShipSnapshot::position_m_f64`).
+                    position_m_f64: [
+                        f64::from(state.position.x),
+                        f64::from(state.position.y),
+                        f64::from(state.position.z),
+                    ],
                     rotation: state.rotation,
                     velocity: state.velocity,
                     shield_hp: combat.damage.shield_hp,
@@ -1318,7 +1326,13 @@ impl CombatWorld {
             })
             .map(|asteroid| AsteroidSnapshot {
                 entity_id: asteroid.entity_id,
-                position: asteroid.position,
+                // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
+                // `ShipSnapshot::position_m_f64`).
+                position_m_f64: [
+                    f64::from(asteroid.position.x),
+                    f64::from(asteroid.position.y),
+                    f64::from(asteroid.position.z),
+                ],
                 hp: asteroid.hp,
                 max_hp: asteroid.max_hp,
             })
@@ -1336,7 +1350,13 @@ impl CombatWorld {
             .filter(|asteroid| !zone.is_some_and(|z| asteroid.zone != *z))
             .map(|asteroid| AsteroidSnapshot {
                 entity_id: asteroid.entity_id,
-                position: asteroid.position,
+                // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
+                // `ShipSnapshot::position_m_f64`).
+                position_m_f64: [
+                    f64::from(asteroid.position.x),
+                    f64::from(asteroid.position.y),
+                    f64::from(asteroid.position.z),
+                ],
                 hp: asteroid.hp,
                 max_hp: asteroid.max_hp,
             })
@@ -1385,7 +1405,13 @@ impl CombatWorld {
             })
             .map(|wreck| WreckSnapshot {
                 entity_id: wreck.entity_id,
-                position: wreck.position,
+                // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
+                // `ShipSnapshot::position_m_f64`).
+                position_m_f64: [
+                    f64::from(wreck.position.x),
+                    f64::from(wreck.position.y),
+                    f64::from(wreck.position.z),
+                ],
                 contents: wreck.contents.clone(),
             })
             .collect();
@@ -1402,7 +1428,13 @@ impl CombatWorld {
             .filter(|wreck| !zone.is_some_and(|z| wreck.zone != *z))
             .map(|wreck| WreckSnapshot {
                 entity_id: wreck.entity_id,
-                position: wreck.position,
+                // v0.1.6.36 (Prompt 6.8i): f64-Wire-Feld (siehe
+                // `ShipSnapshot::position_m_f64`).
+                position_m_f64: [
+                    f64::from(wreck.position.x),
+                    f64::from(wreck.position.y),
+                    f64::from(wreck.position.z),
+                ],
                 contents: wreck.contents.clone(),
             })
             .collect();
@@ -1511,12 +1543,13 @@ mod tests {
         for asteroid in &snapshots {
             assert_eq!(asteroid.hp, DEFAULT_ASTEROID_HP);
             assert_eq!(asteroid.max_hp, DEFAULT_ASTEROID_HP);
-            // … und im Ring (Radius, Y-Ebene = 0).
-            let radius = (asteroid.position.x * asteroid.position.x
-                + asteroid.position.z * asteroid.position.z)
+            // … und im Ring (Radius, Y-Ebene = 0). v0.1.6.36 (Prompt
+            // 6.8i): die Position kommt als f64-Wire-Feld am Snapshot an.
+            let radius = (asteroid.position_m_f64[0] * asteroid.position_m_f64[0]
+                + asteroid.position_m_f64[2] * asteroid.position_m_f64[2])
                 .sqrt();
-            assert!((radius - DEFAULT_ASTEROID_RADIUS_M).abs() < 1e-2);
-            assert_eq!(asteroid.position.y, 0.0);
+            assert!((radius - f64::from(DEFAULT_ASTEROID_RADIUS_M)).abs() < 1e-2);
+            assert_eq!(asteroid.position_m_f64[1], 0.0);
         }
         // Determinismus: ein zweiter Aufbau liefert identische Listen.
         let world2 = CombatWorld::with_default_asteroid_field(&catalog);
@@ -1622,7 +1655,7 @@ mod tests {
         assert_eq!(world.wreck_count(), 1);
         let wrecks = world.wreck_snapshots();
         assert_eq!(wrecks.len(), 1);
-        assert_eq!(wrecks[0].position, Vec3::new(100.0, 0.0, 0.0));
+        assert_eq!(wrecks[0].position_m_f64, [100.0, 0.0, 0.0]);
         assert_eq!(wrecks[0].contents, vec!["laser_01".to_string(); 3]);
 
         // Zerstörtes Schiff verlässt die Kampfschaden-Welt …
@@ -1818,8 +1851,8 @@ mod tests {
         assert_eq!(wrecks.len(), 1);
         assert_eq!(wrecks[0].contents, vec!["ore".to_string()]);
         assert_eq!(
-            wrecks[0].position,
-            Vec3::new(DEFAULT_ASTEROID_RADIUS_M, 0.0, 0.0)
+            wrecks[0].position_m_f64,
+            [f64::from(DEFAULT_ASTEROID_RADIUS_M), 0.0, 0.0]
         );
     }
 

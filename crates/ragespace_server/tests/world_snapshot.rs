@@ -216,13 +216,12 @@ fn world_snapshot_broadcast_zeigt_bewegung() {
         .find(|ship| ship.entity_id == client_b.client_id())
         .expect("Client B muss als eigenes Schiff im Snapshot sein");
     assert!(
-        ship_a.position.z < -0.5,
+        ship_a.position_m_f64[2] < -0.5,
         "A muss nach ~1,5 s Volllast Richtung -Z geflogen sein (position.z = {})",
-        ship_a.position.z
+        ship_a.position_m_f64[2]
     );
     assert_eq!(
-        ship_b.position,
-        Vec3::ZERO,
+        ship_b.position_m_f64, [0.0; 3],
         "B hat keinen Input erhalten und muss im Ruhezustand sein"
     );
 

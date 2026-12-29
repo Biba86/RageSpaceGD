@@ -35,7 +35,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
 use ragespace_client::NetClient;
 use ragespace_server::net::{run, ServerRunConfig, DEFAULT_SHIP_ID};
 use ragespace_server::warp_mode::WarpMode;
@@ -293,8 +292,7 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
         "A's Snapshot darf nur A enthalten (B ist andere Zone)"
     );
     assert_eq!(
-        ships[0].position,
-        Vec3::ZERO,
+        ships[0].position_m_f64, [0.0; 3],
         "Der Server muss den Physik-Zustand bei Erfolg zuruecksetzen"
     );
 

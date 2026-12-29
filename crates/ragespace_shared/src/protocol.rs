@@ -28,6 +28,11 @@
 //! (Ankunfts-Distanz) und `WarpToPositionCommand` (Index 14, Bookmark-
 //! Warp zu einer reinen Welt-Position) hängt an — `PROTOCOL_ID` steigt
 //! von 3 auf 4.
+//!
+//! v0.1.6.36 (Prompt 6.8i): `ShipSnapshot`/`AsteroidSnapshot`/`WreckSnapshot`
+//! tragen die Position als `position_m_f64: [f64; 3]` (absolute Welt-
+//! koordinaten, f64 — nicht mehr `Vec3`/f32); `PROTOCOL_ID` steigt von
+//! 4 auf 5.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -36,7 +41,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 4;
+pub const PROTOCOL_ID: u64 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -55,6 +60,8 @@ mod tests {
         // v0.1.6.29 (Prompt 6.8d): 3 -> 4, weil `WarpToCommand` das Feld
         // `range_m` erhält und `WarpToPositionCommand` (Index 14,
         // Bookmark-Warp) anhängt.
-        assert_eq!(PROTOCOL_ID, 4);
+        // v0.1.6.36 (Prompt 6.8i): 4 -> 5, weil die Snapshot-Positionen
+        // `position_m_f64: [f64; 3]` werden (absolute Weltkoordinaten).
+        assert_eq!(PROTOCOL_ID, 5);
     }
 }

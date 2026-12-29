@@ -42,7 +42,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
 use ragespace_client::NetClient;
 use ragespace_server::combat::{DEFAULT_ASTEROID_COUNT, DEFAULT_ASTEROID_HP};
 use ragespace_server::net::{run, ServerRunConfig};
@@ -347,7 +346,10 @@ fn zerstoerungskette_ueber_den_wire() {
     assert!(wrecks.is_empty());
     for ship in &ships {
         assert_eq!(ship.ship_template_id, TEST_SHIP_ID);
-        assert_eq!(ship.position, Vec3::ZERO, "Startschiff steht im Nullort");
+        assert_eq!(
+            ship.position_m_f64, [0.0; 3],
+            "Startschiff steht im Nullort"
+        );
         assert_eq!(ship.shield_hp, SCHICHT_HP, "Schild muss voll starten");
         assert_eq!(ship.max_shield_hp, SCHICHT_HP);
         assert_eq!(ship.armor_hp, SCHICHT_HP, "Panzerung muss voll starten");
@@ -455,8 +457,7 @@ fn zerstoerungskette_ueber_den_wire() {
         "Wrack-Beute = IDs der geborgenen Module"
     );
     assert_eq!(
-        wreck.position,
-        Vec3::ZERO,
+        wreck.position_m_f64, [0.0; 3],
         "Wrack steht an der Zerstörungsposition (B flog nie)"
     );
 
@@ -471,7 +472,7 @@ fn zerstoerungskette_ueber_den_wire() {
         "B darf für sich selbst nicht mehr im Snapshot stehen"
     );
     assert_eq!(wrecks_b[0].contents, wreck.contents);
-    assert_eq!(wrecks_b[0].position, wreck.position);
+    assert_eq!(wrecks_b[0].position_m_f64, wreck.position_m_f64);
 
     // 9) Sauberer Abbau: Clients trennen, Server-Loop über das
     //    Shutdown-Flag beenden und den Thread-Fehlerstatus prüfen.
@@ -506,7 +507,7 @@ fn bergbau_laser_baut_asteroiden_ab_und_stoppt_sauber() {
     //    (500, 0, 0) m — 500 m vom Nullort-Schiff entfernt, also in
     //    Reichweite des Mining-Lasers (1 500 m) und der Waffe (3 000 m).
     let asteroid = &asteroids[0];
-    assert_eq!(asteroid.position, Vec3::new(500.0, 0.0, 0.0));
+    assert_eq!(asteroid.position_m_f64, [500.0, 0.0, 0.0]);
     assert_eq!(asteroid.hp, DEFAULT_ASTEROID_HP);
     assert_eq!(asteroid.max_hp, DEFAULT_ASTEROID_HP);
     let asteroid_id = asteroid.entity_id;

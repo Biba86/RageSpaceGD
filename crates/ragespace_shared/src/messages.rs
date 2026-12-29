@@ -199,8 +199,17 @@ pub struct ShipSnapshot {
     /// `id` der [`crate::templates::ShipTemplate`]-Vorlage (z. B.
     /// `frigate_01`) — steuert Aussehen und Stammwerte für den Client.
     pub ship_template_id: String,
-    /// Welt-Position in Metern.
-    pub position: Vec3,
+    /// Welt-Position in Metern — bewusst `f64` statt `Vec3` (v0.1.6.36,
+    /// Prompt 6.8i).
+    ///
+    /// Der Wire trägt absolute Weltkoordinaten (Katalogdistanzen bis
+    /// ~1,5e11 m, z. B. Sol → Tau Ceti); `f32` quantisiert ab ~1e8 m
+    /// (ULP ≈ 16 km bei 1,5e11 m — Positionen würden verspringen). Die
+    /// Server-Physik bleibt `f32` (Zwei-Ebenen-Regel, ROADMAP Stufe 6):
+    /// die Verbreiterung passiert an der Wire-Grenze, der Godot-Client
+    /// relativiert gegen den eigenen Ursprung (Floating Origin, siehe
+    /// `godot_bridge.rs`).
+    pub position_m_f64: [f64; 3],
     /// Orientierung als Einheits-Quaternion (`Quat::IDENTITY` = Bug zeigt
     /// Richtung `-Z`).
     pub rotation: Quat,
@@ -234,8 +243,9 @@ pub struct ShipSnapshot {
 pub struct AsteroidSnapshot {
     /// Eindeutige Identität des Asteroiden in der Welt (siehe [`EntityId`]).
     pub entity_id: EntityId,
-    /// Welt-Position in Metern (statisch — Asteroiden bewegen sich nicht).
-    pub position: Vec3,
+    /// Welt-Position in Metern (f64, v0.1.6.36/6.8i — statisch, Asteroiden
+    /// bewegen sich nicht). Siehe [`ShipSnapshot::position_m_f64`].
+    pub position_m_f64: [f64; 3],
     /// Aktuelle Trefferpunkte des Asteroiden.
     pub hp: f32,
     /// Maximale Trefferpunkte (Voll-Zustand beim Spawn).
@@ -253,8 +263,9 @@ pub struct AsteroidSnapshot {
 pub struct WreckSnapshot {
     /// Eindeutige Identität des Wracks in der Welt (siehe [`EntityId`]).
     pub entity_id: EntityId,
-    /// Welt-Position in Metern (statisch).
-    pub position: Vec3,
+    /// Welt-Position in Metern (f64, v0.1.6.36/6.8i — statisch). Siehe
+    /// [`ShipSnapshot::position_m_f64`].
+    pub position_m_f64: [f64; 3],
     /// Inhalt-IDs: bei Schiffswracks die IDs der geborgenen Module,
     /// bei Asteroiden-Wracks `"ore"` (Platzhalter bis Prompt 5.2).
     pub contents: Vec<String>,
@@ -534,7 +545,7 @@ mod tests {
             ShipSnapshot {
                 entity_id: 7,
                 ship_template_id: "frigate_01".to_string(),
-                position: Vec3::new(1.5, -2.0, 100.25),
+                position_m_f64: [1.5, -2.0, 100.25],
                 rotation: Quat::from_axis_angle(Vec3::Y, 0.5),
                 velocity: Vec3::new(0.0, 0.0, -5.5),
                 // v0.4.1 (Prompt 4.2): Kampfschicht-Werte (beschädigt).
@@ -550,7 +561,7 @@ mod tests {
             ShipSnapshot {
                 entity_id: 42,
                 ship_template_id: "frigate_01".to_string(),
-                position: Vec3::ZERO,
+                position_m_f64: [0.0; 3],
                 rotation: Quat::IDENTITY,
                 velocity: Vec3::ZERO,
                 shield_hp: 0.0,
@@ -565,13 +576,13 @@ mod tests {
         // v0.4.1 (Prompt 4.2): zusätzlich ein Asteroid und ein Wrack.
         let asteroids = vec![AsteroidSnapshot {
             entity_id: 1_000_001,
-            position: Vec3::new(400.0, 0.0, -400.0),
+            position_m_f64: [400.0, 0.0, -400.0],
             hp: 42.5,
             max_hp: 60.0,
         }];
         let wrecks = vec![WreckSnapshot {
             entity_id: 1_000_002,
-            position: Vec3::new(-120.0, 5.0, 80.0),
+            position_m_f64: [-120.0, 5.0, 80.0],
             contents: vec!["laser_01".to_string(), "ore".to_string()],
         }];
         let msg = ServerMessage::WorldSnapshot {
@@ -600,7 +611,7 @@ mod tests {
             ships: vec![ShipSnapshot {
                 entity_id: 1,
                 ship_template_id: "x".to_string(),
-                position: Vec3::ZERO,
+                position_m_f64: [0.0; 3],
                 rotation: Quat::IDENTITY,
                 velocity: Vec3::ZERO,
                 shield_hp: 0.0,
@@ -787,7 +798,7 @@ mod tests {
         // bincode-Format symmetrisch durchlaufen (wie alle Wire-Typen).
         let asteroid = AsteroidSnapshot {
             entity_id: 9,
-            position: Vec3::new(1.0, 2.0, 3.0),
+            position_m_f64: [1.0, 2.0, 3.0],
             hp: 59.5,
             max_hp: 60.0,
         };
@@ -799,7 +810,7 @@ mod tests {
 
         let wreck = WreckSnapshot {
             entity_id: 10,
-            position: Vec3::new(-1.0, -2.0, -3.0),
+            position_m_f64: [-1.0, -2.0, -3.0],
             contents: vec!["laser_01".to_string()],
         };
         let bytes =
@@ -807,6 +818,35 @@ mod tests {
         let decoded: WreckSnapshot =
             bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
         assert_eq!(wreck, decoded);
+    }
+
+    /// v0.1.6.36 (Prompt 6.8i): Katalogdistanzen bis ~1,5e11 m — die
+    /// f64-Position muss den Roundtrip bit-exakt überstehen (in `f32`
+    /// würden Werte ab ~1e8 m auf ein ~16-km-Raster quantisiert).
+    #[test]
+    fn snapshot_position_m_f64_roundtrip_ueber_katalog_distanz() {
+        let position_m_f64 = [1.5e11, 2.0e9 + 91_000.0, -3.7e9];
+        let ship = ShipSnapshot {
+            entity_id: 7,
+            ship_template_id: "freedom_wolf".to_string(),
+            position_m_f64,
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            shield_hp: 100.0,
+            max_shield_hp: 100.0,
+            armor_hp: 150.0,
+            max_armor_hp: 150.0,
+            hull_hp: 250.0,
+            max_hull_hp: 250.0,
+            cruise_state: 0,
+        };
+        let bytes =
+            bincode::serialize(&ship).expect("Serialisierung von ShipSnapshot muss klappen");
+        let decoded: ShipSnapshot =
+            bincode::deserialize(&bytes).expect("Deserialisierung muss klappen");
+        assert_eq!(ship, decoded);
+        // Kein einziges Bit darf verloren gehen: exakte f64-Treue.
+        assert_eq!(decoded.position_m_f64, position_m_f64);
     }
 
     #[test]

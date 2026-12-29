@@ -158,16 +158,19 @@ func reset() -> void:
 		_refresh()
 
 
-## Bracket-Ziele (liest space_brackets.gd pro Frame): Zeilen-ID +
-## Weltposition. Die f64->f32-Umrechnung passiert hier (explizite
-## Floating-Origin-Transformation; unproject_position verlangt f32).
+## Bracket-Ziele (liest space_brackets.gd pro Frame): Zeilen-ID + Szenen-
+## Position. v0.1.6.36 (6.8i): Zeilen-`pos_f64` bleibt absolute Weltposition
+## (Bookmark-Warp-Ziel!), die Brackets brauchen jedoch den schiffszentrierten
+## Szenenraum — `scene_position_f64()` liefert f64-relativ zum letzten
+## Feed-Ursprung; die f64->f32-Umrechnung hier ist die explizite
+## Floating-Origin-Transformation (unproject_position verlangt f32).
 ## Leeres Array, solange das Panel geschlossen ist.
 func get_bracket_targets() -> Array:
 	var targets: Array = []
 	if not visible:
 		return targets
 	for row in _model.visible_rows:
-		var pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array())
+		var pos: PackedFloat64Array = _model.scene_position_f64(row)
 		var row_id := str(row.get("row_id", ""))
 		targets.append({
 			"row_id": row_id,

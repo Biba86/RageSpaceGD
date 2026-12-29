@@ -4,14 +4,19 @@ extends RefCounted
 ## (space_brackets.gd); keine Node-/GUI-Abhaengigkeit. v0.1.6.24 (Bug 4):
 ## Distanz-Update-Gate (0,5 s) — frische Werte kommen aus _dist_cache.
 ##
-## Datenquellen: WorldSnapshot (30 Hz: ships/asteroids/wrecks, f32-Positionen,
+## Datenquellen: WorldSnapshot (30 Hz: ships/asteroids/wrecks; ab v0.1.6.36
+## (6.8i) `position` als f32 RELATIV zum Snapshot-`origin_m` (f64-Meter),
 ## Schiffe zusaetzlich `velocity`) + `network.get_space_objects()` (Katalog-
 ## Objekte, f64: `position_m_f64`, Fallback `grid_center_m_f64`) + Session-
 ## Bookmarks (client-lokal, speicherbasiert).
 ##
-## Zwei-Ebenen-Regel: Distanzen in f64 (GDScript-`float` == f64); f32-Snapshot-
-## Positionen = Praezisionsgrenze ab ~1e8 m. Brackets konvertieren f64 -> f32
-## fuer `unproject_position()` (explizite Floating-Origin-Transformation).
+## Zwei-Ebenen-Regel: Zeilen-`pos_f64` und Distanzen bleiben absolute f64-
+## Weltpositionen (GDScript-`float` == f64; Bookmark-Warps verlangen absolute
+## Meter). Relative Snapshot-Positionen werden mit `origin_m` wieder absolut
+## rekonstruiert — die f32-Quantisierung wirkt nur noch auf die kleine
+## Relativ-Distanz, nicht mehr auf Katalog-Meter (~1,5e11). Brackets rechnen
+## via `scene_position_f64()` f64-relativ -> f32-Szenenraum fuer
+## `unproject_position()` (explizite Floating-Origin-Transformation).
 ## Anti-Jitter: Re-Sort fruehestens nach RESORT_INTERVAL_S, pausiert bei Hover
 ## oder offenem Menue. Distanz-Format: >= 0,1 AU -> AU, >= 10 km -> km, sonst m.
 ##
@@ -80,6 +85,9 @@ var _last_dist_ms: int = 0
 func feed(system_id: String, snapshot: Dictionary, space_objects: Array, own_entity_id: int) -> void:
 	rows.clear()
 	var origin := _own_position_f64(snapshot, own_entity_id)
+	# 6.8i: `origin_m` vorhanden => `position` ist bereits relativ zum
+	# Ursprung (nur noch additiv absolut rekonstruieren); sonst alter Pfad.
+	var relative_wire := snapshot.has("origin_m")
 	_last_origin = origin
 	for entry in snapshot.get("ships", []):
 		var entity_id := int(entry.get("entity_id", -1))
@@ -89,21 +97,21 @@ func feed(system_id: String, snapshot: Dictionary, space_objects: Array, own_ent
 		rows.append(_make_row(
 			"ship:%d" % entity_id, "ship", "ship",
 			str(entry.get("ship_template_id", "")),
-			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			_snapshot_position_f64(entry, origin, relative_wire), origin,
 			velocity.length(), entity_id, true))
 	for entry in snapshot.get("asteroids", []):
 		var entity_id := int(entry.get("entity_id", -1))
 		rows.append(_make_row(
 			"asteroid:%d" % entity_id, "asteroid", "asteroid",
 			LOCALES.t("overview.name_asteroid", [entity_id]),
-			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			_snapshot_position_f64(entry, origin, relative_wire), origin,
 			-1.0, entity_id, true))
 	for entry in snapshot.get("wrecks", []):
 		var entity_id := int(entry.get("entity_id", -1))
 		rows.append(_make_row(
 			"wreck:%d" % entity_id, "wreck", "wreck",
 			LOCALES.t("overview.name_wreck", [entity_id]),
-			_to_f64(entry.get("position", Vector3.ZERO)), origin,
+			_snapshot_position_f64(entry, origin, relative_wire), origin,
 			-1.0, entity_id, true))
 	for obj in space_objects:
 		if str(obj.get("system_id", "")) != system_id:
@@ -121,9 +129,13 @@ func feed(system_id: String, snapshot: Dictionary, space_objects: Array, own_ent
 	_rebuild_visible(false)
 
 
-## Eigene Position (f64) aus dem Snapshot; Null-Vektor, wenn das eigene
-## Schiff (noch) nicht im Snapshot steht.
+## Ursprung des Feeds als absolute f64-Weltposition: bevorzugt `origin_m`
+## (6.8i, exakt); Fallback (alter Bridge-Pfad ohne origin_m) ist die eigene
+## Position aus den Schiffen, Nullort wenn das eigene Schiff fehlt.
 func _own_position_f64(snapshot: Dictionary, own_entity_id: int) -> PackedFloat64Array:
+	var origin: Variant = snapshot.get("origin_m", null)
+	if origin != null:
+		return _to_f64(origin)
 	for entry in snapshot.get("ships", []):
 		if int(entry.get("entity_id", -1)) == own_entity_id:
 			return _to_f64(entry.get("position", Vector3.ZERO))
@@ -152,6 +164,43 @@ func _to_f64(v: Variant) -> PackedFloat64Array:
 			arr[i] = float(src[i])
 		return arr
 	return PackedFloat64Array([0.0, 0.0, 0.0])
+
+
+## v0.1.6.36 (6.8i): Snapshot-Position als absolute f64-Weltposition. Seit
+## 6.8i liefert der Bridge `position` f32-relativ zum `origin_m`; plus
+## origin_m (f64) wieder absolut rekonstruiert. Ohne `origin_m` (alter
+## Bridge-Pfad, handgebaute Snapshots) ist `position` bereits absolut.
+func _snapshot_position_f64(entry: Dictionary, origin: PackedFloat64Array, relative_wire: bool) -> PackedFloat64Array:
+	var pos := _to_f64(entry.get("position", Vector3.ZERO))
+	if relative_wire:
+		return _add_f64(pos, origin)
+	return pos
+
+
+## v0.1.6.36 (6.8i): f64-Vektorarithmetik (Zwei-Ebenen-Regel: Weltdistanzen
+## bleiben f64; GDScript-`float` == f64).
+func _add_f64(a: PackedFloat64Array, b: PackedFloat64Array) -> PackedFloat64Array:
+	return PackedFloat64Array([
+		float(a[0]) + float(b[0]),
+		float(a[1]) + float(b[1]),
+		float(a[2]) + float(b[2]),
+	])
+
+
+func _subtract_f64(a: PackedFloat64Array, b: PackedFloat64Array) -> PackedFloat64Array:
+	return PackedFloat64Array([
+		float(a[0]) - float(b[0]),
+		float(a[1]) - float(b[1]),
+		float(a[2]) - float(b[2]),
+	])
+
+
+## v0.1.6.36 (6.8i): Zeilenposition in den schiffszentrierten Szenenraum
+## (f64-relativ zum Ursprung des letzten Feeds) — fuer die 3D-Brackets: die
+## Jagdkamera folgt dem eigenen Schiff (floating origin nahe [0,0,0]),
+## `unproject_position()` verlangt Szenenkoordinaten in f32.
+func scene_position_f64(row: Dictionary) -> PackedFloat64Array:
+	return _subtract_f64(row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0])), _last_origin)
 
 
 ## v0.1.6.24 (Bugliste 4): Distanz nur alle DIST_REFRESH_MS neu berechnen.
@@ -384,6 +433,9 @@ func self_test() -> int:
 	var errors := 0
 	var snapshot := {
 		"system_id": "selftest",
+		# 6.8i: neuer Bridge-Pfad — Null-Ursprung haelt die Distanz-
+		# Erwartungen unten unveraendert (relativ == absolut).
+		"origin_m": PackedFloat64Array([0.0, 0.0, 0.0]),
 		"ships": [
 			{"entity_id": 1, "ship_template_id": "own", "position": Vector3.ZERO, "velocity": Vector3.ZERO},
 			{"entity_id": 2, "ship_template_id": "test_hauler", "position": Vector3(1000.0, 0.0, 0.0), "velocity": Vector3(30.0, 0.0, 0.0)},
@@ -440,6 +492,21 @@ func self_test() -> int:
 	errors += _check(float(probe_b.get("dist_m", -1.0)) == float(probe_a.get("dist_m", -1.0)), "Distanz-Gate: Cache unter 0,5 s")
 	_dist_cache.erase("probe")
 	set_filter("all")
+	# 6.8i: f64-Add/Sub-Roundtrip im Katalog-Bereich (1,5e11 m) verlustfrei —
+	# Testspiegel zum Rust-Roundtrip snapshot_position_m_f64_roundtrip_...
+	var probe_rel := PackedFloat64Array([123_456.0, 91_000.0, -250.0])
+	var probe_org := PackedFloat64Array([1.5e11, 2.0e9, -3.7e9])
+	var probe_back := _subtract_f64(_add_f64(probe_rel, probe_org), probe_org)
+	errors += _check(
+		probe_back[0] == probe_rel[0] and probe_back[1] == probe_rel[1]
+		and probe_back[2] == probe_rel[2],
+		"6.8i: f64-Add/Sub-Roundtrip verlustfrei")
+	# 6.8i: Fallback ohne origin_m (alter Bridge-Pfad) — Ursprung = eigene Position.
+	var legacy := {"ships": [{"entity_id": 7, "position": Vector3(10.0, 0.0, 0.0)}]}
+	var legacy_origin := _own_position_f64(legacy, 7)
+	errors += _check(
+		legacy_origin[0] == 10.0 and legacy_origin[1] == 0.0 and legacy_origin[2] == 0.0,
+		"6.8i: Fallback-Ursprung ohne origin_m")
 	print("[OVERVIEW-SELFTEST] Fehler: %d" % errors)
 	return errors
 

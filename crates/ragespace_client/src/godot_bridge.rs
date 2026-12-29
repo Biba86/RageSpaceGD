@@ -904,6 +904,10 @@ impl INode for NetworkNode {
         //    `self.signals()` borrows `self` mutabel, das Argument
         //    duerfte dann nicht mehr auf Felder zugreifen.
         let locked_target = self.locked_target;
+        // v0.1.6.36 (Prompt 6.8i): Client-ID fuer die Floating-Origin-
+        // Relativierung — der Ursprung ist das eigene Schiff
+        // (`entity_id == client_id`) aus dem Snapshot.
+        let origin_client_id = self.get_client_id();
         for (system_id, zone_id, grid_id, ships, asteroids, wrecks) in snapshots {
             self.signals()
                 .world_snapshot_received()
@@ -916,6 +920,7 @@ impl INode for NetworkNode {
                     &asteroids,
                     &wrecks,
                     locked_target,
+                    origin_client_id,
                 ));
         }
 
@@ -957,6 +962,37 @@ impl INode for NetworkNode {
     }
 }
 
+/// v0.1.6.36 (Prompt 6.8i): Floating-Origin-Ursprung des Snapshot-Dicts —
+/// absolute Welt-Position (Meter, f64) des eigenen Schiffs (Snapshot mit
+/// `entity_id == client_id`; serverseitig fuehrt `crate::net` die renet-
+/// Client-ID als `entity_id`). `-1` (kein Client) oder fehlt das eigene
+/// Schiff im Snapshot (z. B. Zuschauer/Zwischenzustand): `[0.0; 3]` —
+/// dann bleiben die `position`-Vektoren absolut (Alt-Verhalten bis
+/// 6.8i; korrigiert sich im naechsten Snapshot, sobald das eigene
+/// Schiff steht).
+fn snapshot_origin_m(ships: &[ShipSnapshot], client_id: i64) -> [f64; 3] {
+    if client_id < 0 {
+        return [0.0; 3];
+    }
+    ships
+        .iter()
+        .find(|ship| ship.entity_id as i64 == client_id)
+        .map_or([0.0; 3], |ship| ship.position_m_f64)
+}
+
+/// v0.1.6.36 (Prompt 6.8i): Explizite Floating-Origin-Transformation —
+/// absolute Welt-Position (f64) minus Ursprung (f64), danach als f32
+/// Vektor. Die relativen Betraege (Grid-Skalen, km-Bereiche) passen
+/// verlustfrei in f32, waehrend die absoluten Katalog-Koordinaten
+/// (bis ~1,5e11 m, ULP ~16 km) das nicht wuerden.
+fn relative_position_m(position_m_f64: [f64; 3], origin_m: [f64; 3]) -> [f32; 3] {
+    [
+        (position_m_f64[0] - origin_m[0]) as f32,
+        (position_m_f64[1] - origin_m[1]) as f32,
+        (position_m_f64[2] - origin_m[2]) as f32,
+    ]
+}
+
 /// Uebersetzt die drei Listen eines `ServerMessage::WorldSnapshot` in ein
 /// ungetyptes Godot-`Dictionary` (das Payload des
 /// `world_snapshot_received`-Signals):
@@ -970,12 +1006,16 @@ impl INode for NetworkNode {
 ///   // v0.1.6.6 (Prompt 6.4a): Grid-Zuordnung des Snapshots —
 ///   // objekt-abgeleitete AOI-Basis ("deepspace" = ohne Anker)
 ///   "grid_id": String,
+///   // v0.1.6.36 (Prompt 6.8i): Floating-Origin-Ursprung des Snapshots —
+///   // absolute Welt-Position (Meter, f64) des eigenen Schiffs; alle
+///   // "position"-Vektoren unten sind RELATIV dazu (Client-lokal).
+///   "origin_m": PackedFloat64Array,  // [x, y, z] Meter (f64)
 ///   "ship_count": int,
 ///   "ships": [
 ///     {
 ///       "entity_id": int,
 ///       "ship_template_id": String,
-///       "position": Vector3,       // Welt-Koordinaten, -Z = vorwaerts
+///       "position": Vector3,       // Client-lokal: Welt minus origin_m
 ///       "rotation": Quaternion,
 ///       "velocity": Vector3,
 ///       "shield_hp": float, "max_shield_hp": float,   // v0.4.1-Kampfschicht 1
@@ -1012,6 +1052,15 @@ impl INode for NetworkNode {
 /// Grid-Zuordnung des Snapshots (AOI-Basis des Broadcasts);
 /// `"deepspace"` = kein Anker-Objekt in Reichweite.
 ///
+/// v0.1.6.36 (Prompt 6.8i): Die Wire-Positionen kommen als
+/// `position_m_f64` (f64, absolute Weltkoordinaten bis ~1,5e11 m) an und
+/// werden hier explizit gegen den eigenen Ursprung relativiert
+/// (`position` = Welt-Position minus `origin_m`; Floating Origin). Der
+/// Ursprung reist als `origin_m` mit (PackedFloat64Array — f64-Genauig-
+/// keit, Schluessel-Konvention wie `space_bridge`). Fehlt das eigene
+/// Schiff im Snapshot (z. B. Zuschauer), ist der Ursprung `[0.0; 3]` und
+/// `position` bleibt absolut (Alt-Verhalten bis 6.8i).
+///
 /// v0.1.5.6 (Prompt 5.7): `cruise_state` pro Schiff traegt die
 /// serverautoritaire Cruise-Engine-Phase (0=aus, 1=laedt, 2=aktiv,
 /// 3=entlaedt) fuer HUD/Feedback; waehrend 1/2 sind Waffen und Bergbau
@@ -1021,6 +1070,9 @@ impl INode for NetworkNode {
 /// eines benutzerdefinierten Godot-Typs: GDScript konsumiert das Payload
 /// ohne zusaetzliche Registrierung. Die `glam`-Werte mappen 1:1 auf die
 /// Godot-Vektoren (beide rechtshaendig, `-Z` = vorwaerts).
+// 6.8i haengte `origin_client_id` an (8 Args); ein Param-Bundle ist ein
+// eigener Refactor-Task, hier nur unterdrueckt (Muster wie `warp_runtime`).
+#[allow(clippy::too_many_arguments)]
 fn snapshot_dictionary(
     system_id: &str,
     zone_id: &str,
@@ -1029,16 +1081,22 @@ fn snapshot_dictionary(
     asteroids: &[AsteroidSnapshot],
     wrecks: &[WreckSnapshot],
     locked_target: i64,
+    origin_client_id: i64,
 ) -> VarDictionary {
+    // v0.1.6.36 (Prompt 6.8i): Floating-Origin-Ursprung — absolute
+    // Welt-Position (f64) des eigenen Schiffs; alle drei Listen werden
+    // dagegen relativiert, damit die Godot-Nodes in der Nahumgebung
+    // bleiben (auch nach Warps ueber Katalog-Distanzen).
+    let origin_m = snapshot_origin_m(ships, origin_client_id);
     let mut ship_entries = VarArray::new();
     for ship in ships {
         let mut entry = VarDictionary::new();
         entry.set("entity_id", ship.entity_id as i64);
         entry.set("ship_template_id", ship.ship_template_id.as_str());
-        entry.set(
-            "position",
-            Vector3::new(ship.position.x, ship.position.y, ship.position.z),
-        );
+        // v0.1.6.36 (Prompt 6.8i): Client-lokale Position (relativ zu
+        // origin_m) — f64-Wire-Wert, f32-Scene-Vektor.
+        let [x, y, z] = relative_position_m(ship.position_m_f64, origin_m);
+        entry.set("position", Vector3::new(x, y, z));
         entry.set(
             "rotation",
             Quaternion::new(
@@ -1070,14 +1128,10 @@ fn snapshot_dictionary(
     for asteroid in asteroids {
         let mut entry = VarDictionary::new();
         entry.set("entity_id", asteroid.entity_id as i64);
-        entry.set(
-            "position",
-            Vector3::new(
-                asteroid.position.x,
-                asteroid.position.y,
-                asteroid.position.z,
-            ),
-        );
+        // v0.1.6.36 (Prompt 6.8i): Client-lokale Position (relativ zu
+        // origin_m) — f64-Wire-Wert, f32-Scene-Vektor.
+        let [x, y, z] = relative_position_m(asteroid.position_m_f64, origin_m);
+        entry.set("position", Vector3::new(x, y, z));
         entry.set("hp", f64::from(asteroid.hp));
         entry.set("max_hp", f64::from(asteroid.max_hp));
         asteroid_entries.push(&entry);
@@ -1087,10 +1141,10 @@ fn snapshot_dictionary(
     for wreck in wrecks {
         let mut entry = VarDictionary::new();
         entry.set("entity_id", wreck.entity_id as i64);
-        entry.set(
-            "position",
-            Vector3::new(wreck.position.x, wreck.position.y, wreck.position.z),
-        );
+        // v0.1.6.36 (Prompt 6.8i): Client-lokale Position (relativ zu
+        // origin_m) — f64-Wire-Wert, f32-Scene-Vektor.
+        let [x, y, z] = relative_position_m(wreck.position_m_f64, origin_m);
+        entry.set("position", Vector3::new(x, y, z));
         let mut contents = VarArray::new();
         for item in &wreck.contents {
             contents.push(item.as_str());
@@ -1105,6 +1159,9 @@ fn snapshot_dictionary(
     snapshot.set("system_id", system_id);
     snapshot.set("zone_id", zone_id);
     snapshot.set("grid_id", grid_id);
+    // v0.1.6.36 (Prompt 6.8i): Ursprung der Relativierung als f64-
+    // PackedArray (Schluessel-Konvention wie `space_bridge`).
+    snapshot.set("origin_m", &PackedFloat64Array::from(origin_m.to_vec()));
     snapshot.set("ship_count", ships.len() as i64);
     snapshot.set("ships", &ship_entries);
     snapshot.set("asteroid_count", asteroids.len() as i64);
@@ -1225,7 +1282,28 @@ fn warp_phase_name(phase: WarpTelemetryPhase) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_fitting, warp_phase_name, WarpTelemetryPhase};
+    use super::{
+        build_fitting, relative_position_m, snapshot_origin_m, warp_phase_name, ShipSnapshot,
+        WarpTelemetryPhase,
+    };
+
+    /// v0.1.6.36 (Prompt 6.8i): Hilfstyp fuer die Ursprungs-Tests.
+    fn ship_snapshot(entity_id: u64, position_m_f64: [f64; 3]) -> ShipSnapshot {
+        ShipSnapshot {
+            entity_id,
+            ship_template_id: "frigate_01".to_string(),
+            position_m_f64,
+            rotation: glam::Quat::IDENTITY,
+            velocity: glam::Vec3::ZERO,
+            shield_hp: 100.0,
+            max_shield_hp: 100.0,
+            armor_hp: 150.0,
+            max_armor_hp: 150.0,
+            hull_hp: 250.0,
+            max_hull_hp: 250.0,
+            cruise_state: 0,
+        }
+    }
 
     #[test]
     fn build_fitting_mappt_modul_ids_auf_slots_und_leere_strings_auf_nichts() {
@@ -1264,5 +1342,31 @@ mod tests {
         );
         assert_eq!(warp_phase_name(WarpTelemetryPhase::Dropout), "dropout");
         assert_eq!(warp_phase_name(WarpTelemetryPhase::Done), "done");
+    }
+
+    #[test]
+    fn snapshot_origin_m_findet_eigene_position_oder_nullort() {
+        // v0.1.6.36 (Prompt 6.8i): Der Ursprung ist die absolute
+        // Welt-Position des eigenen Schiffs — oder der Nullort, wenn es
+        // (noch) nicht im Snapshot steht / kein Client verbunden ist.
+        let ships = [
+            ship_snapshot(7, [1.5e11, 2.0e9, -3.7e9]),
+            ship_snapshot(42, [10.0, 0.0, 0.0]),
+        ];
+        assert_eq!(snapshot_origin_m(&ships, 7), [1.5e11, 2.0e9, -3.7e9]);
+        assert_eq!(snapshot_origin_m(&ships, -1), [0.0; 3]);
+        assert_eq!(snapshot_origin_m(&ships, 99), [0.0; 3]);
+    }
+
+    #[test]
+    fn relative_position_m_relativiert_katalog_distanz_ohne_quantisierung() {
+        // v0.1.6.36 (Prompt 6.8i): 1 234,5 m neben dem eigenen Schiff —
+        // die f64-Differenz bleibt exakt und passt verlustfrei in f32
+        // (wuerde die absolute Position 1,5e11 m tragen, haette f32 ein
+        // ~16-km-Raster).
+        let origin_m = [1.5e11, -2.0e9, 0.0];
+        let position_m_f64 = [1.5e11 + 1_234.5, -2.0e9, 0.0];
+        let [x, y, z] = relative_position_m(position_m_f64, origin_m);
+        assert_eq!([x, y, z], [1_234.5, 0.0, 0.0]);
     }
 }
