@@ -1,121 +1,109 @@
 extends Node3D
-## Sky-projizierter Himmelskoerper-Renderer (Roadmap Prompt 6.1b, v0.1.6.4).
+## Renderer fuer massstabsgetreue Himmelskoerper aus dem Katalog
+## (v0.1.6.46, Roadmap 6.8r) — loest die Sky-Proxye aus v0.1.6.4
+## (Prompt 6.1b) ab.
 ##
-## ## Idee
-## Die Katalog-SpaceObjects (Stern, Planeten, Monde) liegen in Welt-
-## koordinaten im AU-Massstab (bis ~1,5e11 m) — weit hinter der Kamera-
-## Far-Ebene und jenseits des Spielbereichs. Statt sie 1:1 zu platzieren,
-## projiziert dieser Renderer sie als "Sky-Proxye": eine Kugel fester
-## Groesse in SKY_PROXY_DISTANCE_M (4000 m) vor der Kamera, deren
-## scheinbare Winkelgroesse der wahren Tangentenprojektion entspricht. Die
-## Proxye folgen der Kamera (keine Parallax wie bei endlicher Distanz) —
-## wie ein echter Nachthimmel.
+## ## Idee (6.8r, Nutzerwunsch)
+## Die Katalog-SpaceObjects (Sonne, Planeten, Monde) liegen in Welt-
+## koordinaten im AU-Massstab (bis ~1,5e11 m). Statt sie wie bisher als
+## Kugeln fester Groesse bei 4000 m vor der Kamera zu projizieren
+## (Sky-Proxye — translations- UND rotationsssperrend an der Kamera
+## verankert, plus Winkel-Floors), platziert dieser Renderer sie jetzt
+## 1:1 MASSSTABSGETREU: echte relative Position zum Beobachter + wahrer
+## Katalog-Radius. Damit haben die Koerper die korrekte scheinbare
+## Winkelgroesse (Tangenten-Geometrie folgt von selbst), echte Parallax
+## beim Flug und wachsen bei Annäherung — wie echte Himmelskoerper.
 ##
-## ## Tangenten-Projektion (Roadmap 6.1b)
-## Gegeben: Koeperradius R, Distanz d (Beobachter->Kern), Render-Distanz
-## D (= SKY_PROXY_DISTANCE_M). Die Tangente vom Beobachter an die Kugel
-## beruehrt unter dem Winkel theta = asin(R / d); auf der Render-Ebene:
-##     R_render = D * R / sqrt(d^2 - R^2) = D * tan(theta).
-## Fuer den Kugel-Proxy ist die Silhouetten-Halbmessung asin(r / D).
-## Damit die projizierte Kugel exakt theta zeigt, waehle ich r = D *
-## sin(theta). Fuer die hier vorkommenden Winkel (<= 1,8 deg, gefloored
-## auf min_angular_rad) weichen Sin- und Tangensform um < 0,05 % — die
-## Tangentenformel der Roadmap ist damit erfuellt (identisch im gefloorten
-## Bereich), die Sin-Form ist zusaetzlich im degenerierten Fall
-## theta -> 90 deg wohldefiniert.
+## ## Beobachter (6.8i Floating Origin)
+## Die relative Position rechnet der Renderer in f64: Katalog-
+## position_m_f64 minus Beobachter-Position. Der Beobachter ist die
+## absolute Schiffsweltposition (f64) aus dem Snapshot-`origin_m`
+## (6.8i: `snapshot_origin_m` = position_m_f64 des eigenen Schiffs);
+## main.gd speist sie pro Snapshot per `set_observer_position_f64()`.
+## Die Subtraktion in f64 vermeidet den f32-Abschnitt der 1e10-1e11-m-
+## Katalogwerte (Zwei-Ebenen-Regel, ROADMAP Z. 155); danach wird nach
+## f32 konvertiert (Godot-Nodes sind f32) — die Quantisierung (ULP
+## ~16 km bei 1,5e11 m) ist fuer Himmelskoerper unkritisch. Solange
+## kein Snapshot kam (Beobachter = (0,0,0)) stehen die Koerper bei
+## ihren absoluten Katalog-Positionen — der erste Snapshot rueckt sie
+## zurecht.
 ##
-## ## Winkelgroessen-Monotonie & Floors
-## theta = atan2(R, max(d, R + 1)) — die atan2-Form liefert fuer d = 0
-## (Beobachter im Kern, z. B. Systemstern im Systemzentrum) deterministisch
-## ~45 deg statt NaN. Jede Art hat einen Mindestwinkel (min_angular_rad):
-## kleine/entfernte Koerper schrumpfen nicht unter die sichtbare Groesse.
-## Monotonie: groesseres R oder kleineres d => groesserer Winkel (per
-## Konstruktion der atan2-Form); die Floors sind bewusst nicht-strenge
-## Untergrenze.
-##
-## ## Beobachter-Position (Limitierung bis Prompt 6.4a)
-## Der WorldSnapshot traegt nur lokale Grid-Koordinaten (f32); ein echter
-## Welt-Anker (Mapping Szene <-> Katalog-Weltkoordinaten) existiert erst
-## ab Prompt 6.4a. Bis dahin gilt das Systemzentrum (0,0,0) als Beobachter:
-## Richtung = normalisierte position_m_f64, Distanz = |position_m_f64|. Der
-## Stern liegt bei (0,0,0) => degenerate Richtung => FALLBACK_DIRECTION
-## (deterministisch).
+## ## Licht (Limitierung)
+## Die Sonne ist eine sichtbare emittierende Scheibe (HDR-Albedo > 1 →
+## Glow bloomt sie) + optionale Korona-Huelle. Die Beleuchtung der
+## Koerper uebernimmt weiterhin der DirectionalLight3D „Sun“ aus
+## main.tscn (feste Richtung). Eine sonnenstandsabhaengige
+## Lichtrichtung waere der naechste Schritt (k.A.).
 ##
 ## ## Key-Schema (Stabilitaetsvertrag, space_bridge.rs)
 ## Konsumiert: id, name, system_id, kind (String), position_m_f64
 ## (PackedFloat64Array), radius_m (f64); Star: corona_m; Planet:
-## atmosphere_m, color (Color), has_rings (bool). Asteroidengürtel,
-## Stationen und Sprungtore werden bewusst NICHT gerendert (Prompt 6.1c
-## liefert echte Meshes).
+## color (Color), has_rings (bool). Asteroidengürtel, Stationen und
+## Sprungtore rendert space_structure_renderer.gd (6.8r ebenfalls
+## beobachter-relativ platziert).
 ##
-## Kein `class_name`: Global-Class-Cache bleibt unveraendert (Headless-
-## Tests ohne Re-Import). Godot-4.8-Haertung: add_child() VOR dem Setzen
-## von global_position.
+## Kein `class_name`: Global-Class-Cache bleibt unveraendert
+## (Headless-Tests ohne Re-Import). Godot-4.8-Haertung: add_child()
+## VOR dem Setzen von global_position.
 
-## Render-Distanz der Sky-Proxye (m) vor der Kamera.
-const SKY_PROXY_DISTANCE_M: float = 4000.0
-
-## Minimale scheinbare Winkelgroesse (rad) je Art — Floors gegen
-## Wegschrumpfen kleiner/entfernter Koerper.
-const MIN_ANGULAR_RAD_STAR: float = deg_to_rad(1.8)
-const MIN_ANGULAR_RAD_PLANET: float = deg_to_rad(0.45)
-const MIN_ANGULAR_RAD_MOON: float = deg_to_rad(0.18)
-
-## Kugel-Tessellation (Segments) fuer die Proxye.
+## Einheits-Kugel-Tessellation (Segments) — die Koerper skalieren per
+## Node-Scale auf den wahren Katalog-Radius.
 const SPHERE_RADIAL_SEGMENTS: int = 48
 const SPHERE_RING_SEGMENTS: int = 24
 
-## Korona (Stern): fester Faktor der Stern-Proxye + Alpha der additiven
-## Huehlung. Korona nur wenn corona_m > 0 im Katalog.
+## Korona (Stern): Faktor der Stern-Scale + Alpha der additiven Huehle.
+## Korona nur wenn corona_m > 0 im Katalog.
 const CORONA_SCALE: float = 1.25
 const CORONA_ALPHA: float = 0.18
 
-## Ringe (Planet mit has_rings): Faktor der Planet-Proxye + Neigung.
+## Ringe (Planet mit has_rings): Faktor der Planeten-Scale + Neigung.
 const RING_SCALE: float = 2.3
 const RING_TILT_DEG: float = 24.0
 
-## Eigenrotation der Planeten (rad/s) — Kosmetik, vorbereitet fuer
-## zukuenftige Texturen.
+## Eigenrotation der Planeten/Monde (rad/s) — Kosmetik, vorbereitet
+## fuer zukuenftige Texturen.
 const PLANET_SPIN_RAD_PER_S: float = 0.02
+
+## Stern-Albedo als HDR (> 1), damit Glow (Schwellwert 1,25) bloomt.
+const STAR_ALBEDO: Color = Color(1.7, 1.55, 1.15)
+## Mond-Albedo (grauer Fels).
+const MOON_ALBEDO: Color = Color(0.62, 0.60, 0.58)
+## Fallback-Albedo fuer Planeten ohne verwertbare Katalog-Farbe.
+const PLANET_FALLBACK_ALBEDO: Color = Color(0.55, 0.58, 0.62)
 
 ## System-ID bis der erste Snapshot eine andere meldet.
 const SYSTEM_ID_DEFAULT: String = "sol_alpha"
 
-## Arten, die als Sky-Proxye gerendert werden.
+## Arten, die als massstabsgetreue Koerper gerendert werden.
 const RENDERED_KINDS: Array[String] = ["star", "planet", "moon"]
-
-## Fallback-Richtung fuer degenerate Faelle (Stern bei (0,0,0),
-## Beobachter = Systemzentrum). Normiert.
-const FALLBACK_DIRECTION: Vector3 = Vector3(0.22966, 0.32152, 0.91863)
-
-## Stern-Albedo als HDR (> 1), damit Glow (Schwellwert 1,25) ihn bloomt.
-const STAR_ALBEDO: Color = Color(1.7, 1.55, 1.15)
-## Mond-Albedo (grauer Fels).
-const MOON_ALBEDO: Color = Color(0.62, 0.60, 0.58)
 
 ## Aktive Netzwerk-Bridge (NetworkNode) — liefert get_space_objects().
 var _network = null
-## Aktive Kamera — Proxye werden relativ zu ihr platziert.
-var _camera: Camera3D = null
-## WorldEnvironment-Referenz (reserviert fuer Prompt 6.4a: Sonnen-
-## ausrichtung / Ambient-Anpassung mit echtem Welt-Anker).
+## Weltumgebung (WorldEnvironment) — reserviert (Ambient-Anpassung).
 var _environment = null
+## Beobachter-Ursprung (absolute Weltkoordinaten, f64 Meter): das
+## eigene Schiff aus Snapshot-`origin_m`. (0,0,0) bis der erste
+## Snapshot eintrifft.
+var _observer := PackedFloat64Array([0.0, 0.0, 0.0])
 ## Aktive System-ID (Filterkriterium fuer die Katalog-Objekte).
 var system_id: String = SYSTEM_ID_DEFAULT
-## Gerenderte Koerper: je Eintrag root/dir/spin_node/id/theta_deg.
+## Gerenderte Koerper: je Eintrag root/spin_node/id/pos_f64.
 var _bodies: Array[Dictionary] = []
+
+
 ## Setzt die Netzwerk-Bridge und die Weltumgebung (WorldEnvironment,
-## reserviert fuer 6.4a).
+## reserviert fuer Ambient-Anpassung).
 func setup(network_node, world_environment) -> void:
 	_network = network_node
 	_environment = world_environment
 
 
-## Richtet die Kamera ein und baut die Sky-Proxye auf.
-func set_camera(camera: Camera3D) -> void:
-	_camera = camera
-	if camera == null:
-		return
+## Beobachter-Ursprung (absolute Schiffsweltposition, f64) aus dem
+## Snapshot-`origin_m` (6.8i). Der erste Aufruf baut die Koerper
+## (Lazy-Build — frueher uebernommen von set_camera, das 6.8r entfaellt).
+func set_observer_position_f64(pos: PackedFloat64Array) -> void:
+	if pos.size() == 3:
+		_observer = pos
 	if _bodies.is_empty():
 		_build_bodies()
 
@@ -123,31 +111,43 @@ func set_camera(camera: Camera3D) -> void:
 ## Aktuellen System-Kontext uebernehmen und bei Bedarf neu aufbauen.
 func set_system_context(new_system_id: String) -> void:
 	if new_system_id == system_id:
+		if _bodies.is_empty():
+			_build_bodies()
 		return
 	system_id = new_system_id
 	_clear_bodies()
 	_build_bodies()
 
 
-## Pro Frame (von main.gd aufgerufen): Proxye an die Kamera heften +
-## Planeten eigenrotieren. Kein Godot-_process-Callback (main.gd steuert
-## den Aufruf ueber _update_celestial_bodies, um Doppel-Ausfuehrung zu
-## vermeiden).
+## Pro Frame (von main.gd aufgerufen): Koerper auf die beobachter-
+## relative Position nachziehen (f64-Subtraktion → f32) und Planeten/
+## Monde eigenrotieren. Kein Godot-_process-Callback (main.gd steuert
+## den Aufruf ueber _update_celestial_bodies, um Doppel-Ausfuehrung
+## zu vermeiden).
 func update(delta: float) -> void:
-	if _camera == null or _bodies.is_empty():
+	if _bodies.is_empty():
 		return
-	var cam_xform := _camera.global_transform
-	var origin := cam_xform.origin
-	var cam_basis := cam_xform.basis
 	for entry in _bodies:
-		var dir: Vector3 = entry["dir"]
-		# Root (Kern + Korona + Ring) an die Render-Distanz heften.
 		var root: Node3D = entry["root"]
-		root.global_position = origin + cam_basis * dir * SKY_PROXY_DISTANCE_M
-		# Kosmetische Eigenrotation der Planeten.
+		if not is_instance_valid(root):
+			continue
+		root.global_position = _to_scene_position(entry["pos_f64"])
 		var spin_node: Node3D = entry["spin_node"]
 		if spin_node != null:
 			spin_node.rotate_y(PLANET_SPIN_RAD_PER_S * delta)
+
+
+## Beobachter-relative Szene-Position: f64-Katalogposition minus
+## f64-Beobachter (explizite Floating-Origin-Transformation), danach
+## f32 (Godot-Nodes sind f32; die Subtraktion in f64 vermeidet
+## Kanten-Loss bei den 1e10-1e11-m-Katalogwerten).
+func _to_scene_position(pos: PackedFloat64Array) -> Vector3:
+	if pos.size() < 3:
+		return Vector3.ZERO
+	var dx: float = float(pos[0]) - float(_observer[0])
+	var dy: float = float(pos[1]) - float(_observer[1])
+	var dz: float = float(pos[2]) - float(_observer[2])
+	return Vector3(dx, dy, dz)
 
 
 ## Baut alle gerenderten Koerper des aktuellen Systems auf.
@@ -169,70 +169,72 @@ func _build_bodies() -> void:
 		_add_body(so, kind, pos, radius_m)
 
 
-## Erzeugt einen einzigen Sky-Proxy (Kern, optional Korona/Ring).
+## Erzeugt einen einzigen massstabsgetreuen Koerper: Einheitskugel,
+## skaliert auf den wahren Katalog-Radius; optional Korona (Stern)
+## und Ringe (Planet).
 func _add_body(so: Dictionary, kind: String, pos: PackedFloat64Array, radius_m: float) -> void:
-	var center := Vector3.ZERO
-	if pos.size() >= 3:
-		center = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
-	var direction := center.normalized()
-	if direction.length_squared() < 1.0e-12:
-		direction = FALLBACK_DIRECTION
-	var distance := center.length()
-	var min_angular_rad := _min_angular_for_kind(kind)
-	var theta := _angular_size_rad(radius_m, distance, min_angular_rad)
-	# Kern-Proxy.
+	if radius_m <= 0.0:
+		return
 	var root := Node3D.new()
 	root.name = str(so.get("id", "body"))
 	root.top_level = true
 	add_child(root)
-	var spin_node: Node3D = null
-	var core := _make_body_sphere(kind, root)
-	if core != null:
-		spin_node = core
-	# Korona (nur Stern mit corona_m > 0).
-	if kind == "star":
-		var corona_m: float = float(so.get("corona_m", 0.0))
-		if corona_m > 0.0:
-			_add_corona(root)
+	var core := _make_body_sphere(kind, root, so)
+	core.scale = Vector3(radius_m, radius_m, radius_m)
+	# Korona (nur Stern mit corona_m > 0): additive Huehle um die Scheibe.
+	if kind == "star" and float(so.get("corona_m", 0.0)) > 0.0:
+		_add_corona(root, radius_m)
 	# Ringe (nur Planet mit has_rings).
 	if kind == "planet" and bool(so.get("has_rings", false)):
-		_add_rings(root)
-	var theta_deg := rad_to_deg(theta)
+		_add_rings(root, radius_m)
+	root.global_position = _to_scene_position(pos)
 	_bodies.append({
 		"root": root,
-		"dir": direction,
-		"spin_node": spin_node,
+		"spin_node": core,
 		"id": str(so.get("id", "")),
-		"theta_deg": theta_deg,
+		"pos_f64": pos,
 	})
 
 
-## Kern-Mesh + Material je Art; haengt die MeshInstance3D an `parent`.
-func _make_body_sphere(kind: String, parent: Node3D) -> MeshInstance3D:
+## Kern-Mesh + Material je Art; haengt die MeshInstance3D an `parent`
+## (Einheitsradius — die Skalierung auf den wahren Radius setzt
+## `_add_body`).
+func _make_body_sphere(kind: String, parent: Node3D, so: Dictionary) -> MeshInstance3D:
 	var mesh := SphereMesh.new()
+	mesh.radius = 1.0
+	mesh.height = 2.0
 	mesh.radial_segments = SPHERE_RADIAL_SEGMENTS
 	mesh.rings = SPHERE_RING_SEGMENTS
 	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	if kind == "star":
 		# HDR-Albedo (> 1) -> Glow (Schwellwert 1,25) blümt den Stern.
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		material.albedo_color = STAR_ALBEDO
-	elif kind == "planet":
-		material.albedo_color = Color(1.0, 1.0, 1.0)
 	else:
-		material.albedo_color = MOON_ALBEDO
+		# Shaded (DirectionalLight „Sun“): Tag-/Schattenseite der
+		# Koerper — die 6.1b-Proxye waren unshaded (reine Dots).
+		material.roughness = 1.0
+		if kind == "planet":
+			var catalog_color: Variant = so.get("color")
+			if catalog_color is Color:
+				material.albedo_color = catalog_color
+			else:
+				material.albedo_color = PLANET_FALLBACK_ALBEDO
+		else:
+			material.albedo_color = MOON_ALBEDO
 	var mesh_instance := MeshInstance3D.new()
 	mesh_instance.mesh = mesh
 	mesh_instance.material_override = material
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh_instance.top_level = true
 	parent.add_child(mesh_instance)
 	return mesh_instance
 
 
-## Korona-Huelle um den Stern (additiv, nur wenn corona_m > 0).
-func _add_corona(parent: Node3D) -> void:
+## Korona-Huelle um den Stern (additiv; Scale = Radius * CORONA_SCALE).
+func _add_corona(parent: Node3D, radius_m: float) -> void:
 	var mesh := SphereMesh.new()
+	mesh.radius = 1.0
+	mesh.height = 2.0
 	mesh.radial_segments = SPHERE_RADIAL_SEGMENTS
 	mesh.rings = SPHERE_RING_SEGMENTS
 	var material := StandardMaterial3D.new()
@@ -248,12 +250,13 @@ func _add_corona(parent: Node3D) -> void:
 	mesh_instance.mesh = mesh
 	mesh_instance.material_override = material
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh_instance.top_level = true
+	mesh_instance.scale = Vector3.ONE * (radius_m * CORONA_SCALE)
 	parent.add_child(mesh_instance)
 
 
-## Ring (Torus) um einen Planeten (nur bei has_rings).
-func _add_rings(parent: Node3D) -> void:
+## Ring (Torus) um einen Planeten (nur bei has_rings); Einheits-Torus,
+## skaliert auf den Planeten-Radius (Aussenradius = RING_SCALE).
+func _add_rings(parent: Node3D, radius_m: float) -> void:
 	var mesh := TorusMesh.new()
 	mesh.inner_radius = 1.0
 	mesh.outer_radius = RING_SCALE
@@ -268,35 +271,12 @@ func _add_rings(parent: Node3D) -> void:
 	mesh_instance.mesh = mesh
 	mesh_instance.material_override = material
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh_instance.top_level = true
+	mesh_instance.scale = Vector3.ONE * radius_m
 	parent.add_child(mesh_instance)
 	mesh_instance.rotation_degrees = Vector3(RING_TILT_DEG, 0.0, 0.0)
 
 
-## Mindest-Winkel (rad) je Art — Floor gegen Wegschrumpfen.
-func _min_angular_for_kind(kind: String) -> float:
-	if kind == "star":
-		return MIN_ANGULAR_RAD_STAR
-	if kind == "planet":
-		return MIN_ANGULAR_RAD_PLANET
-	return MIN_ANGULAR_RAD_MOON
-
-
-## Scheinbare Winkelgroesse theta (rad) eines Koenpers: Tangenten-
-## Projektion, gefloort auf `min_angular_rad`. `atan2` statt `asin`/
-## Division => deterministisch fuer d = 0 (Kern unter dem Beobachter,
-## z. B. Systemstern) und fuer kleine Winkel monotom wachsend mit R und
-## fallend mit d.
-func _angular_size_rad(radius_m: float, distance: float, min_angular_rad: float) -> float:
-	if radius_m <= 0.0:
-		return 0.0
-	# Distanz mind. Kernradius + 1 m (sonst "Beobachter im Kern").
-	var effective_distance := maxf(distance, radius_m + 1.0)
-	var theta := atan2(radius_m, effective_distance)
-	return maxf(theta, min_angular_rad)
-
-
-## Entfernt alle Sky-Proxye (bei Systemwechsel).
+## Entfernt alle Koerper-Knoten (bei Systemwechsel).
 func _clear_bodies() -> void:
 	for entry in _bodies:
 		var root: Node3D = entry["root"]

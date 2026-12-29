@@ -12,17 +12,21 @@ extends Node3D
 ## main.gd steuert den Aufruf ueber _process (kein Godot-_process-
 ## Callback in diesem Skript).
 ##
-## ## Anker-Mathematik (f64 -> f32, explizite Floating-Origin-
+## ## Beobachter-Mathematik (f64 -> f32, explizite Floating-Origin-
 ## Transformation)
-## Ein echter Welt-Anker (Mapping Szene <-> Katalog-Weltkoordinaten)
-## kommt erst mit Prompt 6.4a. Bis dahin gilt der gelockte Entwurf:
-## Anker = Position der ersten `station` des aktiven Systems (f64);
-## alle Positionen werden in f64 subtrahiert und erst danach nach f32
-## konvertiert (Godot-Nodes sind f32). Folge: die Heim-Station liegt
-## auf lokal (0,0,0) - interimdaer damit auf dem Schiff-Spawnpunkt
-## (dokumentiertes Artefakt; Alternative: Anker = (0,0,0), eine Zeile
-## in _find_anchor).
-##
+## v0.1.6.46 (Roadmap 6.8r): Alle Positionen werden relativ zum
+## Beobachter = absolute Schiffsweltposition (f64) aus dem Snapshot-
+## `origin_m` (6.8i) gerechnet: Katalog-Koordinate minus Beobachter in
+## f64, danach Konvertierung nach f32 (Godot-Nodes sind f32). Der
+## fruehere Anker = „erste Station des Systems“ (6.1c) fiel damit weg:
+## er legte die Heim-Station auf lokal (0,0,0) — dokumentiertes
+## Artefakt, das der Nutzer als „Testobjekt am Schiff“ meldete. Die
+## Station steht jetzt an ihrer echten Position (z. B. ~3 km vor dem
+## Spawn) und zieht beim Flug parallaxenrichtig vorbei; main.gd
+## speist `origin_m` pro Snapshot per `set_observer_position_f64()`.
+## Der Ankerbegriff bleibt nur noch als Skip-Regel fuer Guertel
+## bestehen (Zentrum <= LOCAL_STRUCTURE_RADIUS_M um die Heim-Station).
+
 ## ## Guertel (MultiMeshInstance3D)
 ## Pro Guertel eine MultiMeshInstance3D mit einem gemeinsamen
 ## Low-Poly-SphereMesh (radial_segments 7, rings 4 - Asteroiden sind
@@ -92,10 +96,17 @@ var _network = null
 var _world_root = null
 ## Aktive System-ID (Filterkriterium fuer die Katalog-Objekte).
 var system_id: String = SYSTEM_ID_DEFAULT
-## Gerenderte Strukturen: je Eintrag root/id.
+## Gerenderte Strukturen: je Eintrag root/id/pos_f64 (Katalog-
+## Position in f64 fuer das beobachter-relative Nachziehen in update).
 var _structures: Array[Dictionary] = []
-## Gerenderte Guertel: je Eintrag node/id.
+## Gerenderte Guertel: je Eintrag node/id/pos_f64.
 var _belts: Array[Dictionary] = []
+## Beobachter-Ursprung (absolute Weltkoordinaten, f64 Meter): das
+## eigene Schiff aus Snapshot-`origin_m` (6.8r). (0,0,0) bis der erste
+## Snapshot eintrifft — dann stehen die Objekte bei ihren absoluten
+## Katalog-Positionen (hinter der Fernebene; der erste Snapshot
+## rueckt sie zurecht).
+var _observer := PackedFloat64Array([0.0, 0.0, 0.0])
 ## Geteilter Asteroiden-Mesh + Material (eine Ressource fuer alle
 ## Guertel; die individuelle Groesse steckt pro Instanz in der
 ## Basis-Skalierung des MultiMesh).
@@ -153,15 +164,28 @@ func set_system_context(new_system_id: String) -> void:
 		_build_all()
 
 
-## Pro Frame (von main.gd aufgerufen): Puls-Animation der emittierenden
-## Struktur-Nodes (Metas aus procedural_structures.gd). Kein Godot-
-## _process-Callback (main.gd steuert den Aufruf, analog
+## Beobachter-Ursprung (absolute Schiffsweltposition, f64) aus dem
+## Snapshot-`origin_m` (6.8i/6.8r). Die Positionen werden pro Frame in
+## `update()` nachgezogen (der Beobachter aendert sich bei jedem
+## Snapshot; ~10 Knoten sind trivial).
+func set_observer_position_f64(pos: PackedFloat64Array) -> void:
+	if pos.size() == 3:
+		_observer = pos
+
+
+## Pro Frame (von main.gd aufgerufen): Strukturen/Guertel auf die
+## aktuelle Beobachter-Position nachziehen + Puls-Animation der
+## emittierenden Struktur-Nodes (Metas aus procedural_structures.gd).
+## Kein Godot-_process-Callback (main.gd steuert den Aufruf, analog
 ## celestial_renderer.gd).
 func update(delta: float) -> void:
 	_pulse_time += delta
 	for entry in _structures:
 		var root: Node3D = entry["root"]
-		if not is_instance_valid(root) or not root.has_meta("pulse_nodes"):
+		if not is_instance_valid(root):
+			continue
+		root.global_position = _to_local(entry["pos_f64"], _observer)
+		if not root.has_meta("pulse_nodes"):
 			continue
 		var hz := float(root.get_meta("pulse_hz"))
 		var base_energy := float(root.get_meta("pulse_base_energy"))
@@ -176,11 +200,20 @@ func update(delta: float) -> void:
 			var material := instance.material_override as StandardMaterial3D
 			if material != null:
 				material.emission_energy_multiplier = energy
+	# Guertel: MultiMesh-Knoten auf die aktuelle Beobachter-Position
+	# (die Streuung der Einzel-Asteroiden haengt am Knoten und zieht
+	# mit).
+	for entry in _belts:
+		var node: Node3D = entry["node"]
+		if not is_instance_valid(node):
+			continue
+		node.global_position = _to_local(entry["pos_f64"], _observer)
 
 
 ## Baut alle Strukturen + Guertel des aktuellen Systems aus dem
-## Katalog. Anker (f64) = Position der ersten `station`; Guertel
-## innerhalb LOCAL_STRUCTURE_RADIUS_M um den Anker werden uebersprungen.
+## Katalog. Der Anker (f64 = Position der ersten `station`) dient nur
+## noch der Guertel-Skip-Regel; die Platzierung selbst ist
+## beobachter-relativ (6.8r).
 func _build_all() -> void:
 	if _network == null:
 		return
@@ -196,14 +229,15 @@ func _build_all() -> void:
 			continue
 		var kind: String = str(so.get("kind", ""))
 		if RENDERED_KINDS.has(kind):
-			_add_structure(so, kind, anchor)
+			_add_structure(so, kind)
 		elif kind == BELT_KIND:
 			_add_belt(so, anchor)
 
 
 ## Heim-Anker (f64): Position der ersten `station` des aktiven
 ## Systems (katalogweit deterministische Reihenfolge); Fallback
-## (0,0,0), falls das System keine Station hat.
+## (0,0,0), falls das System keine Station hat. Seit 6.8r nur noch
+## Skip-Referenz fuer Guertel (Platzierung = Beobachter-relativ).
 func _find_anchor(space_objects: Array) -> PackedFloat64Array:
 	for so in space_objects:
 		if str(so.get("system_id", "")) != system_id:
@@ -227,22 +261,24 @@ func _position_f64(so: Dictionary) -> PackedFloat64Array:
 	return PackedFloat64Array()
 
 
-## Lokale f32-Position: f64-Koordinate minus f64-Anker (explizite
-## Floating-Origin-Transformation), danach Konvertierung nach f32
+## Lokale f32-Position: f64-Koordinate minus f64-Ursprung (explizite
+## Floating-Origin-Transformation; seit 6.8r ist der Ursprung der
+## Beobachter/`_observer`), danach Konvertierung nach f32
 ## (Godot-Nodes sind f32; die Subtraktion in f64 vermeidet
 ## Kanten-Loss bei den 1e10-1e11-m-Katalogwerten).
-func _to_local(position_m_f64: PackedFloat64Array, anchor: PackedFloat64Array) -> Vector3:
+func _to_local(position_m_f64: PackedFloat64Array, origin: PackedFloat64Array) -> Vector3:
 	if position_m_f64.size() < 3:
 		return Vector3.ZERO
-	var dx: float = float(position_m_f64[0]) - float(anchor[0])
-	var dy: float = float(position_m_f64[1]) - float(anchor[1])
-	var dz: float = float(position_m_f64[2]) - float(anchor[2])
+	var dx: float = float(position_m_f64[0]) - float(origin[0])
+	var dy: float = float(position_m_f64[1]) - float(origin[1])
+	var dz: float = float(position_m_f64[2]) - float(origin[2])
 	return Vector3(dx, dy, dz)
 
 
-## Eine Struktur (Mesh aus procedural_structures.gd) an lokaler
-## Position platzieren. add_child() VOR global_position (Godot 4.8).
-func _add_structure(so: Dictionary, kind: String, anchor: PackedFloat64Array) -> void:
+## Eine Struktur (Mesh aus procedural_structures.gd) an ihrer
+## beobachter-relativen Position platzieren (6.8r). add_child() VOR
+## global_position (Godot 4.8).
+func _add_structure(so: Dictionary, kind: String) -> void:
 	var pos := _position_f64(so)
 	if pos.size() < 3:
 		return
@@ -250,10 +286,10 @@ func _add_structure(so: Dictionary, kind: String, anchor: PackedFloat64Array) ->
 	if root == null:
 		return
 	root.name = str(so.get("id", kind))
-	var local_position := _to_local(pos, anchor)
+	var local_position := _to_local(pos, _observer)
 	add_child(root)
 	root.global_position = local_position
-	_structures.append({"root": root, "id": str(so.get("id", ""))})
+	_structures.append({"root": root, "id": str(so.get("id", "")), "pos_f64": pos})
 
 
 ## Ein Guertel als MultiMeshInstance3D: deterministische Streuung
@@ -275,7 +311,7 @@ func _add_belt(so: Dictionary, anchor: PackedFloat64Array) -> void:
 		return
 	var count := clampi(int(so.get("asteroid_count", 0)), BELT_MIN_INSTANCES, BELT_MAX_INSTANCES)
 	var radius_m := maxf(float(so.get("radius_m", 0.0)), BELT_FALLBACK_RADIUS_M)
-	var local_center := _to_local(pos, anchor)
+	var local_center := _to_local(pos, _observer)
 	var multi_mesh := MultiMesh.new()
 	multi_mesh.transform_format = MultiMesh.TRANSFORM_3D
 	multi_mesh.mesh = _shared_belt_mesh()
@@ -297,7 +333,7 @@ func _add_belt(so: Dictionary, anchor: PackedFloat64Array) -> void:
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
 	node.global_position = local_center
-	_belts.append({"node": node, "id": str(so.get("id", ""))})
+	_belts.append({"node": node, "id": str(so.get("id", "")), "pos_f64": pos})
 
 
 ## Geteilter Low-Poly-Asteroiden-Mesh (eine Ressource fuer alle

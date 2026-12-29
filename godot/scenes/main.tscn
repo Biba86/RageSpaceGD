@@ -36,7 +36,10 @@ shadow_enabled = true
 
 [node name="Camera" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 14)
-far = 20000.0
+; v0.1.6.46 (Roadmap 6.8r): Fernebene frueher 20000 — massstabsgetreue
+; Himmelskoerper stehen bei ihren echten Katalog-Distanzen (bis
+; ~1,5e11 m, Aurelia); die Fernebene deckt den groessten Wert ab.
+far = 500000000000.0
 current = true
 
 [node name="Ships" type="Node3D" parent="."]

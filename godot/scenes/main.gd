@@ -309,11 +309,14 @@ func _ready() -> void:
 	# send_fitting); "Anwenden" sendet direkt ueber die Bridge.
 	fitting_window.setup(network)
 	# v0.1.6.4 (Prompt 6.1b): Sky-Renderer erzeuge und mit Netzwerk +
-	# Weltumgebung + Kamera verdrahten.
+	# Weltumgebung verdrahten. v0.1.6.46 (Roadmap 6.8r): keine Kamera-
+	# Verdrahtung mehr — der Renderer platziert die massstabsgetreuen
+	# Koerper jetzt beobachter-relativ (Snapshot-`origin_m`, siehe
+	# Snapshot-Handler unten); die Kamera-Heftung der 6.1b-Sky-Proxye
+	# ist damit bewusst abgeschaltet.
 	celestial_renderer = CELESTIAL_RENDERER_SCRIPT.new()
 	add_child(celestial_renderer)
 	celestial_renderer.setup(network, $SpaceEnvironment)
-	celestial_renderer.set_camera(camera)
 	# v0.1.6.5 (Prompt 6.1c): Struktur-Renderer (prozedurale PBR-
 	# Platzhalter + MultiMesh-Guertel) erzeugen, einhaengen und
 	# verdrahten (add_child VOR jeder Positionssetzung).
@@ -1336,11 +1339,22 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 	# v0.1.6.7 (Prompt 6.6): Uebersichts-Panel mit dem Snapshot fuettern
 	# (non-modal; Tab/ESC/„X" schliessen es).
 	overview_panel.feed_snapshot(snapshot, own_entity_id)
-	# AOI-Zone; der Renderer filtert seine Himmels-Proxye daraufhin).
+	# AOI-Zone; die Renderer filtern ihre Koerper/Strukturen daraufhin).
 	if celestial_renderer != null:
 		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
 	if space_structure_renderer != null:
 		space_structure_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
+	# v0.1.6.46 (Roadmap 6.8r): absolute Schiffsweltposition (f64) als
+	# Beobachter-Ursprung fuer die massstabsgetreuen Himmelskoerper UND
+	# die beobachter-relative Platzierung der Strukturen (Floating
+	# Origin, 6.8i: `origin_m` = position_m_f64 des eigenen Schiffs).
+	# Ohne diese Speisung staeßen die Renderer bei den 1e10-1e11-m-
+	# Katalogwerten direkt in den f32-Bereich (Zwei-Ebenen-Regel).
+	var observer_m: PackedFloat64Array = snapshot.get("origin_m", PackedFloat64Array())
+	if celestial_renderer != null:
+		celestial_renderer.set_observer_position_f64(observer_m)
+	if space_structure_renderer != null:
+		space_structure_renderer.set_observer_position_f64(observer_m)
 	# v0.1.6.12 (Prompt 6.7): Cockpit-HUD mit Snapshot + lokalem
 	# Throttle-Spiegel (W/S) speisen.
 	cockpit_hud.feed_snapshot(snapshot, own_entity_id, _throttle)
@@ -1377,10 +1391,13 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		)
 
 
-## v0.1.6.4 (Prompt 6.1b): Aktualisiert den Sky-Renderer (Himmels-Proxye
-## folgen der Kamera; die System-Kontext-Umstellung erfolgt im
-## Snapshot-Handler). Solange kein Renderer existiert (headless-Test ohne
-## Kamera/Netzwerk), ist die Methode ein No-op.
+## v0.1.6.4 (Prompt 6.1b): Aktualisiert den Renderer der Himmelskoerper;
+## v0.1.6.46 (Roadmap 6.8r): die Koerper folgen NICHT mehr der Kamera,
+## sondern liegen massstabsgetreu an ihrer beobachter-relativen Position
+## (Beobachter = Snapshot-`origin_m`, Snapshothandler); die System-
+## Kontext-Umstellung erfolgt im Snapshot-Handler. Solange kein Renderer
+## existiert (headless-Test ohne Kamera/Netzwerk), ist die Methode ein
+## No-op.
 func _update_celestial_bodies() -> void:
 	if celestial_renderer == null:
 		return
