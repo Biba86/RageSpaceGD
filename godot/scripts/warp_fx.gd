@@ -38,7 +38,11 @@ const LIGHT_ENERGY := 1.6
 ## Tunnel-Vignette: radialer Gradient (transparente Mitte, dunkler Rand) als
 ## TextureRect in einem eigenen CanvasLayer (Screen-Space).
 const VIGNETTE_INNER := Color(0.00, 0.00, 0.05, 0.00)
-const VIGNETTE_OUTER := Color(0.00, 0.00, 0.02, 0.75)
+## Aussen-Rand alpha 0.75 -> 0.50 (Roadmap 6.8h): mit dem neuen Panorama-
+## Hintergrund (BG_SKY in space_environment.gd) war der bisher fast deckende
+## Rand zu dominant — der Sternenhimmel soll den Timed-Warp mitbestimmen
+## ("Warp gegen Sternenhimmel erlebbar"); die Vignette rahmt nur noch.
+const VIGNETTE_OUTER := Color(0.00, 0.00, 0.02, 0.50)
 const VIGNETTE_LAYER := 10
 
 ## Kamera-Referenz (einmalig via setup()).
