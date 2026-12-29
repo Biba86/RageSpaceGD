@@ -14,6 +14,18 @@ extends Node3D
 ## Winkelgroesse (Tangenten-Geometrie folgt von selbst), echte Parallax
 ## beim Flug und wachsen bei Annäherung — wie echte Himmelskoerper.
 ##
+## ## Schalen-Kompression (6.8r-Haertung nach Fenster-Test)
+## Godots Light-Culler (create_frustum_points, rendering_light_culler)
+## wird bei far/near > ~1e8 numerisch singulaer — dann rendert die
+## GESAMTE Szene nicht mehr (verifiziert im Fenster-Lauf: far=1e7 ->
+## ~54 Fehler/s, far=1e6 -> 0). Kamera-far bleibt deshalb bei 1e6
+## (main.tscn). Himmelskoerper jenseits PROXY_SHELL_M (300 km) werden
+## auf diese Schale komprimiert: Richtung exakt (echte Parallax als
+## Richtungsaenderung), Winkelgroesse exakt (Radius skaliert mit dem
+## selben Faktor mit) — fuer eine Pinhole-Kamera visuell identisch zur
+## wahren Position. Erst wenn ein Schiff wirklich nah an einem Koerper
+## dran ist (< Schale), greift die wahre Position zurueck.
+##
 ## ## Beobachter (6.8i Floating Origin)
 ## Die relative Position rechnet der Renderer in f64: Katalog-
 ## position_m_f64 minus Beobachter-Position. Der Beobachter ist die
@@ -59,6 +71,11 @@ const CORONA_ALPHA: float = 0.18
 ## Ringe (Planet mit has_rings): Faktor der Planeten-Scale + Neigung.
 const RING_SCALE: float = 2.3
 const RING_TILT_DEG: float = 24.0
+
+## Kompressions-Schale (6.8r-Haertung): Himmelskoerper jenseits dieser
+## Distanz werden auf die Schale komprimiert (Richtung + Winkelgroesse
+## bleiben exakt — s. „Schalen-Kompression" im Kopf-Kommentar).
+const PROXY_SHELL_M: float = 300000.0
 
 ## Eigenrotation der Planeten/Monde (rad/s) — Kosmetik, vorbereitet
 ## fuer zukuenftige Texturen.
@@ -142,23 +159,32 @@ func update(delta: float) -> void:
 		var root: Node3D = entry["root"]
 		if not is_instance_valid(root):
 			continue
-		root.global_position = _to_scene_position(entry["pos_f64"])
+		var projected := _project_body(entry["pos_f64"])
+		root.global_position = projected[0]
+		var scale_m := float(entry["radius_m"]) * float(projected[1])
+		root.scale = Vector3(scale_m, scale_m, scale_m)
 		var spin_node: Node3D = entry["spin_node"]
 		if spin_node != null:
 			spin_node.rotate_y(PLANET_SPIN_RAD_PER_S * delta)
 
 
-## Beobachter-relative Szene-Position: f64-Katalogposition minus
-## f64-Beobachter (explizite Floating-Origin-Transformation), danach
-## f32 (Godot-Nodes sind f32; die Subtraktion in f64 vermeidet
-## Kanten-Loss bei den 1e10-1e11-m-Katalogwerten).
-func _to_scene_position(pos: PackedFloat64Array) -> Vector3:
+## Beobachter-relativ + Schalen-Kompression: gibt [Szene-Position,
+## Scale-Faktor] zurueck. Die Beobachter-Subtraktion rechnet in f64
+## (Floating-Origin, Zwei-Ebenen-Regel). Koerper jenseits
+## PROXY_SHELL_M rutschen auf die Schale; Faktor = Schale/Distanz
+## skaliert den Radius proportional mit, die Winkelgroesse
+## (Radius/Distanz) bleibt dabei exakt erhalten.
+func _project_body(pos: PackedFloat64Array) -> Array:
 	if pos.size() < 3:
-		return Vector3.ZERO
+		return [Vector3.ZERO, 1.0]
 	var dx: float = float(pos[0]) - float(_observer[0])
 	var dy: float = float(pos[1]) - float(_observer[1])
 	var dz: float = float(pos[2]) - float(_observer[2])
-	return Vector3(dx, dy, dz)
+	var dist := sqrt(dx * dx + dy * dy + dz * dz)
+	if dist <= PROXY_SHELL_M:
+		return [Vector3(dx, dy, dz), 1.0]
+	var k: float = PROXY_SHELL_M / dist
+	return [Vector3(dx * k, dy * k, dz * k), k]
 
 
 ## Baut alle gerenderten Koerper des aktuellen Systems auf.
@@ -180,9 +206,10 @@ func _build_bodies() -> void:
 		_add_body(so, kind, pos, radius_m)
 
 
-## Erzeugt einen einzigen massstabsgetreuen Koerper: Einheitskugel,
-## skaliert auf den wahren Katalog-Radius; optional Korona (Stern)
-## und Ringe (Planet).
+## Erzeugt einen Koerper: Einheitskugel an einem Root-Knoten, dessen
+## Scale den wahren Katalog-Radius (× Schalen-Faktor) traegt; optional
+## Korona (Stern) und Ringe (Planet) als Kind-Knoten in Radius-
+## relativen Einheiten.
 func _add_body(so: Dictionary, kind: String, pos: PackedFloat64Array, radius_m: float) -> void:
 	if radius_m <= 0.0:
 		return
@@ -191,19 +218,22 @@ func _add_body(so: Dictionary, kind: String, pos: PackedFloat64Array, radius_m: 
 	root.top_level = true
 	add_child(root)
 	var core := _make_body_sphere(kind, root, so)
-	core.scale = Vector3(radius_m, radius_m, radius_m)
 	# Korona (nur Stern mit corona_m > 0): additive Huehle um die Scheibe.
 	if kind == "star" and float(so.get("corona_m", 0.0)) > 0.0:
-		_add_corona(root, radius_m)
+		_add_corona(root)
 	# Ringe (nur Planet mit has_rings).
 	if kind == "planet" and bool(so.get("has_rings", false)):
-		_add_rings(root, radius_m)
-	root.global_position = _to_scene_position(pos)
+		_add_rings(root)
+	var projected := _project_body(pos)
+	root.global_position = projected[0]
+	var scale_m := radius_m * float(projected[1])
+	root.scale = Vector3(scale_m, scale_m, scale_m)
 	_bodies.append({
 		"root": root,
 		"spin_node": core,
 		"id": str(so.get("id", "")),
 		"pos_f64": pos,
+		"radius_m": radius_m,
 	})
 
 
@@ -241,8 +271,9 @@ func _make_body_sphere(kind: String, parent: Node3D, so: Dictionary) -> MeshInst
 	return mesh_instance
 
 
-## Korona-Huelle um den Stern (additiv; Scale = Radius * CORONA_SCALE).
-func _add_corona(parent: Node3D, radius_m: float) -> void:
+## Korona-Huelle um den Stern (additiv; Scale = CORONA_SCALE in Root-
+## Radius-Einheiten — die absolute Groesse traegt root.scale).
+func _add_corona(parent: Node3D) -> void:
 	var mesh := SphereMesh.new()
 	mesh.radius = 1.0
 	mesh.height = 2.0
@@ -261,13 +292,14 @@ func _add_corona(parent: Node3D, radius_m: float) -> void:
 	mesh_instance.mesh = mesh
 	mesh_instance.material_override = material
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh_instance.scale = Vector3.ONE * (radius_m * CORONA_SCALE)
+	mesh_instance.scale = Vector3.ONE * CORONA_SCALE
 	parent.add_child(mesh_instance)
 
 
-## Ring (Torus) um einen Planeten (nur bei has_rings); Einheits-Torus,
-## skaliert auf den Planeten-Radius (Aussenradius = RING_SCALE).
-func _add_rings(parent: Node3D, radius_m: float) -> void:
+## Ring (Torus) um einen Planeten (nur bei has_rings); Einheits-Torus
+## in Root-Radius-Einheiten (Aussenradius = RING_SCALE × Planetenradius
+## via root.scale).
+func _add_rings(parent: Node3D) -> void:
 	var mesh := TorusMesh.new()
 	mesh.inner_radius = 1.0
 	mesh.outer_radius = RING_SCALE
@@ -282,7 +314,6 @@ func _add_rings(parent: Node3D, radius_m: float) -> void:
 	mesh_instance.mesh = mesh
 	mesh_instance.material_override = material
 	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mesh_instance.scale = Vector3.ONE * radius_m
 	parent.add_child(mesh_instance)
 	mesh_instance.rotation_degrees = Vector3(RING_TILT_DEG, 0.0, 0.0)
 
