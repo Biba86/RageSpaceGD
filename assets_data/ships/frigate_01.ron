@@ -21,8 +21,13 @@
     angular_accel_rad_s2: 1.5,
     // Höchstgeschwindigkeit des Trägheitsdämpfers in m/s (wirkt ab Prompt 2.2).
     max_speed_m_s: 250.0,
-    // Trägheitsdämpfung als Faktor 0..1: 1.0 = reibungsfrei,
-    // 0.85 = sanfte Dämpfung der Geschwindigkeit ohne Schub.
+    // Trägheitsdämpfung als Faktor 0..1: wirkt seit v0.1.6.47 (Roadmap
+    // 6.8s) nur noch auf (a) die Winkelgeschwindigkeit (kontinuierliche
+    // Dämpfung) und (b) den expliziten Bremszustand ohne Schub:
+    // Bremsdekleration = inertia_damping × max_speed_m_s /
+    // BRAKE_STOP_SECONDS (2.5 s) — konstant, nicht exponentiell.
+    // 0.85 => 85 m/s², Stopp aus 250 m/s in ~2.9 s. Unter Schub wirkt
+    // weiterhin keine Lineardämpfung (seit 6.8p).
     inertia_damping: 0.85,
     // Powergrid-Erzeugung in MW (Versorgung der montierten Module).
     powergrid_mw: 20.0,

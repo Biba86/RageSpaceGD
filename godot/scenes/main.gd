@@ -127,6 +127,12 @@ const LOCALES := preload("res://scripts/locales.gd")
 
 ## Freelancer-Throttle: W/S/Joystick rampen `_throttle` in [-1, 1]
 ## (Einheiten pro Sekunde); X = Engine-Kill setzt sie sofort auf 0.
+## v0.1.6.47 (Roadmap 6.8s): Ohne Schub-Eingabe (beide Tasten los /
+## Stick in der Deadzone) faellt `_throttle` auf 0 zurueck — der
+## Server-Bremse-Zustand (Schub == 0, `physics::BRAKE_STOP_SECONDS`)
+## stoppt das Schiff dann aktiv. Ausnahme: Mausrad-Modus
+## (`wheel_controls_throttle`) setzt den Schub absolut — Bewahren dort
+## gewollt (siehe `_physics_frame`).
 const THROTTLE_RATE: float = 0.7
 
 ## Mausrad: Zoom-Staerke (m pro Kerbe, beide Kameramodi) bzw.
@@ -261,6 +267,7 @@ var asteroids: Dictionary = {}
 var wrecks: Dictionary = {}
 
 ## v0.5.4: Freelancer-Throttle in [-1, 1] (W/S/Joystick rampen, X = 0).
+## v0.1.6.47 (6.8s): Ohne Schub-Eingabe => 0 (Server-Bremse-Zustand).
 var _throttle: float = 0.0
 
 ## v0.5.4: Maus-Flug (Twin-Stick) aktiv? Dann steuert die Maus ueber das
@@ -330,6 +337,9 @@ func _ready() -> void:
 	$Hud.add_child(overview_panel)
 	overview_panel.setup(network)
 	overview_panel.visible = false
+	# v0.1.6.47 (Roadmap 6.8s): Warp-Ziel der Uebersicht an das zentrierte
+	# Warp-HUD reichen (Zeile "Warp zu: <Name>").
+	overview_panel.warp_requested.connect(_on_warp_requested)
 	# v0.1.6.25 (Roadmap 6.7): Tactical-Radar-Overlay — bewusst VOR den
 	# Brackets eingehaengt, damit die Ringe unter den Klammern liegen;
 	# Default AN (Toggle per "N"-Aktion hud_tactical, rebindingfaehig).
@@ -548,14 +558,27 @@ func _send_flight_input_if_connected(delta: float) -> void:
 	# --- Schub (Freelancer-Throttle; lokal: -Z vorwaerts). ---
 	# W/S rampen `_throttle` in [-1, 1]; der linke Joystick-Stick setzt
 	# den Vorschub waehrend des Ausschlags direkt analog (Twin-Stick)
-	# und schreibt den Wert zurueck (Throttle bleibt danach erhalten).
+	# und schreibt den Wert fuer diesen Frame zurueck.
+	# v0.1.6.47 (Roadmap 6.8s): Ohne jede Schub-Eingabe (beide Tasten
+	# los, Stick in der Deadzone — `get_axis_strength` wendet die
+	# Deadzone bereits an) => `_throttle = 0` — der Server-Bremse-
+	# Zustand (Schub == 0, `physics::BRAKE_STOP_SECONDS`) stoppt das
+	# Schiff dann aktiv statt es treiben zu lassen. Ausnahme: der
+	# Mausrad-Modus (`wheel_controls_throttle`) setzt den Schub absolut
+	# ueber das Mausrad — dessen Erhalten ist dort gewollt.
+	var thrust_input := false
 	if CONTROLS.is_action_pressed("throttle_up"):
 		_throttle = minf(_throttle + THROTTLE_RATE * delta, 1.0)
+		thrust_input = true
 	if CONTROLS.is_action_pressed("throttle_down"):
 		_throttle = maxf(_throttle - THROTTLE_RATE * delta, -1.0)
+		thrust_input = true
 	var joy_throttle := CONTROLS.get_axis_strength("joy_throttle")
 	if abs(joy_throttle) > 0.0:
 		_throttle = clampf(joy_throttle, -1.0, 1.0)
+		thrust_input = true
+	if not thrust_input and not bool(CONTROLS.get_option("wheel_controls_throttle")):
+		_throttle = 0.0
 	thrust.z -= _throttle
 
 	# --- Seitenschub/Hoehe (digital; +X steuerbord, +Y oben). ---
@@ -1445,11 +1468,13 @@ func _clear_ships() -> void:
 	_combat_status = ""
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
 	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
+	# v0.1.6.47 (6.8s): Warp-Zielzeile mitgeloescht.
 	_warp_status = ""
 	if warp_fx != null:
 		warp_fx.stop_effect()
 	if warp_hud != null:
 		warp_hud.feed("idle", 0.0, 0.0, 0.0)
+		warp_hud.set_target("")
 	# v0.1.6.39 (Roadmap 6.8l): Parallax-Lead zurueck auf 0 (die Schale
 	# steht wieder still, bis neue Snapshots eintreffen).
 	if starfield != null:
@@ -1602,6 +1627,15 @@ func _on_combat_result(success: bool, message: String) -> void:
 		_mining_active = false
 	if _ui_smoke:
 		print("[UI-SMOKE] combat_result_received ok=%s message=%s" % [success, message])
+
+
+## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel aus dem Uebersichts-Panel — setzt die
+## Ziel-Zeile des zentrierten Warp-HUD ("Warp zu: <Name>"). Wird bei jedem
+## neuen Warp-Wunsch ueberschrieben; geleert wird das Ziel beim Trennen
+## (Idle-Telemetrie schliesst das Panel, die Zeile ist dann nicht sichtbar).
+func _on_warp_requested(target_name: String) -> void:
+	if warp_hud != null:
+		warp_hud.set_target(target_name)
 
 
 ## Serverantwort auf Warp-/Align-Befehle (Bridge-Signal warp_result_received;

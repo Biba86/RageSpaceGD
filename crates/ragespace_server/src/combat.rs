@@ -502,8 +502,9 @@ impl CombatWorld {
     /// Schale klebt im selben Frame (6.8l) — ohne Welt-Objekte in
     /// Reichweite gibt es beim Fliegen keinen visuellen Bezugspunkt;
     /// die relativierten Landmarken-Positionen (6.8i) strömen sichtbar
-    /// vorbei. Produktion setzt
-    /// [`crate::net::ServerRunConfig::start_world`] auf `Landmarks`.
+    /// vorbei. Produktion nutzt die Variante seit v0.1.6.47
+    /// (Roadmap 6.8s) nicht mehr als Default (`Empty` — die
+    /// Stationswelt trägt die Bezugspunkte); sie bleibt Option.
     #[must_use]
     pub fn with_start_landmarks(catalog: &GameCatalog) -> Self {
         let mut world = Self::new();
@@ -606,6 +607,53 @@ impl CombatWorld {
     /// IDs sind ein No-op (Wracks bleiben als Welt-Objekte stehen).
     pub fn remove_ship(&mut self, entity_id: EntityId) {
         self.ships.remove(&entity_id);
+    }
+
+    /// v0.1.6.47 (Roadmap 6.8s): Wendet Kollisions-Schaden eines
+    /// Welt-Objekts an (`damage` aus [`resolve_ship_collisions`],
+    /// bereits pro Schiff aggregiert; aufgerufen in Schritt 4b-ter von
+    /// `crate::net`). Unbekannte oder bereits zerstörte Schiffe und
+    /// `damage <= 0.0` sind No-ops. Sinkt der Rumpf auf 0, wird das
+    /// Schiff GENAU wie bei [`CombatWorld::fire_weapons`] zerstört:
+    /// ein Wrack spawnt an `position` (der Kollisionsort nach
+    /// Push-out), das Schiff verlässt die Kampfschaden-Welt und seine
+    /// ID wird über [`CombatWorld::take_destroyed_ships`] an
+    /// `crate::net` gemeldet (dort räumt die 4c-Drain-Physik auf).
+    pub fn apply_collision_damage(
+        &mut self,
+        entity_id: EntityId,
+        damage: f32,
+        position: DVec3,
+        catalog: &GameCatalog,
+    ) {
+        if damage <= 0.0 {
+            return;
+        }
+        let alive = self
+            .ships
+            .get(&entity_id)
+            .is_some_and(|ship| !ship.damage.is_destroyed());
+        if !alive {
+            return;
+        }
+        let destroyed = {
+            let Some(ship) = self.ships.get_mut(&entity_id) else {
+                return;
+            };
+            apply_damage(&mut ship.damage, damage).destroyed
+        };
+        if destroyed {
+            // Wrack mit den IDs aller montierten Module als Loot
+            // spawnen; das Schiff verlässt die Kampfschaden-Welt und
+            // wird über take_destroyed_ships an crate::net gemeldet.
+            let (contents, wreck_zone) = match self.ships.get(&entity_id) {
+                Some(ship) => (fitting_module_ids(&ship.fitting), ship.zone.clone()),
+                None => (Vec::new(), ZoneLocation::start_zone()),
+            };
+            self.spawn_wreck(position, contents, wreck_zone, catalog);
+            self.ships.remove(&entity_id);
+            self.pending_removals.push(entity_id);
+        }
     }
 
     /// Setzt das Fitting eines Schiffes — aufrufbar nach gültiger
@@ -1663,6 +1711,50 @@ mod tests {
         assert_eq!(world.lock_target(SCHUTZE, ZIEL), Ok(()));
         let asteroid_id = world.asteroid_snapshots()[0].entity_id;
         assert_eq!(world.lock_target(SCHUTZE, asteroid_id), Ok(()));
+    }
+
+    /// v0.1.6.47 (Roadmap 6.8s): Kollisions-Schaden zerstört das
+    /// Schiff — Wrack spawnt am Kollisionsort (nach Push-out), die
+    /// Modul-IDs werden als Loot abgelegt und `take_destroyed_ships`
+    /// meldet die ID (derselbe Aufräum-Pfad wie
+    /// [`CombatWorld::fire_weapons`]).
+    #[test]
+    fn kollisions_schaden_zerstoert_schiff_und_spawnnt_wrack() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::new();
+        world.ensure_ship(SCHUTZE, &template);
+        world.set_fitting(SCHUTZE, drei_laser());
+        // Volllast-Treffer: 250 m/s Anpressen × 2 Schaden/(m/s) = 500 —
+        // reicht nicht an die 1800 EHP der Fregatte heran.
+        world.apply_collision_damage(SCHUTZE, 500.0, DVec3::new(10.0, 0.0, 0.0), &catalog);
+        assert_eq!(world.ship_count(), 1);
+        assert_eq!(world.wreck_count(), 0);
+        // Tödlicher Treffer: der Rumpf-Kollaps zerstört — Wrack am
+        // Kollisionsort, Modul-Loot, Entfernungs-Meldung.
+        world.apply_collision_damage(SCHUTZE, 10_000.0, DVec3::new(10.0, 0.0, 0.0), &catalog);
+        assert_eq!(world.ship_count(), 0);
+        assert_eq!(world.take_destroyed_ships(), vec![SCHUTZE]);
+        assert_eq!(world.wreck_count(), 1);
+        let wrecks = world.wreck_snapshots();
+        assert_eq!(wrecks[0].position_m_f64, [10.0, 0.0, 0.0]);
+        assert_eq!(wrecks[0].contents, vec!["laser_01".to_string(); 3]);
+    }
+
+    /// v0.1.6.47 (Roadmap 6.8s): No-op-Fälle — `damage <= 0.0` und
+    /// unbekannte Schiffe ändern nichts (kein Wrack, keine Meldung).
+    #[test]
+    fn kollisions_schaden_no_ops() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::new();
+        world.ensure_ship(SCHUTZE, &template);
+        world.apply_collision_damage(SCHUTZE, 0.0, DVec3::ZERO, &catalog);
+        world.apply_collision_damage(SCHUTZE, -5.0, DVec3::ZERO, &catalog);
+        world.apply_collision_damage(999, 500.0, DVec3::ZERO, &catalog);
+        assert_eq!(world.ship_count(), 1);
+        assert_eq!(world.wreck_count(), 0);
+        assert!(world.take_destroyed_ships().is_empty());
     }
 
     /// ROADMAP-Szenario (Prompt 4.2): „Schiff A zerstört Schiff B —

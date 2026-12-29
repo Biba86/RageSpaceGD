@@ -393,12 +393,14 @@ fn load_config(
         warp_mode,
         // v0.1.6.24 (User-Bugliste 6): Produktion startete OHNE das
         // Default-Asteroidenfeld (leere Kampfschaden-Welt). v0.1.6.40
-        // (Roadmap 6.8m): Produktion startet mit den Motion-Cue-
-        // Landmarken (12 Asteroiden in zwei Schalen um den Nullort) —
-        // im schiff-zentrierten Frame (6.8i) sind sie die einzigen
-        // visuellen Bezugspunkte beim Fliegen. Die Integrationstests
-        // pinnen `StartWorldContent::DefaultField` (Bestandsverhalten).
-        start_world: StartWorldContent::Landmarks,
+        // (Roadmap 6.8m): Produktion startete mit den Motion-Cue-
+        // Landmarken; v0.1.6.47 (Roadmap 6.8s): Produktion startet
+        // wieder `Empty` — die Stationswelt (Strukturen-Renderer,
+        // Andock-Navi) trägt die visuellen Bezugspunkte beim Fliegen,
+        // der Spawn bleibt am Stations-Anker verankert (siehe
+        // `crate::net` Connect-Handler). Die Integrationstests pinnen
+        // `StartWorldContent::DefaultField` (Bestandsverhalten).
+        start_world: StartWorldContent::Empty,
     })
 }
 

@@ -1,10 +1,14 @@
 extends Control
-## Warp-HUD (Roadmap 6.8c, v0.1.6.28): Top-Center-Panel waehrend des
-## server-authoritaeren Timed-Warps mit Phasen-Name (5 aktive Phasen), aktuellem
-## Tempo (format_utils.format_speed), Restdistanz (format_utils.format_distance)
-## und Fortschritts-Balken. Exakt dasselbe Muster wie tactical_overlay.gd (6.7):
-## Control + _draw, Full-Rect-Anker im Hud-CanvasLayer, MOUSE_FILTER_IGNORE;
-## Datenquelle ist warp_telemetry_received (main.gd fuehrt feed() pro Snapshot).
+## Warp-HUD (Roadmap 6.8c, v0.1.6.28): Panel waehrend des
+## server-authoritaeren Timed-Warps mit Phasen-Name (5 aktive Phasen), Warp-
+## Ziel-Zeile (v0.1.6.47, Roadmap 6.8s), aktuellem Tempo
+## (format_utils.format_speed), Restdistanz (format_utils.format_distance)
+## und Fortschritts-Balken. Seit v0.1.6.47 (6.8s) MITTE-zentriert (statt
+## Top-Center) — das Panel liegt waehrend des Warps im Blickfeld. Exakt
+## dasselbe Muster wie tactical_overlay.gd (6.7): Control + _draw,
+## Full-Rect-Anker im Hud-CanvasLayer, MOUSE_FILTER_IGNORE; Datenquelle ist
+## warp_telemetry_received (main.gd fuehrt feed() pro Snapshot) + das Warp-
+## Ziel via set_target() (overview_panel.warp_requested -> main.gd).
 ##
 ## Anti-Flicker: Tempo/Distanz werden quantisiert (50 m/s bzw. 50-m/5-km-Stufen,
 ## siehe _quantize_*), und queue_redraw() feuert nur, wenn sich Phase,
@@ -44,10 +48,11 @@ const COLOR_TEXT := Color(0.80, 0.88, 0.95, 0.95)
 const COLOR_BAR_BG := Color(0.10, 0.16, 0.22, 0.85)
 const COLOR_BAR_FILL := Color(0.35, 0.95, 1.00, 0.90)
 
-## Panel-Layout (px): oben zentriert, feste Breite/Hoehe, innerer Rand.
+## Panel-Layout (px): mittig zentriert (v0.1.6.47, 6.8s — vorher Top-Center
+## mit PANEL_TOP = 16), feste Breite/Hoehe, innerer Rand. Hoehe 90 statt 84:
+## zusaetzliche Ziel-Zeile ("Warp zu: <Name>") zwischen Phase und Values.
 const PANEL_WIDTH := 380.0
-const PANEL_HEIGHT := 84.0
-const PANEL_TOP := 16.0
+const PANEL_HEIGHT := 90.0
 const PANEL_PAD := 12.0
 
 ## Fontgroessen (px) fuer die Phasen-(gross) und Value-(klein)-Zeile.
@@ -70,6 +75,9 @@ var _phase := ""
 var _speed_mps := 0.0
 var _remaining_m := 0.0
 var _progress := 0.0
+## Warp-Ziel-Name (v0.1.6.47, 6.8s) — via set_target() gesetzt (Uebersichts-
+## Panel: overview_panel.warp_requested -> main.gd); leer = keine Ziel-Zeile.
+var _target_label := ""
 ## Quantisierte Signatur des zuletzt gezeichneten Zustands — Redraw nur bei
 ## Aenderung.
 var _last_sig := ""
@@ -104,11 +112,24 @@ func feed(phase: String, speed_mps: float, remaining_m: float, progress: float) 
 		queue_redraw()
 
 
-## Redraw-Gate-Signatur: Phase + quantisiertes Tempo + quantisierte Distanz +
-## Fortschritt (Prozent). Pure Funktion (Selbst-Test).
+## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel-Name setzen ("Warp zu: <Name>").
+## main.gd leitet das aus overview_panel.warp_requested weiter; leer =>
+## keine Ziel-Zeile. Der Name ist Teil der Redraw-Signatur, damit ein
+## Zielwechsel auch ohne Telemetrie-Aenderung sichtbar wird.
+func set_target(target_name: String) -> void:
+	_target_label = target_name
+	var sig := _signature()
+	if sig != _last_sig:
+		_last_sig = sig
+		queue_redraw()
+
+
+## Redraw-Gate-Signatur: Phase + Warp-Ziel + quantisiertes Tempo +
+## quantisierte Distanz + Fortschritt (Prozent). Pure Funktion (Selbst-Test).
 func _signature() -> String:
-	return "%s|%d|%d|%d" % [
+	return "%s|%s|%d|%d|%d" % [
 		_phase,
+		_target_label,
 		int(round(_quantize_speed(_speed_mps))),
 		int(round(_quantize_distance(_remaining_m))),
 		int(round(clampf(_progress, 0.0, 1.0) * float(PROGRESS_STEPS))),
@@ -137,9 +158,10 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	if font == null:
 		return
-	# Top-Center-Panel (Grund + Rahmen).
+	# MITTE-zentriertes Panel (v0.1.6.47, 6.8s — vorher Top-Center PANEL_TOP;
+	# Grund + Rahmen).
 	var panel_x := (size.x - PANEL_WIDTH) * 0.5
-	var panel_y := PANEL_TOP
+	var panel_y := (size.y - PANEL_HEIGHT) * 0.5
 	var panel := Rect2(panel_x, panel_y, PANEL_WIDTH, PANEL_HEIGHT)
 	draw_rect(panel, COLOR_PANEL, true)
 	draw_rect(panel, COLOR_BORDER, false, 1.5)
@@ -148,13 +170,22 @@ func _draw() -> void:
 	var phase_label: String = LOCALES.t(PHASE_KEYS[_phase])
 	draw_string(font, Vector2(panel_x + PANEL_PAD, panel_y + PANEL_PAD), phase_label,
 			HORIZONTAL_ALIGNMENT_LEFT, text_w, FONT_PHASE, COLOR_PHASE)
-	# (2) Tempo + Restdistanz (format_utils-Logik 6.6/6.7 — keine zweite
+	# (2) Warp-Ziel (v0.1.6.47, 6.8s): "Warp zu: <Name>" — nur wenn ein Ziel
+	# gesetzt ist (overview_panel.warp_requested -> main.gd -> set_target).
+	# Der Zeilen-Slot bleibt immer reserviert (feste Positionen der Folge-
+	# Zeilen => kein Layout-Sprung beim ersten Ziel).
+	if _target_label != "":
+		var target_y := panel_y + PANEL_PAD + FONT_PHASE + 6.0
+		var target_line: String = LOCALES.t("hud.warp.target", [_target_label])
+		draw_string(font, Vector2(panel_x + PANEL_PAD, target_y), target_line,
+				HORIZONTAL_ALIGNMENT_LEFT, text_w, FONT_VALUE, COLOR_TEXT)
+	# (3) Tempo + Restdistanz (format_utils-Logik 6.6/6.7 — keine zweite
 	# Formatierung), quantisiert (Anti-Flicker).
-	var value_y := panel_y + PANEL_PAD + FONT_PHASE + 6.0
+	var value_y := panel_y + PANEL_PAD + FONT_PHASE + 6.0 + FONT_VALUE + 4.0
 	var value_line := FORMAT_UTILS.format_speed(_quantize_speed(_speed_mps)) + "   |   " + FORMAT_UTILS.format_distance(_quantize_distance(_remaining_m))
 	draw_string(font, Vector2(panel_x + PANEL_PAD, value_y), value_line,
 			HORIZONTAL_ALIGNMENT_LEFT, text_w, FONT_VALUE, COLOR_TEXT)
-	# (3) Fortschritts-Balken (Grund + Fuellung, Fortschritt auf [0, 1] geklemmt).
+	# (4) Fortschritts-Balken (Grund + Fuellung, Fortschritt auf [0, 1] geklemmt).
 	var bar_y := value_y + FONT_VALUE + BAR_GAP
 	draw_rect(Rect2(panel_x + PANEL_PAD, bar_y, text_w, BAR_HEIGHT), COLOR_BAR_BG, true)
 	var fill_w := clampf(_progress, 0.0, 1.0) * text_w

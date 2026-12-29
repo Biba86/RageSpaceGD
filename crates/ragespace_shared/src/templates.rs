@@ -120,7 +120,11 @@ pub struct ShipTemplate {
     pub max_speed_m_s: f32,
     /// Trägheitsdämpfung als Faktor (1.0 = reibungsfrei, kleiner = stärker).
     /// Wirkt kontinuierlich auf die Winkelgeschwindigkeit; die Linear-
-    /// geschwindigkeit wird nur OHNE Schub gedämpft (s. `step_ship_physics`).
+    /// geschwindigkeit ist davon entkoppert (v0.1.6.47, Roadmap 6.8s):
+    /// ohne Schub bremst der explizite Bremszustand mit konstanter
+    /// Verzögerung `damping * max_speed_m_s / BRAKE_STOP_SECONDS`
+    /// (s. `step_ship_physics`), unter Schub gibt es keine
+    /// Lineardämpfung.
     pub inertia_damping: f32,
     /// Powergrid-Erzeugung in MW.
     pub powergrid_mw: f32,

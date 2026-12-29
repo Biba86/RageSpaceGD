@@ -1,6 +1,10 @@
-; Engine-Konfiguration fuer das RageSpace-Testprojekt (Schritt 3.1, v0.3.0).
-; Die GDExtension-Klasse NetworkNode wird ueber ragespace.gdextension
-; (Cargo-Target unter ../target) geladen.
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
 
 config_version=5
 

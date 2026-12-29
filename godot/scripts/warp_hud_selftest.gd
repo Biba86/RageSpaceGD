@@ -15,7 +15,10 @@ extends RefCounted
 ## (Anti-Flicker), (3) Pure Funktionen _quantize_speed/_quantize_distance:
 ## 0/Stufen/monoton/negativ-sicher, (4) Locale-Vertrag: jeder Phasen-
 ## Schluessel loest auf (t(key) != key — siehe locales.gd-Rueckfall),
-## (5) geschlossenes Panel: "idle" ist keine gezeichnete Phase.
+## (5) geschlossenes Panel: "idle" ist keine gezeichnete Phase,
+## (6) Warp-Ziel (v0.1.6.47, 6.8s): set_target() merkt sich den Namen, die
+## Signatur reagiert darauf, und der Locale-Schluessel hud.warp.target
+## loest auf und formatiert den Namen.
 ##
 ## Kein `class_name` (headless-freundlich).
 
@@ -67,6 +70,18 @@ func run() -> int:
 	# PHASE_KEYS) — main.gd fuehrt idle/done, _draw bleibt dann leer.
 	_hud.feed("idle", 0.0, 0.0, 0.0)
 	errors += _check(not _hud.PHASE_KEYS.has(_hud._phase), "WARP: idle-Phase nicht in PHASE_KEYS (Panel bleibt zu)")
+	# (6) Warp-Ziel (v0.1.6.47, 6.8s): frische Instanz ohne Ziel; set_target
+	# merkt sich den Namen und die Signatur reagiert darauf (Redraw-Gate).
+	errors += _check(_hud._target_label == "", "WARP: frische Instanz hat kein Warp-Ziel")
+	_hud.feed("cruising", 12000.0, 50000.0, 0.4)
+	var sig_without_target: String = _hud._signature()
+	_hud.set_target("Sol Alpha")
+	errors += _check(_hud._target_label == "Sol Alpha", "WARP: set_target() merkt sich den Namen")
+	errors += _check(_hud._signature() != sig_without_target, "WARP: Signatur aendert sich mit dem Warp-Ziel")
+	# Locale-Vertrag: Schluessel loest auf und %s-Formatierung nimmt den Namen an.
+	var target_key := "hud.warp.target"
+	errors += _check(_hud.LOCALES.t(target_key) != target_key, "WARP: Locale-Schluessel %s loest auf" % target_key)
+	errors += _check(_hud.LOCALES.t(target_key, ["Sol Alpha"]).contains("Sol Alpha"), "WARP: Ziel-Zeile formatiert den Namen")
 	print("[WARP-SELFTEST] Fehler: %d" % errors)
 	return errors
 

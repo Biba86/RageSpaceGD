@@ -33,11 +33,13 @@
 //!    `a = F / mass_kg`, Geschwindigkeit semi-implizit integrating,
 //! 4. Trägheitsdämpfer: `angular_velocity` wird **kontinuierlich**
 //!    gedämpft (Faktor `1 - inertia_damping * dt`, abgesichert auf
-//!    `>= 0`); die Lineargeschwindigkeit wird dagegen nur **ohne
-//!    Schub** gedämpft (v0.1.6.43, Roadmap 6.8p) — mit Schub
-//!    beschleunigt das Schiff bis zum strikten Limit
-//!    `max_speed_m_s` (sonst würde der Dämpfer die Endgeschwindigkeit
-//!    auf `a / inertia_damping` begrenzen: ~5,9 m/s statt 250 m/s),
+//!    `>= 0`); die Lineargeschwindigkeit ist davon entkoppert
+//!    (v0.1.6.47, Roadmap 6.8s) — mit Schub bleibt sie ungedämpft
+//!    (Beschleunigung bis zum strikten Limit `max_speed_m_s`,
+//!    v0.1.6.43 / Roadmap 6.8p), **ohne Schub** greift der explizite
+//!    Bremszustand mit konstanter Verzögerung aus [`BRAKE_STOP_SECONDS`]
+//!    gegen Stillstand (vorher exponentielle Dämpfung, die immer
+//!    schwächer bremste, je langsamer das Schiff wurde),
 //! 5. Geschwindigkeitslimit `max_speed_m_s * speed_multiplier` strikt
 //!    einhalten (`clamp_length_max`) — der Multiplikator stammt aus der
 //!    Cruise-Engine (v0.1.5.6, Prompt 5.7),
@@ -65,7 +67,9 @@ use crate::templates::ShipTemplate;
 pub struct FlightInput {
     /// Lokaler Schubvektor: `z = -1` fährt vorwärts (Bug Richtung
     /// `-Z`), `x = +1` beschleunigt nach Steuerbord, `y = +1` nach
-    /// oben.
+    /// oben. Throttle-Semantik (v0.1.6.47, Roadmap 6.8s): eine
+    /// Komponenten-Null bedeutet exakt „kein Schub" — danach greift
+    /// der explizite Bremszustand in [`step_ship_physics`].
     pub thrust: Vec3,
     /// Lokaler Rotations-Input: `x` = Pitch, `y` = Yaw, `z` = Roll
     /// (Right-Hand-Regel um die jeweilige lokale Achse).
@@ -159,14 +163,20 @@ pub fn step_ship_physics(
 
     // 4) Trägheitsdämpfer: Die Winkelgeschwindigkeit wird kontinuierlich
     //    gedämpft (nach Input-Stopp muss sie abbauen). Die Linear-
-    //    geschwindigkeit dagegen wird NUR ohne Schub gedämpft
-    //    (v0.1.6.43, Roadmap 6.8p): Wirke der Dämpfer auch unter Schub,
-    //    begrenzt er die Endgeschwindigkeit auf a / inertia_damping
-    //    (~5,9 m/s bei der Fregatte) — das strikte Limit aus Schritt 5
-    //    (`max_speed_m_s` = 250 m/s) würde nie erreicht. Ohne Schub
-    //    bremst der Dämpfer weiterhin sanft ab.
+    //    geschwindigkeit ist davon entkoppert (v0.1.6.47, Roadmap
+    //    6.8s): Unter Schub wirkt KEINE Lineardämpfung mehr (v0.1.6.43,
+    //    Roadmap 6.8p — der Dämpfer würde sonst die Endgeschwindigkeit
+    //    auf a / inertia_damping ~5,9 m/s begrenzen statt des Limits
+    //    `max_speed_m_s` = 250 m/s); ohne Schub greift der explizite
+    //    Bremszustand mit KONSTANTER Verzögerung (move_towards-Null) —
+    //    die vorherige exponentielle Dämpfung wurde immer schwächer,
+    //    je langsamer das Schiff wurde.
     if thrust == Vec3::ZERO {
-        state.velocity *= damping;
+        let brake_deceleration_mps2 =
+            template.inertia_damping * template.max_speed_m_s / BRAKE_STOP_SECONDS;
+        state.velocity = state
+            .velocity
+            .move_towards(Vec3::ZERO, brake_deceleration_mps2 * dt);
     }
 
     // 5) Geschwindigkeitslimit strikt einhalten — mit Cruise-Boost
@@ -234,6 +244,14 @@ pub const CRUISE_DISCHARGE_DELAY_S: f32 = 2.0;
 
 /// `max_speed_m_s`-Multiplikator, solange [`CruisePhase::Active`] ist.
 pub const CRUISE_SPEED_MULTIPLIER: f32 = 1.5;
+
+/// Brems-Zeit in Sekunden für den expliziten Bremszustand (v0.1.6.47,
+/// Roadmap 6.8s): Ohne Schub bremst das Schiff mit der konstanten
+/// Verzögerung `inertia_damping * max_speed_m_s / BRAKE_STOP_SECONDS`
+/// (Fregatte: 0,85 · 250 / 2,5 = 85 m/s² — Stillstand aus 250 m/s in
+/// ~2,9 s). Vorher dämpfte die Trägheit exponentiell (immer schwächer,
+/// je langsamer das Schiff wurde — „bremst nicht mehr ohne Schub").
+pub const BRAKE_STOP_SECONDS: f32 = 2.5;
 
 /// Serverautoriteter Cruise-Zustand pro Schiff (v0.1.5.6, Prompt 5.7).
 ///
@@ -516,10 +534,15 @@ mod tests {
     }
 
     #[test]
-    fn traegheitsdaempfer_bremst_ohne_schub_ab() {
+    fn bremszustand_bremst_ohne_schub_mit_konstanter_verzoegerung_ab() {
         let tpl = frigate();
         let mut state = ShipPhysicsState::new();
-        // Start mit 10 m/s Richtung -Z, danach kein Input mehr.
+        // Start mit 10 m/s Richtung -Z, danach kein Input mehr: der
+        // explizite Bremszustand (v0.1.6.47, Roadmap 6.8s) bremst mit
+        // KONSTANTER Verzögerung `inertia_damping * max_speed_m_s /
+        // BRAKE_STOP_SECONDS` (Fregatte: 85 m/s²) gegen Stillstand —
+        // nicht mehr die exponentielle Trägheitsdämpfung, die immer
+        // schwächer bremste, je langsamer das Schiff wurde.
         state.velocity = Vec3::new(0.0, 0.0, -10.0);
         let input = FlightInput::default();
 
@@ -529,23 +552,82 @@ mod tests {
             let speed = state.velocity.length();
             assert!(
                 speed <= previous_speed + 1e-9,
-                "Dämpfung muss monoton bremsen, war {previous_speed} -> {speed}"
+                "Bremszustand muss monoton bremsen, war {previous_speed} -> {speed}"
             );
             previous_speed = speed;
         }
 
-        // Theoretische Restgeschwindigkeit nach 10 s:
-        // 10 * (1 - 0.85/30)^300 ≈ 0.002 m/s — praktisch Stillstand.
-        assert!(
-            state.velocity.length() < 0.1,
-            "Dämpfer muss nach 10 s nahezu Stillstand erzeugt haben, war {:?}",
+        // Konstante Verzögerung: 10 m/s / 85 m/s² ≈ 0,12 s ≈ 4 Ticks
+        // bis zum Stillstand — nach 10 s ist exakt Null erreicht
+        // (move_towards klemmt auf den Zielvektor).
+        assert_eq!(
+            state.velocity.length(),
+            0.0,
+            "Bremszustand muss exakten Stillstand erreichen, war {:?}",
             state.velocity
         );
-        // Während des Ausbremsens fließt das Schiff weiter in -Z
-        // (Strecke ~11,8 m), die Querachsen bleiben exakt bei Null.
+        // Bremsstrecke ≈ v²/(2a) ≈ 0,59 m (die exponentielle Dämpfung
+        // schaffte ~11,8 m): das Schiff fließt weiter in -Z, die
+        // Querachsen bleiben exakt bei Null.
         assert_eq!(state.position.x, 0.0);
         assert_eq!(state.position.y, 0.0);
-        assert!(state.position.z < -10.0);
+        assert!(
+            state.position.z < 0.0 && state.position.z > -2.0,
+            "Bremsstrecke ~0,59 m erwartet, war {}",
+            state.position.z
+        );
+    }
+
+    #[test]
+    fn unter_volllast_wird_linear_nicht_gebremst() {
+        // v0.1.6.43/v0.1.6.45 (Roadmap 6.8p/q, Nutzerwunsch) bleibt
+        // gepinnt: Unter Schub wirkt KEINE Lineardämpfung — die
+        // Fregatte beschleunigt ungebremst auf ~150 m/s in 3 s
+        // (a = 50 m/s²). v0.1.6.47 (Roadmap 6.8s) ersetzt nur den
+        // Zweig OHNE Schub (expliziter Bremszustand); der Schub-Zweig
+        // bleibt unverändert.
+        let tpl = frigate();
+        let mut state = ShipPhysicsState::new();
+        let input = FlightInput {
+            thrust: Vec3::new(0.0, 0.0, -1.0),
+            rotation: Vec3::ZERO,
+        };
+        for _ in 0..90 {
+            step_ship_physics(&mut state, &tpl, &input, DT, 1.0);
+        }
+        assert!(
+            (state.velocity.z.abs() - 150.0).abs() < 1.0,
+            "Volllast 3 s ungebremst: v muss ~150 m/s sein, war {}",
+            state.velocity.z.abs()
+        );
+    }
+
+    #[test]
+    fn bremsen_stoppt_aus_hoechster_geschwindigkeit_in_kurzer_zeit() {
+        // Brems-Test aus der Höchstgeschwindigkeit: 250 m/s (Limit der
+        // Fregatte) erreichen Stillstand in v/a = 250/85 ≈ 2,94 s —
+        // planbar und exakt null, wie es die alte exponentielle
+        // Dämpfung (asymptotisch, „praktischer" Stillstand erst nach
+        // vielen Sekunden) nie konnte.
+        let tpl = frigate();
+        let mut state = ShipPhysicsState::new();
+        state.velocity = Vec3::new(0.0, 0.0, -tpl.max_speed_m_s);
+        let input = FlightInput::default();
+
+        let mut ticks_to_stop: Option<u32> = None;
+        for tick in 1..=600 {
+            step_ship_physics(&mut state, &tpl, &input, DT, 1.0);
+            if state.velocity.length() == 0.0 {
+                ticks_to_stop = Some(tick);
+                break;
+            }
+        }
+        let ticks = ticks_to_stop.expect("250 m/s müssen innerhalb von 20 s bremsen");
+        // 250 m/s / 85 m/s² ≈ 2,94 s ≈ 88 Ticks; Toleranzfenster.
+        assert!(
+            (60..=120).contains(&ticks),
+            "Bremsung aus Limit-Tempo erwartet in ~88 Ticks (2,9 s), war {ticks}"
+        );
     }
 
     #[test]

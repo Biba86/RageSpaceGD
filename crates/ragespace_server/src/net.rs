@@ -115,9 +115,9 @@ use renet_netcode::{NetcodeServerTransport, ServerAuthentication, ServerConfig};
 use tracing::{debug, error, info, warn};
 
 use ragespace_shared::{
-    decode, encode, step_ship_physics, validate_fitting, ClientMessage, EntityId, FlightInput,
-    GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, TargetRef, WarpTelemetryPhase,
-    ZoneKind, DEEP_SPACE_GRID_ID, PROTOCOL_ID,
+    decode, encode, resolve_ship_collisions, step_ship_physics, validate_fitting, ClientMessage,
+    EntityId, FlightInput, GameCatalog, ServerMessage, ShipPhysicsState, ShipTemplate, TargetRef,
+    WarpTelemetryPhase, ZoneKind, DEEP_SPACE_GRID_ID, PROTOCOL_ID,
 };
 
 use ragespace_shared::locales::LocaleCatalog;
@@ -156,8 +156,10 @@ pub const DEFAULT_SHIP_ID: &str = "frigate_01";
 /// v0.1.6.40 (Roadmap 6.8m): Inhalt der Kampfschaden-Welt beim
 /// Server-Start (siehe [`ServerRunConfig::start_world`]). Ersetzt das
 /// Boolean [`ServerRunConfig::default_asteroid_field`] (v0.1.6.24,
-/// User-Bugliste 6), weil die Produktion seit 6.8m nicht mehr leer
-/// startet, sondern Motion-Cue-Landmarken.
+/// User-Bugliste 6). v0.1.6.47 (Roadmap 6.8s): Produktion startet
+/// wieder `Empty` — die Stationswelt (Strukturen-Renderer, Andock-
+/// Nav) trägt die visuellen Bezugspunkte; die Landmarken-Schale
+/// bleibt als Option verfügbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StartWorldContent {
     /// Leere Kampfschaden-Welt ([`CombatWorld::new`]) — kein Welt-Inhalt.
@@ -169,9 +171,10 @@ pub enum StartWorldContent {
     DefaultField,
     /// Motion-Cue-Landmarken ([`CombatWorld::with_start_landmarks`]):
     /// 12 Asteroiden in zwei Schalen (800 m / 3 km, 3D-verteilt) um den
-    /// Nullort — Produktion seit v0.1.6.40 (Roadmap 6.8m): im schiff-
+    /// Nullort — Option seit v0.1.6.40 (Roadmap 6.8m): im schiff-
     /// zentrierten Frame (6.8i) strömen ihre relativierten Positionen
-    /// beim Fliegen sichtbar vorbei.
+    /// beim Fliegen sichtbar vorbei. Produktion nutzt sie seit
+    /// v0.1.6.47 (Roadmap 6.8s) nicht mehr als Default.
     Landmarks,
 }
 
@@ -407,10 +410,11 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
     // HP-Kaskade (Schild -> Panzerung -> Rumpf) und Wrack-/Loot-
     // Container. Die Damage-Autorität ist ausschließlich `apply_damage`
-    // (ragespace_shared::combat). v0.1.6.40 (Roadmap 6.8m): Der Welt-
-    // Inhalt kommt aus `cfg.start_world` — Produktion spawnnt die
-    // Motion-Cue-Landmarken, die Integrationstests pinnen das
-    // Default-Asteroidenfeld ein.
+    // (ragespace_shared::combat). v0.1.6.47 (Roadmap 6.8s): Der Welt-
+    // Inhalt kommt aus `cfg.start_world` — Produktion startet `Empty`
+    // (die Stationswelt trägt die Bezugspunkte), die
+    // Integrationstests pinnen `StartWorldContent::DefaultField`
+    // (Bestandsverhalten) ein.
     let mut combat = match cfg.start_world {
         StartWorldContent::Empty => CombatWorld::new(),
         StartWorldContent::DefaultField => CombatWorld::with_default_asteroid_field(&cfg.catalog),
@@ -488,11 +492,17 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     // die Effective-Masse gesetzt.
                     let mut state = ShipPhysicsState::new();
                     // v0.1.6.42 (Roadmap 6.8o): Spawn-Versatz — die
-                    // Startwelt (Landmarken) verankert Schiff UND
-                    // Landmarken bei `start_world::spawn_position_m`
-                    // (~3 km neben der Raumstation); ohne Stations-Anker
-                    // (Test-Kataloge, leeres Feld) bleibt der Nullort.
-                    if matches!(cfg.start_world, StartWorldContent::Landmarks) {
+                    // Startwelt verankert Schiff UND Landmarken bei
+                    // `start_world::spawn_position_m` (~3 km neben der
+                    // Raumstation); ohne Stations-Anker (Test-Kataloge,
+                    // leeres Feld) bleibt der Nullort. v0.1.6.47
+                    // (Roadmap 6.8s): Auch die `Empty`-Startwelt verankert
+                    // am Station-Anker — das Schiff startet unabhängig vom
+                    // Welt-Inhalt neben der Raumstation.
+                    if matches!(
+                        cfg.start_world,
+                        StartWorldContent::Empty | StartWorldContent::Landmarks
+                    ) {
                         if let Some(spawn_m) = crate::start_world::spawn_position_m(&cfg.catalog) {
                             state.position = spawn_m;
                         }
@@ -698,6 +708,48 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         }
         for client_id in finished_warps {
             warp_runtimes.remove(&client_id);
+        }
+
+        // 4b-ter) v0.1.6.47 (Roadmap 6.8s): Kollision Schiff ↔
+        //         Welt-Objekt — das Schiff ist eine Kugel, die Objekte
+        //         tragen ihre Standoff-Radien (dieselbe Exklusions-
+        //         Geometrie wie Warp-Dropout und Grid-Annäherung;
+        //         Sterne sind bewusst keine Hindernisse — siehe
+        //         `resolve_ship_collisions`). Push-out/Slide werden
+        //         direkt in den Physik-Zustand geschrieben; der Schaden
+        //         geht in die Kampfschaden-Welt (Zerstörung → Wrack +
+        //         Entfernung über die 4c-Drain). Gewarpte Schiffe werden
+        //         übersprungen: ihr Flug wird deterministisch aus dem
+        //         Plan gesteuert und der Dropout setzt das Schiff
+        //         außerhalb der Exklusionszone ab. Die Objekt-Liste wird
+        //         direkt aus dem Katalog geborrt (kein Klonen; das
+        //         System kommt aus der Zone des Schiffs, wie die Grid-
+        //         Auflösung).
+        for (client_id, state) in ship_states.iter_mut() {
+            if warp_runtimes.contains_key(client_id) {
+                continue;
+            }
+            let Some(system_id) = combat
+                .ship_zone(*client_id)
+                .map(|zone| zone.system_id.clone())
+            else {
+                continue;
+            };
+            let Some(system) = cfg.catalog.system(&system_id) else {
+                continue;
+            };
+            let mut velocity = state.velocity;
+            let events =
+                resolve_ship_collisions(&mut state.position, &mut velocity, &system.space_objects);
+            state.velocity = velocity;
+            let damage: f32 = events.iter().map(|event| event.damage).sum();
+            if damage > 0.0 {
+                combat.apply_collision_damage(*client_id, damage, state.position, &cfg.catalog);
+                info!(
+                    client_id,
+                    damage, "Kollision mit Welt-Objekt – Kampfschaden angewendet"
+                );
+            }
         }
 
         // 4c) v0.4.1 (Prompt 4.2): Kampfschaden-Welt ticken —

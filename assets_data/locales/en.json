@@ -53,6 +53,7 @@
   "hud.warp.phase_dropout": "Dropout",
   "hud.warp.result_ok": "✓ Warp complete.",
   "hud.warp.result_rejected": "✗ Warp rejected: %s",
+  "hud.warp.target": "Warp to: %s",
 
   "fitting.title": "Fitting",
   "fitting.title_template": "Fitting — %s",

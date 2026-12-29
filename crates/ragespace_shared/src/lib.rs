@@ -57,6 +57,12 @@
 //!   und die Fail-fast-Validierung [`validate_space`]; dazu die
 //!   Einheiten-Konstanten [`AU_M`], [`DEFAULT_GRID_RADIUS_M`],
 //!   [`MIN_WARP_DISTANCE_M`] und [`DEEP_SPACE_GRID_RADIUS_M`].
+//! - [`collision`] (v0.1.6.47, Roadmap 6.8s): Kollision Schiff ↔
+//!   Welt-Objekt als reine `f64`-Meter-Mathematik —
+//!   [`resolve_ship_collisions`] (Kugel-Überlappung gegen die
+//!   [`SpaceObject`]-Standoff-Radien, Push-out über
+//!   [`clamp_outside_exclusion`], Tangential-Slide, Schaden
+//!   proportional zur Anpress-Geschwindigkeit) + [`CollisionEvent`].
 //! - [`warp`] (Stufe 6, Prompt 6.0b, v0.1.5.9): EVE-Warp-Mathematik als
 //!   reines `f64`-Modul — [`WarpProfile`], [`WarpPlan::new`] (Regime-
 //!   Entscheidung plus 1D-`v_peak_mps`-Solver für Kurzstrecken) und
@@ -75,6 +81,7 @@
 //! symmetrisch bleiben.
 
 pub mod codec;
+pub mod collision;
 pub mod combat;
 pub mod fitting;
 pub mod grid;
@@ -87,6 +94,7 @@ pub mod templates;
 pub mod warp;
 
 pub use codec::{decode, encode};
+pub use collision::{resolve_ship_collisions, CollisionEvent};
 pub use combat::{apply_damage, DamageOutcome, ShipCombatState};
 pub use fitting::{validate_fitting, EffectiveShipStats, FittingError, ShipFitting};
 pub use grid::{resolve_grid, GridAssignment, DEEP_SPACE_GRID_ID, GRID_HYSTERESIS_M};
