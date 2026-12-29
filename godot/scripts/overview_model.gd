@@ -76,8 +76,10 @@ var _last_sort_ms: int = 0
 var _sort_dists: Dictionary = {}
 var _order_index: Dictionary = {}
 ## Distanz-Cache je row_id + Zeitstempel des letzten Updates (v0.1.6.24 Bug 4).
+## v0.1.6.41 (6.8n): Cache-Wert als Dictionary {value, timestamp} statt flachem
+## float — das globale `_last_dist_ms` wurde pro Zeile ueberschrieben und gateete
+## damit alle Folgezilen falsch aus (nur die erste Zeile bekam frische Werte).
 var _dist_cache: Dictionary = {}
-var _last_dist_ms: int = 0
 
 
 ## Baut die Zeilen aus Snapshot + SpaceObjects neu auf; das eigene Schiff
@@ -210,11 +212,12 @@ func _make_row(
 	speed_mps: float, entity_id: int, lockable: bool
 ) -> Dictionary:
 	var now_ms := Time.get_ticks_msec()
-	var dist: float = float(_dist_cache.get(row_id, -1.0))
-	if dist < 0.0 or now_ms - _last_dist_ms >= DIST_REFRESH_MS:
+	var cache_entry: Dictionary = _dist_cache.get(row_id, {})
+	var dist: float = float(cache_entry.get("value", -1.0))
+	var cached_ms: int = int(cache_entry.get("timestamp", 0))
+	if dist < 0.0 or now_ms - cached_ms >= DIST_REFRESH_MS:
 		dist = _quantize_distance(_distance_m(origin, pos_f64))
-		_dist_cache[row_id] = dist
-		_last_dist_ms = now_ms
+		_dist_cache[row_id] = {"value": dist, "timestamp": now_ms}
 	return {
 		"row_id": row_id,
 		"category": category,
@@ -491,6 +494,21 @@ func self_test() -> int:
 	var probe_b: Dictionary = _make_row("probe", "ship", "ship", "P", PackedFloat64Array([100_000.0, 0.0, 0.0]), probe_origin, -1.0, -1, false)
 	errors += _check(float(probe_b.get("dist_m", -1.0)) == float(probe_a.get("dist_m", -1.0)), "Distanz-Gate: Cache unter 0,5 s")
 	_dist_cache.erase("probe")
+	# 6.8n Regression (Bug: Distanzen frieren ein): nach Gate-Ablauf müssen
+	# ALLE Zeilen frische Werte bekommen — nicht nur die erste pro Feed.
+	# Der alte Code gateete mit einem globalen `_last_dist_ms`, das die erste
+	# Zeile pro Feed zuruecksetzte => Folgezeilen blieben im Alt-Cache.
+	OS.delay_msec(DIST_REFRESH_MS + 20)
+	var gate_origin := PackedFloat64Array([0.0, 0.0, 0.0])
+	var gate_a1: Dictionary = _make_row("gate:a", "ship", "ship", "A", PackedFloat64Array([1_000.0, 0.0, 0.0]), gate_origin, -1.0, -1, false)
+	var gate_b1: Dictionary = _make_row("gate:b", "ship", "ship", "B", PackedFloat64Array([2_000.0, 0.0, 0.0]), gate_origin, -1.0, -1, false)
+	OS.delay_msec(DIST_REFRESH_MS + 20)
+	var gate_a2: Dictionary = _make_row("gate:a", "ship", "ship", "A", PackedFloat64Array([1_000.0, 0.0, 0.0]), gate_origin, -1.0, -1, false)
+	var gate_b2: Dictionary = _make_row("gate:b", "ship", "ship", "B", PackedFloat64Array([9_000.0, 0.0, 0.0]), gate_origin, -1.0, -1, false)
+	errors += _check(float(gate_a2.get("dist_m", -1.0)) == 1_000.0, "6.8n: erste Zeile nach Gate-Ablauf frisch")
+	errors += _check(float(gate_b2.get("dist_m", -1.0)) == 9_000.0, "6.8n: Folgezeile nach Gate-Ablauf frisch (kein Alt-Cache-Freeze)")
+	_dist_cache.erase("gate:a")
+	_dist_cache.erase("gate:b")
 	set_filter("all")
 	# 6.8i: f64-Add/Sub-Roundtrip im Katalog-Bereich (1,5e11 m) verlustfrei —
 	# Testspiegel zum Rust-Roundtrip snapshot_position_m_f64_roundtrip_...
