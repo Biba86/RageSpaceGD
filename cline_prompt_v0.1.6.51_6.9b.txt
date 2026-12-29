@@ -1,0 +1,85 @@
+## Prompt v0.1.6.51 — Roadmap 6.9b: Gate-Cloak + Weapon-Timer (EVE-Maßstab,
+## Wire-Bump PROTOCOL_ID 5→6)
+
+## Background
+Siehe ROADMAP 6.9-Detail-Spezifikation (Commit `f22eb89`; Quellen:
+EVE-University-Wiki „Timers" + „Stargates"). 6.9a (Ziel-Spawn 12 km +
+2500-m-Gate) muss bereits committet sein. Zwei EVE-Mechaniken:
+1. **Jump-Cloak:** 60 s nach Sprung — unsichtbar UND unverwundbar.
+2. **Weapon-Timer:** 60 s Jump-Sperre nach eigenem PvP-Feuer, erneuert
+   sich pro Schuss.
+
+## Aufgaben
+
+### 1. Wire (ragespace_shared) — PROTOCOL_ID 5→6
+- `ShipSnapshot` erhält `cloak_remaining_ms: u32` (gesättigt bei
+  u32::MAX; WHY-Kommentar: nötig, damit FREMDE cloaked Schiffe client-seitig
+  versteckbar sind — EVE „not appear visibly on grid").
+- `protocol.rs`: `PROTOCOL_ID` 5→6 + Doc-Kommentar (Präzedenz 6.8a:
+  Handshake-Version-Check-Tests mitziehen).
+- Codec-Roundtrip-Tests für das neue Feld (0 / mittel / gesättigt).
+
+### 2. Server — Cloak (ragespace_server)
+- Schiff-State: `cloak_until_ms: u64` (Epochen-ms wie das bestehende
+  Zeit-Muster der Codebase), Konstante `GATE_CLOAK_MS: u64 = 60_000`.
+- Setzen: im ActivateStargate-Erfolgspfad (net.rs-Zweig, wo 6.9a den
+  Spawn platziert).
+- Wirkung (combat.rs bzw. wo Schaden angewandt wird):
+  - cloakete Schiffe ignorieren ALLE Schadensquellen — Waffen-Treffer UND
+    die Schiff↔Objekt-Kollisionsschäden aus 6.8s (WHY: EVE-Cloak ist
+    absolute Invulnerability; eine unsichtbare Station-Kollision wäre
+    ein Gameplay-Bug);
+  - keine Bump-/Kollisions-Wechselwirkung für cloaked Schiffe
+    (EVE: „impossible to be bumped");
+  - Beschuss eines cloaketen Schiffs → `CombatError::Cloaked { entity_id }`.
+- Ende: Ablauf nach 60 s ODER sofort bei **eigenem Waffenfeuer**
+  (EVE „as long as you take no actions" — bewusst reduzierter Adaption-Wert:
+  Bergbau/NPC-Treffer brechen den Cloak NICHT; WHY: 60 s sind kurz,
+  Missbrauchs-Scope minimal, Testbarkeit hoch).
+- `WorldSnapshot`-Aufbau füllt `cloak_remaining_ms` pro Schiff.
+
+### 3. Server — Weapon-Timer (combat.rs)
+- Schiff-State: `last_aggression_ms: u64` (0 = nie/abgelaufen),
+  Konstante `WEAPON_TIMER_MS: u64 = 60_000`.
+- Setzen/Erneuern NUR bei Treffer/Feuer gegen ein ANDERES SCHIFF
+  (EVE-Präzision: „offensive modules against another capsuleer" —
+  Asteroiden-Bergbau und NPC-Treffer setzen KEINEN Timer; WHY-Kommentar
+  mit Quellenangabe).
+- `activate_stargate`-Vorbedingung: `jetzt - last_aggression_ms <
+  WEAPON_TIMER_MS` → neuer `CombatError::WeaponTimerActive`.
+  (Erneuerungs-Test: zwei Schüsse mit >Timer-Distanz zueinander →
+  Sperre ab dem ZWEITEN Schuss.)
+
+### 4. Client (rage-space_client + Godot)
+- Bridge: `cloak_remaining_ms` des EIGENEN Schiffs an GDScript reichen
+  (Snapshot-Durchreichung prüfen; Fremdschiffe: Renderer versteckt sie —
+  `godot/scripts/ship.gd` bzw. wo Schiffe gerendert werden:
+  `visible = cloak_remaining_ms == 0`).
+- HUD: Cloak-Restsekunden-Countdown (EVE zeigt den Timer oben links —
+  bei uns Statuszeile im bestehenden HUD) + Weapon-Timer-Restsekunden;
+  Weapon-Timer-Countdown LOKAL aus dem eigenen Schusszeitpunkt ableiten
+  (KEIN Wire-Feld; Server bleibt Autorität, HUD ist informativ).
+- Locale-Keys DE/EN + Fallback-Dateien (Muster 6.8j/6.9c).
+
+## Tests
+- Cloak: blockt Waffenschaden; blockt Kollisionsschaden (6.8s-Pfad);
+  `CombatError::Cloaked`; Ablauf nach 60 s (Tick-Injektion); bricht bei
+  eigenem Feuer; Snapshot-Feld saturiert.
+- Weapon-Timer: blockt Sprung <60 s; erneuert pro Schiffstreffer;
+  Bergbau/NPC setzt KEINEN Timer; läuft nach 60 s ab.
+- PROTOCOL_ID: Handshake-Mismatch-Test angepasst (5 vs 6).
+
+## Bewusst KEINE Änderungen
+- Session-Change-Timer (10 s) — vertagt (Spec-Notiz in ROADMAP).
+- Auto-Approach/Autopilot — Backlog.
+- Suspect/Criminal-Mechanik — kein Sec-Status in RageSpace.
+
+## Verifikation (4-Takt)
+fmt/check/clippy/test (0 Warnungen; kein Alt-Server auf UDP 5000) →
+`cargo build` + `check_gdextension.sh` → headless 300 (0 Errors) →
+VERSION.md `## v0.1.6.51`, ROADMAP 6.9b `- [x]` (Eltern bleibt `[ ]`).
+
+## Restriktionen
+Kein `.unwrap()`/`.expect()` in Produktionspfaden; u32-Sättigung statt
+Wraparound; f64-Meter unverändert; Abschlussbericht mit echten
+Zeilenzahlen + Testzahl vor/nach + Bestätigung PROTOCOL_ID 5→6.

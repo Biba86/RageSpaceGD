@@ -1,0 +1,70 @@
+## Prompt v0.1.6.52 — Roadmap 6.9c: Sprungtor-Spiel-Trigger (Client-only,
+## Wire unverändert)
+
+## Background
+Siehe ROADMAP 6.9-Detail-Spezifikation (Commit `f22eb89`). 6.9a/6.9b
+müssen committet sein (Spawn + Cloak + Weapon-Timer server-seitig).
+Die Bridge-Methode `NetworkNode::activate_stargate(gate_id)` existiert
+seit v0.5.0 (`crates/ragespace_client/src/godot_bridge.rs:472`) — es fehlt
+nur der Weg vom Spiel in diese Methode. EVE-Referenz: Overview-Rechtsklick
+→ Stargate → sofortiger Sprung bei ≤2500 m, sonst Annäherung (bei uns:
+manueller Flug + Hinweislinie).
+
+## Aufgaben (nur Godot/GDScript; KEINE Rust-Änderung, Wire bleibt byte-identisch)
+
+### 1. Overview-RMB „Springen" (overview_panel.gd / overview_row_list.gd)
+- Kontextmenü-Eintrag NUR für Zeilen mit `kind == "stargate"`
+  (Muster: bestehende Warp-Einträge; Icon ◈ bleibt).
+- Label „Springen" / „Jump" — Locale-Keys DE/EN in
+  `overview_locale_fallback.gd` + `assets_data/locales/` (Muster 6.8j).
+- Action → `main.gd` (Signal/Callback wie bei `warp_to_position`) →
+  `_network.activate_stargate(row.id)`.
+- Bestätigung OHNE Popup (Sprung ist reversibel wie der Warp —
+  Präzedenz 6.8 Overview-Warp).
+
+### 2. Proximitäts-Statuszeile (main_hud_controller.gd)
+- Nächstes Stargate innerhalb des 5-km-Grids (Positionen aus
+  `space_objects`/Overview-Modell-Daten, eigene Position aus
+  `_get_own_position`/Snapshot):
+  - `<= 2500 m` (EVE-Jump-Proximity): „Sprungtor bereit — Springen über
+    Übersicht" (+ Distanz);
+  - `> 2500 m`: „Sprungtor in X,X km — nähere dich auf 2,5 km";
+  - außer Grid: keine Zeile (kein Flattern).
+  Distanz-Formatierung über `format_utils.gd` (km-Trennzeichen DE).
+
+### 3. Server-Ablehnungen sichtbar machen (EVE-Vorbild: explizite Fehler)
+- `WarpResult { ok: false, error }`-Pfade (bestehender Quittungs-Kanal):
+  - `GateOutOfRange` → Statuszeile mit Ist-Distanz;
+  - `WeaponTimerActive` → Statuszeile mit Restsekunden (aus error-String
+    parsen ODER Server liefert Rest im String — String-Parsing bevorzugt,
+    hält den Wire unverändert);
+  - `GateTargetUnresolved` → Fehler-Log + generische Statuszeile.
+- Cloak blockt das Springen NICHT (EVE-Treue: der Cloak ist das
+  Escapewerkzeug) — kein extra Client-Guard.
+
+### 4. Selftests erweitern
+- `overview_rmb_selftest.gd`: Menüeintrag „Springen" existiert auf
+  Stargate-Zeile, fehlt auf Planet/Station-Zeilen (Bestandsmuster
+  7/7 erweitern, Fehler 0 muss bleiben).
+- OVERVIEW-Selftest: Locale-Keys vorhanden (DE+EN).
+
+## Bewusst KEINE Änderungen
+- Rust/Bridge/Wire/PROTOCOL_ID (bleibt 6 aus 6.9b).
+- Auto-Approach/Autopilot-Flug zum Tor (EVE hat das; bewusste
+  Scope-Reduktion — manueller Flug + Hinweislinie; Backlog-Notiz).
+- HUD-Position der Cloak-/Weapon-Timer-Anzeige (kam in 6.9b).
+
+## Verifikation (4-Takt)
+1. Rust-Gates leerlaufend (0 Warnungen; kein Alt-Server auf UDP 5000).
+2. `cargo build` + `check_gdextension.sh`.
+3. `godot --headless --path godot --quit-after 300` → 0 Errors/Warnings;
+   RMB-Selftest PASS/Fehler 0; OVERVIEW-Selftest Fehler 0.
+4. VERSION.md `## v0.1.6.52`, ROADMAP 6.9c `- [x]` (Eltern bleibt `[ ]`
+   bis 6.9d).
+
+## Restriktionen
+- Kein `class_name`; geänderte Dateien < 450 Z. (`overview_panel.gd`
+  wächst — vorab prüfen, ggf. Eintrag-Logik in `overview_row_list.gd`).
+- Locale-Keys IMMER in beiden Sprachdateien + Fallback.
+- Abschlussbericht: wahre Zeilenzahlen, Selftest-Ergebnisse,
+  Bestätigung „Wire unverändert, kein Rust-Change".

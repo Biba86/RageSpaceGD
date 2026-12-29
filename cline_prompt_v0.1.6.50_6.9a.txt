@@ -1,0 +1,80 @@
+## Prompt v0.1.6.50 — Roadmap 6.9a: Sprungtor-Ziel-Spawn nach EVE-Maßstab
+## (server-only, Wire unverändert, KEIN PROTOCOL_ID-Bump)
+
+## Background
+Siehe ROADMAP 6.9-Detail-Spezifikation (Commit `ecea5cb`; EVE-Referenz:
+EVE-University-Wiki „Stargates"). Heute setzt der `ActivateStargate`-Handler
+in `crates/ragespace_server/src/net.rs` die Physik auf den Zonen-Ursprung
+(`ShipPhysicsState::new()`). Ziel: Das Schiff erscheint am **Ziel-Sprungtor**
+nach EVE-Werten — 12-km-Drop-out, Tor im Blick, deterministisch testbar.
+
+Bestand (verifiziert): `combat.rs::activate_stargate` (v0.5.0) tauscht die
+Zone und prüft Schiff/Tor/Zone-Zugehörigkeit; `net.rs`-Zweig bricht die
+Warp-Runtime ab und antwortet `WarpResult { ok: true }`. Katalog-Tupel
+`(target_system_id, target_object_id)` sind validiert (3 Systeme).
+
+## Aufgaben (nur crates/ragespace_server; Wire bleibt byte-identisch)
+
+### 1. Vorbedingungen in `combat.rs::activate_stargate` ergänzen
+- **Ziel-Tupel-Auflösung:** `target_object_id` muss im Katalog als Objekt
+  existieren — sonst neuer `CombatError::GateTargetUnresolved { gate_id,
+  target_object_id }` und VOLLMÄSSIG abgelehnt (bei ungültigem Ziel darf
+  die Zone NICHT wechseln — kein halber Zonenwechsel).
+- **Jump-Proximity:** Distanz Schiff → Tor `<= 2500.0` m (EVE-Wert, WHY:
+  EVE-University „Jump proximity": <= 2500 m = sofortiger Sprung) —
+  sonst `CombatError::GateOutOfRange { gate_id, distance_m }`.
+- Der Weapon-Timer (60-s-Sperre nach eigenem Angriff) kommt explizit in
+  6.9b — HIER NICHT bauen.
+
+### 2. Spawn-Position im `net.rs`-ActivateStargate-Zweig
+- `*state = ShipPhysicsState::new()` ersetzen durch Position am **Ziel-Tor**:
+  - Basis: `position_m` des Ziel-Tor-Katalog-Objekts (f64-Meter).
+  - **Distanz fest 12 000 m** vom Tor-Zentrum (EVE-Drop-out-Wert; WHY-
+    Kommentar mit EVE-University-Referenz: Camp-Platz + Ladezeit + Tor
+    bleibt im Sichtkontakt).
+  - Richtung: deterministisch — Hash aus `(entity_id, gate_id, tick / 60)`
+    auf volle Kugel (bestehendes Hash-Muster der Codebase reuse; wenn
+    kein universeller Helper existiert, lokale reine Funktion in `net.rs`).
+    KEINE Distanz-Streuung — nur die Richtung variiert.
+  - Orientation: Forward zeigt **zum Tor** (Spawn blickt auf das Zieltor),
+    Velocity = 0 (Ruhe-Spawn wie bisher, nur korrekt platziert).
+- Warp-Runtime-Abbruch (`warp_runtimes.remove`) + `WarpResult { ok: true }`
+  bleiben unverändert; Fehlerpfad bleibt `WarpResult { ok: false, error }`.
+
+### 3. Tests (rage-space_server)
+- Bestehende Stargate-Tests (`activate_stargate_wechselt_systemuebergreifend_
+  hin_und_zurueck`, `cruise_uebersteht_warp_und_stargate`) prüfen: wo sie
+  Zonen-Ursprung-Assertions haben, auf Zieltor-Spawn ANPASSEN (nicht
+  schwächen, keine Erwartung lostreten).
+- NEU:
+  - Spawn-Distanz zum Ziel-Tor: `abs(dist - 12_000.0) <= 1.0` für mehrere
+    (entity_id, tick)-Kombis;
+  - Determinismus: gleicher Kontext → gleiche Spawn-Richtung;
+  - Ausrichtung: Schiff blickt zum Tor (dot-Produkt-Check Forward-vs-Richtung);
+  - `GateOutOfRange` bei Startdistanz > 2500 m;
+  - `GateTargetUnresolved` bei kaputtem `target_object_id` im (gemippten)
+    Katalog — Zone bleibt unverändert;
+  - Hin-und-zurück A→B→A landet jeweils am jeweiligen Ziel-Tor.
+
+## Bewusst KEINE Änderungen
+- Wire / `PROTOCOL_ID` bleibt **5**, keine Message-Änderung.
+- Gate-Cloak + Weapon-Timer (6.9b), Client-Trigger (6.9c), HUD (6.9d) —
+  spätere Inkremente.
+- `activate_stargate`-Vorbedingungen (bekanntes Schiff/Tor, Gate in
+  aktueller Zone) und Cruise-Erhaltung (5.7-Verhalten) unverändert.
+
+## Verifikation (4-Takt wie gewohnt)
+1. `cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets && cargo test --workspace` — 0 Warnungen;
+   Betriebslehre aus 6.8t: vorher sicherstellen, dass kein Alt-Server
+   UDP-Port 5000 hält (sonst `handshake_gegen_echtes_server_binary` panic't).
+2. `cargo build --workspace && ./scripts/check_gdextension.sh`.
+3. `godot --headless --path godot --quit-after 300` → 0 `ERROR:`/`SCRIPT ERROR:`.
+4. VERSION.md `## v0.1.6.50` oben; ROADMAP 6.9a-Teil abhaken `- [x]`
+   (6.9-Eltern bleibt `[ ]` bis 6.9d abgeschlossen ist).
+
+## Restriktionen
+- Kein `.unwrap()`/`.expect()` in Produktionspfaden (Tests ausgenommen).
+- f64-Meter durchgehend — keine f32-Zwischenstufen bei Positionen.
+- Abschlussbericht: wahre Zeilenzahlen (`awk NR`), echte Testzahlen
+  (vorher/nachher), Bestätigung „Wire unverändert, PROTOCOL_ID bleibt 5".
