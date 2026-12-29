@@ -16,14 +16,7 @@ extends WorldEnvironment
 ## 3000-7000 WE) sind der naehe Parallax-Foreground, das Panorama die ferne
 ## Kulisse. Fehlt die PNG, faellt der Hintergrund exakt auf den alten
 ## BG_COLOR-Pfad zurueck (headless-sichtbar per push_warning, Konvention
-## locales.gd). Ambient-Licht bleibt unveraendert (Prompt 3.3).
-##
-## 6.8j (v0.1.6.37): Glow-/Adjustment-Feinabstimmung (unten) + Umkehr-
-## kugel-Skydome (`scripts/sky_dome.gd` + `shaders/sky_depth.gdshader`)
-## mit Pseudo-Parallaxe, Twinkle, Nebula-Glow und Tiefen-Grading. Der
-## 6.8h-Himmel bleibt der Fallback, sobald Dome-Textur oder -Shader
-## fehlen — deshalb wird der Dome per load() (nicht preload()) gezeugt:
-## ein Dome-Fehler darf die Umgebungskette nicht abreissen.
+## locales.gd). Ambient-Licht + Glow bleiben unveraendert (Prompt 3.3).
 
 
 ## Panorama-Pfad RELATIV zum Projektordner (godot/) - die Assets liegen in
@@ -39,29 +32,6 @@ const PANORAMA_REL := "../assets_data/environment/space_panorama.png"
 ## multiplier"). 0.85 dimmt die Kulisse leicht, damit sie die Schiffs-
 ## Effect-Gloehe nicht ueberstrahlt, die Sterne aber sichtbar bleiben.
 const PANORAMA_ENERGY := 0.85
-
-## Glow-Konstanten (6.8j). WHY API-MAPPING: der 6.8j-Prompt nannte
-## `glow_threshold`/`glow_softness` — Godot 4.8 kennt diese Properties
-## NICHT (empirisch via get_property_list() bestaetigt; gleiches Drift-
-## Muster wie energy_multiplier aus 6.8h). Reale 4.8-Ahnen laut Doku:
-## `glow_hdr_threshold` ("The lower threshold of the HDR glow") und
-## `glow_hdr_scale` ("Smooths the transition between values that are
-## below and above glow_hdr_threshold") — das klassische Threshold+Knee-
-## Paar. `glow_intensity` ist 1:1 ("overall brightness multiplier ...
-## just before it is blended with the scene"); `glow_strength` (Blur-
-## Weite) bleibt beim Default 1.0. Hinweis: Der Compatibility-Renderer
-## verbirgt laut Doku einen Teil der Glow-API (glow_levels/*,
-## glow_strength, glow_mix …) — gesetzt werden nur Properties, die dort
-## ebenfalls existieren.
-const GLOW_INTENSITY := 0.7
-const GLOW_THRESHOLD := 0.85
-const GLOW_SOFTNESS := 0.3
-
-## Farbkorrektur (6.8j): adjustment_* sind multiplikativ (Default je
-## 1.0) und wirken nur mit adjustment_enabled — die Prompt-Werte
-## "+0.05 Sättigung / +0.03 Kontrast" heissen hier 1.05 bzw. 1.03.
-const ADJUST_SATURATION := 1.05
-const ADJUST_CONTRAST := 1.03
 
 
 func _ready() -> void:
@@ -91,66 +61,12 @@ func _ready() -> void:
 	env.ambient_light_color = Color(0.32, 0.38, 0.52)
 	env.ambient_light_energy = 0.35
 
-	# Dekoraives Glow + Farbkorrektur (6.8j): Glow auf den realen 4.8-
-	# Properties gemappt (Mapping-WHY s. Konstanten oben). glow_bloom =
-	# 0.1 laesst auch Bereiche unterhalb des Thresholds sanft
-	# aufleuchten — das frisst sich mit der Dome-Nebel-Glow-Aesthetik
-	# deckungsgleich; glow_mix bleibt beim Default 0.05 (laut Doku
-	# "best used with glow_bloom to avoid darkening" — mit aktivem
-	# bloom noetig). Wechselwirkung beachten: ein glow_hdr_threshold
-	# unter dem Default 1.0 laesst auch glaenzende Schiffsrumpf-
-	# Highlights aufleuchten — gegen die 6.8h-Abnahme im Fenster-Lauf
-	# pruefen.
+	# Dekoraives Glow: laesst die Emissions-Flaechen der Schiffe
+	# (Antriebsgloehe, Cockpit) weich aufleuchten.
 	env.glow_enabled = true
-	env.glow_intensity = GLOW_INTENSITY
-	env.glow_hdr_threshold = GLOW_THRESHOLD
-	env.glow_hdr_scale = GLOW_SOFTNESS
-	env.glow_bloom = 0.1
-	env.adjustment_enabled = true
-	env.adjustment_saturation = ADJUST_SATURATION
-	env.adjustment_contrast = ADJUST_CONTRAST
+	env.glow_intensity = 0.7
 
 	environment = env
-
-	# 6.8j: Umkehrkugel-Skydome nur bei erfolgreicher Panorama-Textur
-	# zeugen — sonst bleibt der 6.8h-BG_SKY-Himmel sichtbar (Fallback).
-	if panorama_tex != null:
-		_spawn_sky_dome(panorama_tex)
-
-
-## Haengt den 6.8j-Skydome (Umkehrkugel + Tiefen-Shader) als
-## Geschwister-Node unter der Main-Wurzel ein (kein .tscn-Edit — Muster
-## warp_fx.gd). WHY load() statt preload(): schlaegt der Script-Load
-## fehl, uebersteht NUR der Dome (push_warning + frueher Abbruch) —
-## der 6.8h-Himmel bleibt unversehrt. Ein preload() in DIESER Datei
-## nueterte bei einer fehlenden Datei einen Parse-Fehler der GESAMTEN
-## Umgebungskette inklusive BG_COLOR-Fallback.
-## Die Textur wird per set() uebergeben, BEVOR der Dome in den Baum
-## haengt (statischer Typ MeshInstance3D kennt die Script-Property
-## nicht; das _ready des Domes liest sie danach).
-func _spawn_sky_dome(panorama_tex: ImageTexture) -> void:
-	if not ResourceLoader.exists("res://scripts/sky_dome.gd"):
-		push_warning("RageSpace: sky_dome.gd fehlt — Skydome uebersprungen, 6.8h-Himmel bleibt.")
-		return
-	var dome_script := load("res://scripts/sky_dome.gd") as Script
-	if dome_script == null:
-		push_warning("RageSpace: sky_dome.gd unladbar — Skydome uebersprungen, 6.8h-Himmel bleibt.")
-		return
-	var dome := MeshInstance3D.new()
-	dome.set_script(dome_script)
-	dome.set("panorama_tex", panorama_tex)
-	dome.name = "SkyDome"
-	# Eine 18-km-Kugel darf weder Schatten werfen noch GI-Flaeche belegen:
-	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	dome.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	# call_deferred (Godot-4.8-Haertung): Dieses _ready laeuft, waehrend
-	# die Main-Wurzel noch ihre Kindknoten aufbaut. Ein direktes add_child()
-	# auf den dann noch "busy" Parent scheitert ("Parent node is busy
-	# setting up children", node.cpp) und liesse den Dome als nicht
-	# eingefuegten Waisen-Knoten zurueck. Die verzoegerte Einfuegung laeuft
-	# nach dem Setup-Durchlauf; panorama_tex ist schon gesetzt, das _ready
-	# des Domes liest sie dann.
-	get_parent().add_child.call_deferred(dome)
 
 
 ## Laedt das 8K-Panorama (8192x4096) als ImageTexture und gibt null zurueck,
