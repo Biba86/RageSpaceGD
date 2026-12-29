@@ -12,7 +12,7 @@ extends Node3D
 ## Drag-and-drop-Fitting-Fenster (scripts/fitting_window.gd) bereit.
 ##
 ## Modding (v0.5.3, Prompt 5.4): Beim Start werden .pck-Mod-Packs aus dem
-## Repo-Ordner mods/ nachgeladen (_load_mod_packs); beim Verbinden werden
+## Repo-Ordner mods/ nachgeladen (connect_controller._load_mod_packs); beim Verbinden werden
 ## die gefundenen Daten-Mods geloggt (client-seitiger Handshake-Check via
 ## network.get_loaded_mods()). Client und Server lesen dasselbe mods/ —
 ## die vollständige Liste zeigt zusaetzlich das Admin-Dashboard des
@@ -92,6 +92,12 @@ const WARP_STREAK_REF_MPS: float = 448793612100.0
 ## v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
 ## Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1; siehe overview_rmb_selftest.gd).
 const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_rmb_selftest.gd")
+
+## v0.1.6.49 (Roadmap 6.8t Phase 1a/1b): UI-Smoke-Test- und Connect-
+## Controller — Verbatim-Extrakte aus main.gd (Muster ueber PRELOAD:
+## keine class_names, wie OVERVIEW_RMB_SELFTEST_SCRIPT).
+const UI_SMOKE_TEST_SCRIPT: GDScript = preload("res://scripts/ui_smoke_test.gd")
+const CONNECT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/connect_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -208,6 +214,12 @@ var cockpit_hud = null
 var warp_fx = null
 var warp_hud = null
 
+## v0.1.6.49 (Roadmap 6.8t): Connect-Controller (Mod-Pack-Lader, Retry-
+## Schedule, Verbindungs-Callbacks) und UI-Smoke-Test-Controller — werden
+## in _ready erzeugt, ungetypt wie die uebrigen Controller.
+var connect_controller = null
+var ui_smoke_test = null
+
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
 var ships: Dictionary = {}
@@ -287,9 +299,16 @@ var _orbit_distance: float = 14.0
 
 
 func _ready() -> void:
+	# v0.1.6.49 (Roadmap 6.8t Phase 1b): Connect-Controller erzeugen —
+	# Mod-Pack-Lader, Retry-Schedule und Verbindungs-Callbacks sind als
+	# Verbatim-Extrakte dorthin gewandert. Muss VOR dem Mod-Pack-Lauf
+	# stehen (Muster: .new() -> add_child -> setup).
+	connect_controller = CONNECT_CONTROLLER_SCRIPT.new()
+	add_child(connect_controller)
+	connect_controller.setup(self)
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
-	_load_mod_packs()
+	connect_controller._load_mod_packs()
 	# v0.5.4 (Prompt 5.5): Steuerungs-Bindungen in die InputMap ueber-
 	# nehmen (aus user://controls.cfg oder Freelancer-Defaults) — muss
 	# vor dem ersten _process-/Input-Poll laufen.
@@ -302,8 +321,10 @@ func _ready() -> void:
 	# ensure_loaded ist idempotent und zieht die Overlays hier nach.
 	LOCALES.set_language(str(CONTROLS.get_option("language")))
 	LOCALES.ensure_loaded(network.get_loaded_mods())
-	network.connected.connect(_on_connected)
-	network.disconnected.connect(_on_disconnected)
+	# v0.1.6.49 (Roadmap 6.8t): Die beiden Callbacks leben im
+	# connect_controller (Verbatim-Extrakt); Signale sonst unveraendert.
+	network.connected.connect(connect_controller._on_connected)
+	network.disconnected.connect(connect_controller._on_disconnected)
 	network.world_snapshot_received.connect(_on_world_snapshot)
 	# v0.4.2 (Prompt 4.3): Serverantworten auf Fitting-/Kampfbefehle.
 	network.fitting_result_received.connect(_on_fitting_result)
@@ -369,10 +390,18 @@ func _ready() -> void:
 	print("RageSpace: Starte dedizierten Server ...")
 	server_launcher.start_server()
 	print("RageSpace: Verbinde mit 127.0.0.1:5000 (max. %d Versuche)." % CONNECT_MAX_ATTEMPTS)
-	_start_connect_with_retry()
+	# v0.1.6.49 (Roadmap 6.8t): Retry-Logik lebt im connect_controller
+	# (Verbatim-Extrakt); die CONNECT_*-Konstanten bleiben in main.gd.
+	connect_controller._start_connect_with_retry()
 	_update_hud()
 	if _ui_smoke:
-		_run_ui_smoke_test()
+		# v0.1.6.49 (Roadmap 6.8t Phase 1a): Smoke-Test-Logik ist ein
+		# Verbatim-Extrakt in scripts/ui_smoke_test.gd (Muster wie der
+		# RMB-Selftest unten: .new() -> add_child -> Context -> Start).
+		ui_smoke_test = UI_SMOKE_TEST_SCRIPT.new()
+		add_child(ui_smoke_test)
+		ui_smoke_test.setup(self)
+		ui_smoke_test._run_ui_smoke_test()
 	# v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
 	# Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1). Logik lebt in
 	# scripts/overview_rmb_selftest.gd — main.gd liegt weit ueber dem
@@ -390,51 +419,6 @@ func _exit_tree() -> void:
 	if network.is_server_connected():
 		network.disconnect_from_server()
 	server_launcher.stop_server()
-
-
-## v0.5.3 (Prompt 5.4): Laedt gebaute Mod-Packs (.pck) beim Start nach —
-## Kandidaten sind .pck-Dateien direkt in mods/ und eine Ebene tiefer
-## (mods/<mod_id>/<pack>.pck), alphabetisch sortiert (deterministisch).
-## Ein Fehler beim Laden eines Packs ist nicht fatal (push_warning): die
-## Daten-Kataloge (Rust-Server + Bridge) bleiben die fail-fast-Autoritaet.
-## Hinweis: Ressourcen, die per `preload` in Skripten gebunden sind (z. B.
-## SHIP_SCENE), werden nicht durch Packs ersetzt — Mod-Scenes muessen zur
-## Laufzeit ueber Pfade aus dem Pack geladen werden.
-func _load_mod_packs() -> void:
-	var mods_dir := ProjectSettings.globalize_path("res://" + MODS_DIR)
-	var dir := DirAccess.open(mods_dir)
-	if dir == null:
-		print("RageSpace: Keine Mod-Packs (Ordner '%s' fehlt — optionales Plug-and-play)." % mods_dir)
-		return
-	var packs: Array = []
-	dir.list_dir_begin()
-	var entry := dir.get_next()
-	while entry != "":
-		var entry_path := mods_dir.path_join(entry)
-		if dir.current_is_dir():
-			# Eine Ebene tiefer: mods/<mod_id>/*.pck
-			var sub := DirAccess.open(entry_path)
-			if sub != null:
-				sub.list_dir_begin()
-				var sub_entry := sub.get_next()
-				while sub_entry != "":
-					if not sub.current_is_dir() and sub_entry.get_extension() == "pck":
-						packs.append(entry_path.path_join(sub_entry))
-					sub_entry = sub.get_next()
-				sub.list_dir_end()
-		elif entry.get_extension() == "pck":
-			packs.append(entry_path)
-		entry = dir.get_next()
-	dir.list_dir_end()
-	packs.sort()
-	for pack_path in packs:
-		# embed_pck=false: Das Pack bleibt als separate Datei erkennbar.
-		# Godot 4.8: load_resource_pack gibt bool zurueck (true = Erfolg,
-		# false = Fehler) — kein Error-Enum wie in frueheren 4.x-Versionen.
-		if not ProjectSettings.load_resource_pack(pack_path, false):
-			push_warning("RageSpace: Mod-Pack '%s' konnte nicht geladen werden." % pack_path)
-		else:
-			print("RageSpace: Mod-Pack geladen: %s" % pack_path)
 
 
 func _process(delta: float) -> void:
@@ -1126,35 +1110,6 @@ func _update_status_bars() -> void:
 	hull_bar.value = hull_hp / hull_max if hull_max > 0.0 else 0.0
 
 
-## Verbindet sich mit Retry: erster Versuch nach CONNECT_INITIAL_DELAY_S
-## (Bootzeit des gerade gestarteten Servers), danach im Sekundentakt, bis
-## CONNECT_MAX_ATTEMPTS Erschoepft oder die Verbindung steht.
-func _start_connect_with_retry() -> void:
-	_schedule_connect_attempt(1, CONNECT_INITIAL_DELAY_S)
-
-
-func _schedule_connect_attempt(attempt: int, delay_s: float) -> void:
-	var timer := get_tree().create_timer(delay_s)
-	timer.timeout.connect(_try_connect.bind(attempt))
-
-
-## Ein einzelner Verbindungsversuch; der naechste folgt im Intervall,
-## sofern noch nicht verbunden bzw. die Versuche nicht aufgebraucht sind.
-func _try_connect(attempt: int) -> void:
-	if network.is_server_connected():
-		return
-	if attempt > CONNECT_MAX_ATTEMPTS:
-		push_warning("RageSpace: Verbindung nach %d Versuchen fehlgeschlagen." % CONNECT_MAX_ATTEMPTS)
-		return
-	print("RageSpace: Verbindungsversuch %d/%d ..." % [attempt, CONNECT_MAX_ATTEMPTS])
-	# connect_to_server() meldet nur "Handshake initiiert" (asynchron);
-	# der Abschluss kommt als connected-Signal. Laeuft ein Versuch ins
-	# Leere (Server bootet noch), ersetzt der naechste Aufruf den
-	# inaktiven Client - lokal unbedenklich (Handshake dauert ms).
-	network.connect_to_server()
-	_schedule_connect_attempt(attempt + 1, CONNECT_RETRY_INTERVAL_S)
-
-
 ## Mausrad (Zoom/Throttle): laeuft bewusst in `_input` — VOR der GUI-
 ## Verarbeitung — und wirkt UNBEDINGT: ohne gedrückte rechte Maustaste
 ## und ohne Orbit-Modus, solange weder das Fitting-Fenster noch das
@@ -1244,47 +1199,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not _mouse_flight_active:
 					_pick_target_at_cursor()
 		return
-
-
-func _on_connected() -> void:
-	# Die renet-Client-ID ist gleichzeitig die serverseitige entity_id
-	# (der Server schluesselt Schiffszustaende unter genau dieser ID auf);
-	# so findet main.gd das eigene Schiff im Snapshot wieder.
-	own_entity_id = network.get_client_id()
-	print("RageSpace: verbunden mit dem Server (eigene entity_id=%d)." % own_entity_id)
-	# v0.5.3 (Prompt 5.4): client-seitiger Handshake-Check — die Bridge
-	# listet die im mods/-Overlay gefundenen Manifeste (dieselbe Quelle
-	# wie der Server; das Admin-Dashboard zeigt dieselbe Liste via
-	# GET /api/mods).
-	_log_loaded_mods()
-
-
-## v0.5.3 (Prompt 5.4): Loggt die vom Bridge-Katalog gefundenen Mods
-## (Handshake-Check). Deaktivierte Mods werden als solche gekennzeichnet.
-func _log_loaded_mods() -> void:
-	var mods: Array = network.get_loaded_mods()
-	if mods.is_empty():
-		print("RageSpace: Keine Mods geladen (mods/-Overlay leer oder fehlend).")
-		return
-	for mod in mods:
-		var state: String = "aktiv" if bool(mod.get("enabled", false)) else "deaktiviert"
-		print(
-			"RageSpace: Mod '%s' v%s (%s, Ladereihenfolge %d) — %s."
-			% [
-				mod.get("id", "?"),
-				mod.get("version", "?"),
-				mod.get("name", "?"),
-				int(mod.get("load_order", 0)),
-				state,
-			]
-		)
-
-
-func _on_disconnected() -> void:
-	print("RageSpace: keine Verbindung zum Server.")
-	# v0.5.4: Maus-Zugriff zurueckgeben, falls der Maus-Flug lief.
-	_set_mouse_flight(false)
-	_clear_ships()
 
 
 func _on_world_snapshot(snapshot: Dictionary) -> void:
@@ -1679,62 +1593,3 @@ func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, pro
 		warp_fx.start_effect()
 	else:
 		warp_fx.stop_effect()
-
-
-# ---------------------------------------------------------------------------
-# v0.4.2: Headless-Smoke-Test der UI (Env RAGESPACE_UI_SMOKE=1)
-# ---------------------------------------------------------------------------
-
-## Kettet die Smoke-Testschritte: 2 s Bootzeit -> Fitting -> Kampf.
-func _run_ui_smoke_test() -> void:
-	print("[UI-SMOKE] Smoke-Test aktiv (RAGESPACE_UI_SMOKE=1).")
-	var timer := get_tree().create_timer(2.0)
-	timer.timeout.connect(_ui_smoke_step_fitting)
-
-
-## Schritt 1: Fitting-Fenster oeffnen, zwei Module zuweisen, anwenden.
-func _ui_smoke_step_fitting() -> void:
-	print("[UI-SMOKE] Schritt 1: Fitting-Fenster oeffnen + Module zuweisen + senden.")
-	if followed_ship == null:
-		print("[UI-SMOKE] FEHLER: kein Schiff im Snapshot.")
-		return
-	fitting_window.open_window(str(followed_ship.template_id))
-	# v0.5.3 (Prompt 5.4): Auto-Check — das Modul des Beispiel-Mods muss
-	# im (mod-geladenen) Fitting-Katalog auftauchen (die Bridge liest
-	# assets_data/ + mods/ wie der Server).
-	var catalog: Array = network.get_module_catalog()
-	var heavy_plasma_im_katalog := false
-	for catalog_entry in catalog:
-		if str(catalog_entry.get("id", "")) == "heavy_plasma_01":
-			heavy_plasma_im_katalog = true
-			break
-	print("[UI-SMOKE] heavy_plasma_01 (Beispiel-Mod) im Fitting-Katalog: %s" % heavy_plasma_im_katalog)
-	# Expliziter Typ: fitting_window ist ungetypt (kein class_name), daher
-	# kann `:=` den Rueckgabetyp nicht ableiten.
-	var ok_laser: bool = fitting_window.assign_module_by_id("laser_01")
-	var ok_mining: bool = fitting_window.assign_module_by_id("mining_laser_01")
-	print("[UI-SMOKE] laser_01 zugewiesen=%s, mining_laser_01 zugewiesen=%s" % [ok_laser, ok_mining])
-	fitting_window.apply_fitting()
-	var timer := get_tree().create_timer(2.0)
-	timer.timeout.connect(_ui_smoke_step_combat)
-
-
-## Schritt 2: Ziel-Lock (T-Pfad) + Feuer (G-Pfad) anfordern.
-func _ui_smoke_step_combat() -> void:
-	print("[UI-SMOKE] Schritt 2: Ziel-Lock + Feuer.")
-	_lock_nearest_target(-1)
-	network.fire_weapons()
-	var timer := get_tree().create_timer(2.0)
-	timer.timeout.connect(_ui_smoke_step_done)
-
-
-## Schritt 3: Abschluss — beendet das Spiel selbst (damit die
-## Timer-Kette unabhaengig von --quit-after Zuverlaessigkeit hat).
-func _ui_smoke_step_done() -> void:
-	print(
-		(
-			"[UI-SMOKE] Abgeschlossen — Logs auf 'FittingResult ok=true' und "
-			+ "'CombatResult' pruefen."
-		)
-	)
-	get_tree().quit()
