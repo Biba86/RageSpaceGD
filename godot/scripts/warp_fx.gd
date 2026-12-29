@@ -6,6 +6,14 @@ extends Node
 ## ParticleProcessMaterial + OmniLight3D, `emitting = false` per Default, kein
 ## .tscn-Edit.
 ##
+## v0.1.6.39 (Roadmap 6.8l): zusaetzlich Screen-Space-Streaks — eigener
+## CanvasLayer (Layer 11, ueber der Vignette) mit Full-Rect-ColorRect +
+## Inline-Shader (hint_screen_texture): radiale Strichel, die von der Mitte
+## nach außen fließen. Gesteuert ueber streak_intensity (0..1-Ziel aus der
+## Warp-Telemetrie; _process glättet exponentiell), stop_effect() setzt auf
+## 0 zurueck. Bewusst KEINE 3D-Dome-/Kugel-Geometrie (der 6.8k-Dome-
+## Versuch wurde zurueckgewiesen) — reine Screen-Space-Kosten.
+##
 ## FOV-Kick: dieser Kick ist der EINZIGE FOV-Schreibzugriff im Projekt (kein
 ## Konflikt mit _update_chase_camera/_update_orbit_camera, die nur Position/
 ## Blickrichtung setzen) — deshalb sicheres Capture/Restore: start_effect()
@@ -45,6 +53,54 @@ const VIGNETTE_INNER := Color(0.00, 0.00, 0.05, 0.00)
 const VIGNETTE_OUTER := Color(0.00, 0.00, 0.02, 0.50)
 const VIGNETTE_LAYER := 10
 
+## Screen-Space-Streaks (v0.1.6.39, Roadmap 6.8l): eigener CanvasLayer ueber
+## der Vignette (10 -> 11); Full-Rect-ColorRect mit Inline-Shader — keine
+## Dome-/3D-Geometrie (6.8k-Dome-Versuch zurueckgewiesen).
+const STREAK_LAYER := 11
+
+## Exponentielle Glättungskonstante (s) der Intensität — die Telemetrie
+## trifft nur ~5 Hz ein, das Ziel wird pro Frame geglättet (sonst sichtbare
+## Alphasprünge in 200-ms-Schritten).
+const STREAK_SMOOTH_S := 0.15
+
+## Unter diesem Intensitätswert bleibt der Layer verborgen (spart den
+## Full-Screen-Draw im Idle).
+const STREAK_HIDE_BELOW := 0.003
+
+## Inline-Shader-Quelle (canvas_item): pro Winkelsegment ein gehashtes
+## Tempo/Alpha, nach außen fließende Strichel (fract(radius*k - TIME*speed));
+## der Sichtkegel bleibt frei, der Screen-Rand blendet aus. Die Strichel
+## werden vom Screen-Inhalt dahinter (Panorama/Sternfeld) eingefärbt.
+const STREAK_SHADER_CODE := """
+shader_type canvas_item;
+
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform float intensity : hint_range(0.0, 1.0) = 0.0;
+
+void fragment() {
+	vec2 centered = SCREEN_UV - vec2(0.5);
+	float radius = length(centered);
+	float angle = atan(centered.y, centered.x);
+	// Pro Winkelsegment ein eigener Hash => unterschiedliche Strichel.
+	float segment = floor((angle / TAU) * 96.0);
+	float hash = fract(sin(segment * 12.9898) * 43758.5453);
+	// Strichel, die von der Mitte nach außen fließen.
+	float dash = fract(radius * 5.0 - TIME * (0.8 + 1.6 * hash));
+	float dash_shape = smoothstep(0.0, 0.2, dash) * (1.0 - smoothstep(0.45, 0.95, dash));
+	// Sichtkegel frei halten; zum Screen-Rand hin ausblenden.
+	float band = smoothstep(0.16, 0.42, radius);
+	float edge = 1.0 - smoothstep(0.52, 0.80, radius);
+	// intensity 0 => alpha 0 (vollstaendig transparent; der Layer ist
+	// unterhalb der Schwelle ohnehin verborgen — kein Früh-Return nötig,
+	// GDShader verbietet `return` in fragment()).
+	float alpha = intensity * band * edge * dash_shape * (0.06 + 0.22 * hash);
+	// Vom Screen-Inhalt dahinter einfärben + additive Aufhellung.
+	vec3 behind = texture(screen_tex, SCREEN_UV).rgb;
+	vec3 tint = behind * 0.5 + vec3(0.40, 0.50, 0.70);
+	COLOR = vec4(tint, alpha);
+}
+"""
+
 ## Kamera-Referenz (einmalig via setup()).
 var _camera: Camera3D = null
 ## Basis-FOV der Kamera (bei start_effect() captured).
@@ -56,6 +112,15 @@ var _particles: GPUParticles3D = null
 var _light: OmniLight3D = null
 var _vignette_layer: CanvasLayer = null
 var _vignette_rect: TextureRect = null
+## v0.1.6.39: Streak-Intensität (0..1-Ziel) — main.gd setzt sie pro Warp-
+## Telemetrie; _process() glättet sie in den Shader. stop_effect() setzt
+## Ziel + Glättung auf 0 und verbirgt den Layer.
+var streak_intensity := 0.0
+var _streak_layer: CanvasLayer = null
+var _streak_rect: ColorRect = null
+var _streak_mat: ShaderMaterial = null
+## Geglättete Intensität (der gerenderte Wert).
+var _streak_smooth := 0.0
 
 
 ## Einmaliges Verdrahten durch main.gd: Kamera referenzieren + FX bauen.
@@ -107,6 +172,24 @@ func _build_fx() -> void:
 	_vignette_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_vignette_layer.add_child(_vignette_rect)
 	_vignette_layer.visible = false
+	# Screen-Space-Streaks (v0.1.6.39): CanvasLayer + Full-Rect-ColorRect mit
+	# Inline-Shader; Intensität 0 => Layer verborgen (kein Full-Screen-Draw
+	# im Idle — _process schaltet).
+	_streak_layer = CanvasLayer.new()
+	_streak_layer.layer = STREAK_LAYER
+	_streak_layer.name = "WarpStreaks"
+	add_child(_streak_layer)
+	_streak_rect = ColorRect.new()
+	_streak_rect.name = "StreakRect"
+	_streak_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_streak_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_streak_mat = ShaderMaterial.new()
+	var streak_shader := Shader.new()
+	streak_shader.code = STREAK_SHADER_CODE
+	_streak_mat.shader = streak_shader
+	_streak_rect.material = _streak_mat
+	_streak_layer.add_child(_streak_rect)
+	_streak_layer.visible = false
 
 
 ## Baut den radialen Vignetten-Gradienten (transparente Mitte, dunkler Rand).
@@ -121,6 +204,23 @@ func _build_vignette_texture() -> GradientTexture2D:
 	tex.width = 256
 	tex.height = 256
 	return tex
+
+
+## v0.1.6.39: glättet die Streak-Intensität pro Frame (Telemetrie trifft nur
+## ~5 Hz) und treibt den Shader; unter dem Schwellwert bleibt der Layer
+## verborgen (kein Full-Screen-Draw im Idle).
+func _process(delta: float) -> void:
+	if _streak_mat == null:
+		return
+	var target := clampf(streak_intensity, 0.0, 1.0)
+	var k := 1.0 - exp(-delta / STREAK_SMOOTH_S)
+	_streak_smooth = lerpf(_streak_smooth, target, k)
+	if _streak_smooth < STREAK_HIDE_BELOW and target <= STREAK_HIDE_BELOW:
+		_streak_smooth = 0.0
+		_streak_layer.visible = false
+		return
+	_streak_layer.visible = true
+	_streak_mat.set_shader_parameter("intensity", _streak_smooth)
 
 
 ## Warp-Effekte einschalten (idempotent): FOV captured + auf WARP_FOV gesetzt,
@@ -140,7 +240,8 @@ func start_effect() -> void:
 
 
 ## Warp-Effekte ausschalten (idempotent): FOV zurueck auf die Basis, Partikel
-## aus, Glow aus, Vignette versteckt.
+## aus, Glow aus, Vignette versteckt; v0.1.6.39: Streak-Intensität (Ziel +
+## geglättet) auf 0 und Streak-Layer verborgen.
 func stop_effect() -> void:
 	if _camera == null or not _active:
 		return
@@ -151,4 +252,8 @@ func stop_effect() -> void:
 		_light.light_energy = 0.0
 	if _vignette_layer != null:
 		_vignette_layer.visible = false
+	streak_intensity = 0.0
+	_streak_smooth = 0.0
+	if _streak_layer != null:
+		_streak_layer.visible = false
 	_active = false

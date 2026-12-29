@@ -84,6 +84,11 @@ const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 ## Muster wie tactical_overlay.gd (6.7); Datenquelle warp_telemetry_received.
 const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
 const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
+## v0.1.6.39 (Roadmap 6.8l): Referenz-Tempo fuer die Warp-Streak-Intensitaet
+## — das Cruise-Tempo des Default-WarpProfils (3 AU/s, `warp_speed_au_s` in
+## crates/ragespace_server/src/warp_runtime/cost.rs) in m/s (3 * AU_M mit
+## AU_M = 149597870700.0). Cruising => Intensitaet ~1.
+const WARP_STREAK_REF_MPS: float = 448793612100.0
 ## v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
 ## Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1; siehe overview_rmb_selftest.gd).
 const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_rmb_selftest.gd")
@@ -156,6 +161,11 @@ const ASTEROID_MAX_RADIUS: float = 11.0
 @onready var server_launcher = $ServerLauncher
 @onready var camera: Camera3D = $Camera
 @onready var ships_root: Node3D = $Ships
+## v0.1.6.39 (Roadmap 6.8l): Starfield-Schale aus main.tscn. Ungetypt:
+## starfield.gd hat keinen class_name, follow_absolute_position() ist am
+## Basistyp MultiMeshInstance3D nicht statisch erkennbar (dynamische
+## Aufloesung zur Laufzeit — Muster wie fitting_window/server_launcher).
+@onready var starfield = $Starfield
 @onready var info_label: Label = $Hud/InfoLabel
 ## v0.4.2 (Prompt 4.3): Kampf-HUD — Statusbalken fuer die drei
 ## Kampfschichten des eigenen Schiffs (Schild/Panzerung/Rumpf).
@@ -1261,6 +1271,18 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		if int(entry.get("entity_id", -1)) == own_entity_id:
 			own_velocity = entry.get("velocity", Vector3.ZERO)
 			break
+	# v0.1.6.39 (Roadmap 6.8l): Motion Cues — der Schale die eigene
+	# Geschwindigkeit fuer den Parallax-Lead mitgeben (hart gecappt in
+	# starfield.gd: Warp ist superluminal ~4,5e11 m/s, ein ungecappter
+	# Lead wuerde die Schale aus dem Sichtkegel werfen). Die absolute
+	# Position wird NICHT auf den Knoten gerechnet — der schiff-
+	# zentrierte Frame (6.8i Floating Origin) verankert die Schale
+	# bereits am Szenen-Ursprung, und f32 wuerde Katalogdistanzen in
+	# ~16-km-Schritte quantisieren.
+	if starfield != null:
+		starfield.follow_absolute_position(
+			snapshot.get("origin_m", PackedFloat64Array()), own_velocity
+		)
 	var seen: Dictionary = {}
 	for entry in snapshot_ships:
 		var entity_id: int = int(entry.get("entity_id", -1))
@@ -1406,6 +1428,10 @@ func _clear_ships() -> void:
 		warp_fx.stop_effect()
 	if warp_hud != null:
 		warp_hud.feed("idle", 0.0, 0.0, 0.0)
+	# v0.1.6.39 (Roadmap 6.8l): Parallax-Lead zurueck auf 0 (die Schale
+	# steht wieder still, bis neue Snapshots eintreffen).
+	if starfield != null:
+		starfield.position = Vector3.ZERO
 	# v0.5.4: Asteroiden-/Wrack-Visuals entfernen, Throttle/Strahl
 	# zuruecksetzen (die Welt ist leer, bis wieder Snapshots eintreffen).
 	for entity_id in asteroids.keys():
@@ -1575,12 +1601,24 @@ func _on_warp_result(success: bool, message: String) -> void:
 ## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt) und schaltet die
 ## Warp-FX. Aktive Phasen (aligning..dropout) = FX an; idle/done = FX aus.
 ## start_effect/stop_effect sind idempotent, daher pro Snapshot sicher.
+## v0.1.6.39 (Roadmap 6.8l): zusaetzlich die Streak-Intensitaet aus Phase +
+## Tempo ableiten (siehe warp_fx.gd::streak_intensity).
 func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, progress: float) -> void:
 	if warp_hud != null:
 		warp_hud.feed(phase, speed_mps, remaining_m, progress)
 	if warp_fx == null:
 		return
 	var active := phase != "idle" and phase != "done" and phase != ""
+	# v0.1.6.39: Aligning ist Vor-Warp (keine Streaks); alles andere =
+	# Tempo/Referenz-Tempo (3 AU/s) geklemmt auf 0..1 — die echte
+	# Server-Tempo-Kurve liefert den natuerlichen Ramp-up
+	# (Accelerating) und Abklang (Decelerating); `progress` ist als
+	# Rampe unbrauchbar, weil global ueber den ganzen Warp.
+	# idle/done laufen ueber stop_effect() zurueck auf 0.
+	var streak := 0.0
+	if active and phase != "aligning":
+		streak = clampf(speed_mps / WARP_STREAK_REF_MPS, 0.0, 1.0)
+	warp_fx.streak_intensity = streak
 	if active:
 		warp_fx.start_effect()
 	else:
