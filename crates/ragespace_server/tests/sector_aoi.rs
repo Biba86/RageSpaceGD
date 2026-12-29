@@ -36,7 +36,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ragespace_client::NetClient;
-use ragespace_server::net::{run, ServerRunConfig, DEFAULT_SHIP_ID};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent, DEFAULT_SHIP_ID};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ServerMessage, ShipSnapshot, ShipTemplate};
 
@@ -218,7 +218,7 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die
         // Thread-Grenze in einen String umwandeln (test-lokal).

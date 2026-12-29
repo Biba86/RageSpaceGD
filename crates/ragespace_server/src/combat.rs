@@ -488,6 +488,26 @@ impl CombatWorld {
         world
     }
 
+    /// Wie [`CombatWorld::new`], aber mit dem Landmarken-Feld aus
+    /// [`crate::start_world`] (Motion Cues, v0.1.6.40 / Roadmap 6.8m):
+    /// [`start_world::START_LANDMARK_COUNT`] Asteroiden in zwei
+    /// deterministischen Schalen (800 m / 3 km, 3D-verteilt) um den
+    /// Nullort, alle mit [`DEFAULT_ASTEROID_HP`] Trefferpunkten.
+    /// WHY: seit 6.8i ist die Szene schiff-zentriert und die Starfield-
+    /// Schale klebt im selben Frame (6.8l) — ohne Welt-Objekte in
+    /// Reichweite gibt es beim Fliegen keinen visuellen Bezugspunkt;
+    /// die relativierten Landmarken-Positionen (6.8i) strömen sichtbar
+    /// vorbei. Produktion setzt
+    /// [`crate::net::ServerRunConfig::start_world`] auf `Landmarks`.
+    #[must_use]
+    pub fn with_start_landmarks(catalog: &GameCatalog) -> Self {
+        let mut world = Self::new();
+        for position in crate::start_world::landmark_positions() {
+            world.spawn_asteroid(position, DEFAULT_ASTEROID_HP, catalog);
+        }
+        world
+    }
+
     /// Spawnt einen Asteroiden mit `max_hp` Trefferpunkten an `position`
     /// und gibt die server-generierte Entity-ID zurück (aufsteigend ab
     /// [`SERVER_ENTITY_ID_BASE`] + 1 — deterministisch und kollisionsfrei
@@ -1553,6 +1573,38 @@ mod tests {
         }
         // Determinismus: ein zweiter Aufbau liefert identische Listen.
         let world2 = CombatWorld::with_default_asteroid_field(&catalog);
+        assert_eq!(world.asteroid_snapshots(), world2.asteroid_snapshots());
+    }
+
+    #[test]
+    fn start_landmarken_feld_ist_deterministisch_und_aus_dem_nullort_sichtbar() {
+        // v0.1.6.40 (Roadmap 6.8m): Motion-Cue-Landmarken.
+        let catalog = test_catalog();
+        let world = CombatWorld::with_start_landmarks(&catalog);
+        assert_eq!(
+            world.asteroid_count(),
+            crate::start_world::START_LANDMARK_COUNT
+        );
+        for asteroid in &world.asteroid_snapshots() {
+            assert_eq!(asteroid.hp, DEFAULT_ASTEROID_HP);
+            assert_eq!(asteroid.max_hp, DEFAULT_ASTEROID_HP);
+        }
+        // AOI: Das eigene Schiff startet im Nullort — dort liegt das
+        // DeepSpace-Grid (nächster Anker ~11,9 Mrd. m entfernt);
+        // alle Landmarken müssen für genau diesen Beobachter sichtbar
+        // sein (DeepSpace-Paar, ≤ DEEP_SPACE_GRID_RADIUS_M).
+        let visible = world.asteroid_snapshots_visible_to(
+            DEFAULT_SYSTEM_ID,
+            ragespace_shared::DEEP_SPACE_GRID_ID,
+            DVec3::ZERO,
+        );
+        assert_eq!(
+            visible.len(),
+            crate::start_world::START_LANDMARK_COUNT,
+            "Landmarken müssen aus dem Nullort (DeepSpace) AOI-sichtbar sein"
+        );
+        // Determinismus: ein zweiter Aufbau liefert identische Listen.
+        let world2 = CombatWorld::with_start_landmarks(&catalog);
         assert_eq!(world.asteroid_snapshots(), world2.asteroid_snapshots());
     }
 

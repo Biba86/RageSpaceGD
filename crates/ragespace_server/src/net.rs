@@ -153,6 +153,28 @@ pub const DEFAULT_MAX_CLIENTS: usize = 64;
 /// zugewiesen wird (muss im `GameCatalog` aus `assets_data/` existieren).
 pub const DEFAULT_SHIP_ID: &str = "frigate_01";
 
+/// v0.1.6.40 (Roadmap 6.8m): Inhalt der Kampfschaden-Welt beim
+/// Server-Start (siehe [`ServerRunConfig::start_world`]). Ersetzt das
+/// Boolean [`ServerRunConfig::default_asteroid_field`] (v0.1.6.24,
+/// User-Bugliste 6), weil die Produktion seit 6.8m nicht mehr leer
+/// startet, sondern Motion-Cue-Landmarken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartWorldContent {
+    /// Leere Kampfschaden-Welt ([`CombatWorld::new`]) — kein Welt-Inhalt.
+    #[default]
+    Empty,
+    /// Deterministisches Default-Asteroidenfeld (6 Platzhalter im
+    /// 500-m-Ring, [`CombatWorld::with_default_asteroid_field`]) —
+    /// Bestandsverhalten, das die Integrationstests pinnen.
+    DefaultField,
+    /// Motion-Cue-Landmarken ([`CombatWorld::with_start_landmarks`]):
+    /// 12 Asteroiden in zwei Schalen (800 m / 3 km, 3D-verteilt) um den
+    /// Nullort — Produktion seit v0.1.6.40 (Roadmap 6.8m): im schiff-
+    /// zentrierten Frame (6.8i) strömen ihre relativierten Positionen
+    /// beim Fliegen sichtbar vorbei.
+    Landmarks,
+}
+
 /// Laufzeit-Konfiguration für [`run`].
 ///
 /// Hinweis: kein `Clone`-Derive — [`mpsc::Sender`] ist nicht `Clone`, und
@@ -217,13 +239,13 @@ pub struct ServerRunConfig {
     /// `RAGESPACE_WARP_MODE` (siehe `main::load_config`);
     /// Integrationstests setzen den Modus explizit.
     pub warp_mode: WarpMode,
-    /// v0.1.6.24 (User-Bugliste 6): `true` spawnnt beim Welt-Start das
-    /// deterministische Default-Asteroidenfeld (6 Platzhalter-Asteroiden
-    /// im 500-m-Ring) — Bestandsverhalten, das die Integrationstests
-    /// pinnen; `false` startet eine leere Kampfschaden-Welt. Produktion
-    /// (`main`) setzt `false`, bis echter Asteroiden-Inhalt existiert
-    /// (siehe [`CombatWorld::with_default_asteroid_field`]).
-    pub default_asteroid_field: bool,
+    /// v0.1.6.40 (Roadmap 6.8m): Welt-Inhalt beim Server-Start —
+    /// [`StartWorldContent::Landmarks`] (Motion-Cue-Landmarken,
+    /// Produktion), [`StartWorldContent::DefaultField`] (deterministisches
+    /// 6er-Platzhalterfeld, von den Integrationstests gepinnt) oder
+    /// [`StartWorldContent::Empty`] (leere Welt). Ersetzt das frühere
+    /// Boolean `default_asteroid_field` (v0.1.6.24, User-Bugliste 6).
+    pub start_world: StartWorldContent,
 }
 
 /// Führt den Dedicated Server aus, bis `cfg.max_ticks` Ticks vergangen sind,
@@ -385,14 +407,14 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
     // HP-Kaskade (Schild -> Panzerung -> Rumpf) und Wrack-/Loot-
     // Container. Die Damage-Autorität ist ausschließlich `apply_damage`
-    // (ragespace_shared::combat). v0.1.6.24 (User-Bugliste 6): Das
-    // Default-Asteroidenfeld (6 Platzhalter-Asteroiden) wird nur auf
-    // Wunsch gespawnnt (`cfg.default_asteroid_field`; Tests pinnen es
-    // ein, Produktion startet leer).
-    let mut combat = if cfg.default_asteroid_field {
-        CombatWorld::with_default_asteroid_field(&cfg.catalog)
-    } else {
-        CombatWorld::new()
+    // (ragespace_shared::combat). v0.1.6.40 (Roadmap 6.8m): Der Welt-
+    // Inhalt kommt aus `cfg.start_world` — Produktion spawnnt die
+    // Motion-Cue-Landmarken, die Integrationstests pinnen das
+    // Default-Asteroidenfeld ein.
+    let mut combat = match cfg.start_world {
+        StartWorldContent::Empty => CombatWorld::new(),
+        StartWorldContent::DefaultField => CombatWorld::with_default_asteroid_field(&cfg.catalog),
+        StartWorldContent::Landmarks => CombatWorld::with_start_landmarks(&cfg.catalog),
     };
     info!(
         asteroids = combat.asteroid_count(),
@@ -2066,7 +2088,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         let result = run(cfg);
         assert!(
@@ -2097,7 +2119,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         assert!(
             run(cfg).is_err(),
@@ -2131,7 +2153,7 @@ mod tests {
             world_store: test_world_store(),
             // v0.1.6.0 (Prompt 6.0c.1): Bestandsverhalten unverändert.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         let result = run(cfg);
         assert!(
@@ -2165,7 +2187,7 @@ mod tests {
             locales: test_locales(),
             world_store: test_world_store(),
             warp_mode: mode,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         assert_eq!(cfg.warp_mode, WarpMode::Timed);
         // Ohne Env-Var bleibt der Default (seit v0.1.6.27: `Timed`).

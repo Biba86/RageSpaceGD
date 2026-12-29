@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use ragespace_client::NetClient;
 use ragespace_server::combat::{DEFAULT_ASTEROID_COUNT, DEFAULT_ASTEROID_HP};
-use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{
     AsteroidSnapshot, EntityId, GameCatalog, ServerMessage, ShipFitting, ShipSlots, ShipSnapshot,
@@ -178,7 +178,7 @@ fn spawn_server(
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         run(cfg).map_err(|err| err.to_string())
     });

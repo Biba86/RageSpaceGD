@@ -92,7 +92,8 @@ use tracing::{error, info};
 
 use ragespace_server::admin::DEFAULT_ADMIN_BIND_ADDR;
 use ragespace_server::net::{
-    run, ServerRunConfig, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS, DEFAULT_SHIP_ID,
+    run, ServerRunConfig, StartWorldContent, DEFAULT_BIND_ADDR, DEFAULT_MAX_CLIENTS,
+    DEFAULT_SHIP_ID,
 };
 use ragespace_server::persistence::{Store, DEFAULT_WORLD_DB_FILE};
 use ragespace_server::warp_mode::resolve_warp_mode;
@@ -390,11 +391,14 @@ fn load_config(
         // `RAGESPACE_WARP_MODE`, Default `Timed` = 4-Phasen-Warp-Sequenz
         // seit v0.1.6.27).
         warp_mode,
-        // v0.1.6.24 (User-Bugliste 6): Produktion startet OHNE das
-        // Default-Asteroidenfeld (leere Kampfschaden-Welt) — die 6
-        // Platzhalter waren der einzige Asteroiden-Inhalt; echter Inhalt
-        // folgt in einem späteren Prompt. Tests pinnen `true` ein.
-        default_asteroid_field: false,
+        // v0.1.6.24 (User-Bugliste 6): Produktion startete OHNE das
+        // Default-Asteroidenfeld (leere Kampfschaden-Welt). v0.1.6.40
+        // (Roadmap 6.8m): Produktion startet mit den Motion-Cue-
+        // Landmarken (12 Asteroiden in zwei Schalen um den Nullort) —
+        // im schiff-zentrierten Frame (6.8i) sind sie die einzigen
+        // visuellen Bezugspunkte beim Fliegen. Die Integrationstests
+        // pinnen `StartWorldContent::DefaultField` (Bestandsverhalten).
+        start_world: StartWorldContent::Landmarks,
     })
 }
 

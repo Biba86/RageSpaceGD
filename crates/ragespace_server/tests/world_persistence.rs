@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use ragespace_client::NetClient;
-use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent};
 use ragespace_server::persistence::{SharedStore, Store, STARTING_CREDITS};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{EconomyConfig, GameCatalog, ServerMessage, ShipFitting, ShipTemplate};
@@ -117,7 +117,7 @@ fn udp_flow_legt_konto_an_und_persistiert_fitting() {
             world_store: store_for_server,
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
         // Grenze in einen String umwandeln (Test-lokal, gleiches Muster
@@ -301,7 +301,7 @@ fn admin_welt_endpunkte_verwalten_konten_und_markt_orders() {
             world_store: store_for_server,
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         run(cfg).map_err(|err| err.to_string())
     });

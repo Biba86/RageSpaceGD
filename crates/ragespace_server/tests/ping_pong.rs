@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ragespace_client::NetClient;
-use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ShipTemplate};
 
@@ -83,7 +83,7 @@ fn udp_handshake_ping_pong_mit_rtt() {
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die Thread-
         // Grenze in einen String umwandeln (Test-lokal, Server-API bleibt).

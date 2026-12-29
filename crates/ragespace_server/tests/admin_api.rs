@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use ragespace_server::admin::SERVER_VERSION;
-use ragespace_server::net::{run, ServerRunConfig};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent};
 use ragespace_server::persistence::STARTING_CREDITS;
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ShipTemplate};
@@ -125,7 +125,7 @@ fn admin_api_health_stats_und_shutdown() {
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         run(cfg).map_err(|err| err.to_string())
     });
@@ -437,7 +437,7 @@ fn admin_api_space_liefert_katalog_space_objekte() {
                     .expect("In-Memory-Welt-DB muss öffnen"),
             ),
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         run(cfg).map_err(|err| err.to_string())
     });

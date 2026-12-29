@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use ragespace_client::NetClient;
-use ragespace_server::net::{run, ServerRunConfig, DEFAULT_SHIP_ID};
+use ragespace_server::net::{run, ServerRunConfig, StartWorldContent, DEFAULT_SHIP_ID};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ServerMessage, ShipTemplate};
 
@@ -102,7 +102,7 @@ fn world_snapshot_broadcast_zeigt_bewegung() {
             ),
             // v0.1.6.0 (Prompt 6.0c.1): Warp-Modus — Bestandsverhalten.
             warp_mode: WarpMode::Instant,
-            default_asteroid_field: true,
+            start_world: StartWorldContent::DefaultField,
         };
         // run() liefert Box<dyn Error> (nicht Send) -> fuer die
         // Thread-Grenze in einen String umwandeln (Test-lokal).

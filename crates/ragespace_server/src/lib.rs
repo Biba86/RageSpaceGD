@@ -55,11 +55,18 @@
 //! v0.1.6.27 (Prompt 6.8b) verdrahtet sie in [`net`]: Registry pro
 //! Client, Flug-Ueberschreibung im Tick-Loop, Energie-Abbuchung über
 //! die Kampf-Schaden-Welt und ~5-Hz-Telemetrie-Broadcast.
+//!
+//! v0.1.6.40 (Roadmap 6.8m): Das Modul [`start_world`] trägt die
+//! deterministischen Landmarken-Positionen (zwei Schalen um den
+//! Nullort) für Motion Cues im schiff-zentrierten Frame — gespawnnt
+//! von [`combat::CombatWorld::with_start_landmarks`], ausgewählt über
+//! [`net::ServerRunConfig::start_world`].
 
 pub mod admin;
 pub mod combat;
 pub mod grid_state;
 pub mod net;
 pub mod persistence;
+pub mod start_world;
 pub mod warp_mode;
 pub mod warp_runtime;
