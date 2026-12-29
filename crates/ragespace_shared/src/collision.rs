@@ -7,9 +7,11 @@
 //! wie Warp-Dropout und Grid-Annäherung ([`clamp_outside_exclusion`],
 //! [`SpaceObject::min_standoff_m`]).
 //!
-//! **Sterne sind bewusst keine Hindernisse** (siehe
-//! [`resolve_ship_collisions`]): ihre Riesen-Exklusion (Radius +
-//! Korona + 10 km) ist Warp-/Grid-Grenze, keine Oberfläche.
+//! **Sterne und Sprungtore sind bewusst keine Hindernisse** (siehe
+//! [`resolve_ship_collisions`]): ihre Exklusion (Radius + Korona +
+//! 10 km bzw. Radius + 2,5 km) ist Warp-/Grid-Grenze, keine
+//! Oberfläche. Ein Push-out am Sprungtor würde Schiffe zwangsläufig
+//! aus der 2500-m-Jump-Proximity (Roadmap 6.9a) herausdrücken.
 //!
 //! Modell pro Objekt (in Slice-Reihenfolge, deterministisch):
 //! 1. **Überlappung**: Schiffskern näher am Objekt-Kern als dessen
@@ -63,14 +65,17 @@ pub struct CollisionEvent {
 /// Eingabe-Reihenfolge. Überlappete Exklusionszonen lösen sequentiell
 /// auf (kein iterativer Solver) — der letzte Push-out gewinnt.
 ///
-/// [`SpaceObjectKind::Star`]-Objekte werden bewusst übersprungen: ihre
-/// Exklusion (Radius + Korona + 10 km; z. B. 121 Mio. m für
-/// `sol_alpha_star`) ist Warp-/Grid-Grenze, keine physikalische
-/// Oberfläche — wie Warp-Dropout (nur Ziel-Anker) und Grid-Annäherung
-/// (nur Anker-Objekte) nehmen auch hier nur greifbare Körper teil. Ein
-/// Push-out am Stern würde Schiffe am System-Nullort (Test-Spawns,
+/// [`SpaceObjectKind::Star`]- und [`SpaceObjectKind::Stargate`]-Objekte
+/// werden bewusst übersprungen: ihre Exklusion (Stern: Radius +
+/// Korona + 10 km, z. B. 121 Mio. m für `sol_alpha_star`; Sprungtor: Radius +
+/// 2,5 km) ist Warp-/Grid-Grenze, keine physikalische Oberfläche — wie
+/// Warp-Dropout (nur Ziel-Anker) und Grid-Annäherung (nur Anker-Objekte)
+/// nehmen auch hier nur greifbare Körper teil. Ein Push-out am Stern
+/// würde Schiffe am System-Nullort (Test-Spawns,
 /// `StartWorldContent::DefaultField`) hunderte Millionen Meter
-/// teleportieren und die Welt-Zustände zerstören.
+/// teleportieren und die Welt-Zustände zerstören; ein Push-out am
+/// Sprungtor (Standoff 2700 m > 2500 m Jump-Proximity) würde jedes
+/// Schiff zwangsläufig aus der Jump-Reichweite drängen (Roadmap 6.9a).
 pub fn resolve_ship_collisions(
     position: &mut DVec3,
     velocity: &mut Vec3,
@@ -78,7 +83,10 @@ pub fn resolve_ship_collisions(
 ) -> Vec<CollisionEvent> {
     let mut events = Vec::new();
     for object in objects {
-        if matches!(object.kind, SpaceObjectKind::Star { .. }) {
+        if matches!(
+            object.kind,
+            SpaceObjectKind::Star { .. } | SpaceObjectKind::Stargate { .. }
+        ) {
             continue;
         }
         let center = object.position_vec();
@@ -329,5 +337,40 @@ mod tests {
         assert!(events.is_empty(), "Der Stern darf keinen Kontakt melden");
         assert_eq!(position, DVec3::ZERO, "kein Push-out am Stern");
         assert_eq!(velocity, Vec3::new(0.0, 0.0, -250.0), "kein Slide am Stern");
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Sprungtore sind Warp-Portale, keine
+    /// physischen Hindernisse. Ihr Standoff (Radius + 2,5 km = 2700 m
+    /// für `radius_m: 200`) ist größer als die Jump-Proximity (2500 m)
+    /// — ein Push-out würde jedes Schiff zwangsläufig aus der
+    /// Jump-Reichweite drängen und Sprünge unmöglich machen.
+    #[test]
+    fn sprungtore_sind_keine_kollisions_hindernisse() {
+        let gate = SpaceObject {
+            id: "gate".to_string(),
+            name: "Sprungtor".to_string(),
+            system_id: "test_system".to_string(),
+            position_m: [0.0, 0.0, 0.0],
+            radius_m: 200.0,
+            grid_radius_m: 5_000.0,
+            anchor_mode: GridAnchorMode::Centered,
+            kind: SpaceObjectKind::Stargate {
+                target_system_id: "ziel".to_string(),
+                target_object_id: "ziel_gate".to_string(),
+            },
+        };
+        let objects = [gate];
+        // 1000 m vom Tor-Kern: innerhalb des 2700-m-Standoffs UND
+        // innerhalb der 2500-m-Jump-Proximity — darf unverändert bleiben.
+        let mut position = DVec3::new(1_000.0, 0.0, 0.0);
+        let mut velocity = Vec3::ZERO;
+        let events = resolve_ship_collisions(&mut position, &mut velocity, &objects);
+        assert!(events.is_empty(), "Das Tor darf keinen Kontakt melden");
+        assert_eq!(
+            position,
+            DVec3::new(1_000.0, 0.0, 0.0),
+            "kein Push-out am Tor"
+        );
+        assert_eq!(velocity, Vec3::ZERO, "kein Slide am Tor");
     }
 }

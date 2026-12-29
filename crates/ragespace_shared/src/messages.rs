@@ -107,8 +107,12 @@ pub enum ClientMessage {
     ///
     /// `gate_id` ist die ID des Sprungtors (siehe
     /// [`crate::templates::StargateTemplate`]). Der Server prüft,
-    /// dass das Tor physisch in der aktuellen Zone des Schiffes liegt.
-    /// Antwort: [`ServerMessage::WarpResult`].
+    /// dass das Tor physisch in der aktuellen Zone des Schiffes liegt
+    /// und sich das Schiff in der Jump-Proximity (<= 2500 m) am Tor
+    /// befindet (v0.1.6.50, Roadmap 6.9a); bei Erfolg landet es
+    /// deterministisch 12 000 m vor dem **Ziel**-Tor (Zwilling) mit
+    /// Blick darauf — nicht mehr am Zonen-Ursprung. Antwort:
+    /// [`ServerMessage::WarpResult`].
     ActivateStargate { gate_id: String },
     /// v0.5.2 (Prompt 5.3): Hangar-Transfer zwischen dem Laderaum des
     /// eigenen Schiffes und dem Hangar der Raumstation, in der das
@@ -414,10 +418,13 @@ pub enum ServerMessage {
     /// [`ClientMessage::ActivateStargate`]).
     ///
     /// Erfolg: `ok = true`, `error = None` — das Schiff steht in der
-    /// Ziel-Zone (Physik-Zustand: Zonen-Ursprung, Ruhe; Lock und
-    /// Bergbau aufgehoben). Ablehnung (unbekannte Zone, Zone in
+    /// Ziel-Zone (Lock und Bergbau aufgehoben). Physik-Zustand: Bei
+    /// `WarpToZone` am Zonen-Ursprung (Ruhe); bei `ActivateStargate`
+    /// deterministisch 12 000 m vor dem Ziel-Tor mit Blick darauf
+    /// (v0.1.6.50, Roadmap 6.9a). Ablehnung (unbekannte Zone, Zone in
     /// fremdem System, unbekanntes Sprungtor, Tor nicht in der
-    /// aktuellen Zone): `ok = false`, `error = Some(Meldung)`.
+    /// aktuellen Zone, Tor außer Reichweite > 2500 m): `ok = false`,
+    /// `error = Some(Meldung)`.
     WarpResult {
         /// `true` = Warp serverseitig übernommen.
         ok: bool,

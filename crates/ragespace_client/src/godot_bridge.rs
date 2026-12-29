@@ -463,9 +463,10 @@ impl NetworkNode {
     /// System (`ClientMessage::ActivateStargate`, zuverlässiger Channel).
     ///
     /// `gate_id` muss ein Sprungtor des Katalogs sein; der Server
-    /// validiert, dass der Client in der Zone des Tores steht, setzt die
-    /// Physik-Geschwindigkeit zurück und setzt das Schiff in
-    /// Ziel-System/Ziel-Zone — Antwort mit `WarpResult` (siehe
+    /// validiert, dass der Client in der Zone des Tores steht und sich
+    /// in der Jump-Proximity (<= 2500 m) am Tor befindet
+    /// (v0.1.6.50, Roadmap 6.9a), und setzt das Schiff deterministisch
+    /// 12 000 m vor dem Ziel-Tor auf — Antwort mit `WarpResult` (siehe
     /// [`NetworkNode::warp_to_zone`]). `false` = nicht verbunden oder
     /// Encode-Fehler.
     #[func]

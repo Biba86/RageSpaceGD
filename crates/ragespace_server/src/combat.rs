@@ -89,7 +89,7 @@ use crate::grid_state::{is_visible_to, resolve_spawn_grid};
 use ragespace_shared::{
     apply_damage, AsteroidSnapshot, CruiseController, CruisePhase, EntityId, GameCatalog,
     ModuleKind, ModuleTemplate, ShipCombatState, ShipFitting, ShipPhysicsState, ShipSnapshot,
-    ShipTemplate, WreckSnapshot,
+    ShipTemplate, SpaceObject, SpaceObjectKind, WreckSnapshot,
 };
 
 /// Anzahl Asteroiden im deterministischen Startfeld (Prompt 4.2).
@@ -124,6 +124,18 @@ pub const DEFAULT_SYSTEM_ID: &str = "sol_alpha";
 /// v0.5.0 (Prompt 5.1): Start-Zone des Servers (Asteroidengürtel in
 /// [`DEFAULT_SYSTEM_ID`], siehe `assets_data/systems/sol_alpha.ron`).
 pub const DEFAULT_ZONE_ID: &str = "sol_alpha_belt";
+
+/// v0.1.6.50 (Roadmap 6.9a): Jump-Proximity eines Sprungtors in Metern
+/// — [`CombatWorld::activate_stargate`] verlangt, dass das Schiff
+/// höchstens [`STARGATE_JUMP_PROXIMITY_M`] weit vom aktiven Tor entfernt
+/// steht (sonst [`CombatError::GateOutOfRange`]).
+///
+/// WHY: EVE-University „Stargates" — in EVE springt man erst innerhalb
+/// von 2500 m an ein Tor (darüber: Annähern/Hand hab). Der Wert ist
+/// f64, weil Tor-Weltkoordinaten f64-Meter sind (Zwei-Ebenen-Regel);
+/// der bestehende [`CombatError::OutOfRange`] bleibt f32 (Waffen-
+/// Reichweiten sind Sublight-Skala).
+pub const STARGATE_JUMP_PROXIMITY_M: f64 = 2_500.0;
 
 /// Physischer Aufenthalt eines Welt-Objekts (v0.5.0, Prompt 5.1).
 ///
@@ -225,11 +237,37 @@ pub enum CombatError {
         gate_id: String,
     },
     /// v0.5.0 (Prompt 5.1): Das Sprungtor liegt nicht in der aktuellen
-    /// Zone des Schiffes (Tore sind reine Katalog-Entitäten ohne
-    /// Welt-Position — aktivierbar nur aus der eigenen Zone heraus).
+    /// Zone des Schiffes — aktivierbar nur aus der Zone heraus, in der
+    /// das Tor liegt (v0.1.6.50: Welt-Position und Jump-Proximity
+    /// prüft [`CombatWorld::activate_stargate`] gegen das
+    /// Katalog-Welt-Objekt des Tores).
     GateNotInCurrentZone {
         /// Die ID des Sprungtors.
         gate_id: String,
+    },
+    /// v0.1.6.50 (Roadmap 6.9a): Das Ziel-Tupel des Sprungtors löst
+    /// nicht auf — die referenzierte Ziel-Objekt-ID existiert nicht im
+    /// Sternsystem-Katalog. Komplette Ablehnung (kein halber
+    /// Zonenwechsel). WHY defensiv: [`GameCatalog::validate_space_objects`]
+    /// prüft die Tupel fail-fast beim Katalog-Laden — im Produktions-
+    /// pfad unerreichbar, hier trotzdem explizit (Ausbaustoff für
+    /// 6.9b/6.9c).
+    GateTargetUnresolved {
+        /// Die ID des Sprungtors.
+        gate_id: String,
+        /// Die nichtexistent referenzierte Ziel-Objekt-ID.
+        target_object_id: String,
+    },
+    /// v0.1.6.50 (Roadmap 6.9a): Das Schiff steht weiter als
+    /// [`STARGATE_JUMP_PROXIMITY_M`] (2500 m, EVE-Jump-Proximity) vom
+    /// aktiven Sprungtor entfernt — Sprünge verlangt Nähe (in EVE
+    /// sonst Annähern).
+    GateOutOfRange {
+        /// Die ID des Sprungtors.
+        gate_id: String,
+        /// Tatsächliche Entfernung Schiff ↔ Tor in Metern (f64 —
+        /// Weltkoordinaten-Skala; abweichend vom f32-`OutOfRange`).
+        distance_m: f64,
     },
     /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine lädt oder ist aktiv —
     /// Waffen und Bergbau sind in diesen Phasen serverseitig gesperrt.
@@ -290,6 +328,22 @@ impl fmt::Display for CombatError {
             Self::GateNotInCurrentZone { gate_id } => {
                 write!(f, "Sprungtor {gate_id} liegt nicht in der aktuellen Zone")
             }
+            Self::GateTargetUnresolved {
+                gate_id,
+                target_object_id,
+            } => write!(
+                f,
+                "Ziel-Objekt {target_object_id} von Sprungtor {gate_id} existiert nicht \
+                 im Sternsystem-Katalog"
+            ),
+            Self::GateOutOfRange {
+                gate_id,
+                distance_m,
+            } => write!(
+                f,
+                "Sprungtor {gate_id} außer Reichweite ({distance_m:.0} m > {max_m:.0} m)",
+                max_m = STARGATE_JUMP_PROXIMITY_M
+            ),
             Self::CruiseActive => write!(
                 f,
                 "Cruise-Engine lädt/aktiv — Waffen und Bergbau sind gesperrt"
@@ -1092,33 +1146,45 @@ impl CombatWorld {
         Ok(ship.zone.clone())
     }
 
-    /// v0.5.0 (Prompt 5.1): Aktiviert ein Sprungtor
+    /// v0.1.6.50 (Roadmap 6.9a): Aktiviert ein Sprungtor
     /// (`ClientMessage::ActivateStargate`) — systemübergreifender
-    /// Zonenwechsel. Sprungtore sind reine Katalog-Entitäten (ohne
-    /// Welt-Position); der Server prüft:
+    /// Zonenwechsel mit EVE-skalierter Ziel-Nähe. Der Server prüft
+    /// **alle** Bedingungen VOR jedem Zonen-Wechsel (totale Ablehnung —
+    /// kein halber Wechsel):
     ///
     /// 1. Das ausführende Schiff muss bekannt sein (`UnknownShip`),
-    /// 2. das Sprungtor muss im Katalog existieren (`UnknownGate`),
+    /// 2. das Sprungtor muss im Katalog existieren (`UnknownGate`) —
+    ///    Template UND Zwilling-Welt-Objekt (ein Tor ohne Welt-Position
+    ///    kann nicht gesprungen werden),
     /// 3. das Sprungtor muss in der **aktuellen** Zone des Schiffes
     ///    liegen (`GateNotInCurrentZone` — man springt nur aus der
-    ///    Zone heraus, in der das Tor liegt).
+    ///    Zone heraus, in der das Tor liegt),
+    /// 4. das Ziel-Tupel des Tores muss im Katalog auflösen
+    ///    (`GateTargetUnresolved` — der Ziel-Spawn am Ziel-Tor
+    ///    (`crate::net`) braucht die Welt-Position des Ziel-Objekts),
+    /// 5. das Schiff muss höchstens [`STARGATE_JUMP_PROXIMITY_M`]
+    ///    (2500 m, EVE-Jump-Proximity) vom Tor entfernt stehen
+    ///    (`GateOutOfRange`).
     ///
     /// Bei Erfolg: Der [`ZoneLocation`]-Aufenthalt des Schiffes wird
     /// auf die Zielzone des Tors getauscht (ein anderes System ist so
-    /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben. Das
-    /// Zurücksetzen des Physik-Zustands erledigt `crate::net`.
+    /// möglich), Ziel-Lock und Bergbau-Flag werden aufgehoben. Den
+    /// Physik-Zustand setzt `crate::net` auf den 12-km-Drop-out am
+    /// **Ziel-Tor** (v0.1.6.50 — nicht mehr auf den Zonen-Ursprung).
     ///
     /// v0.1.5.6 (Prompt 5.7): Die Cruise-Engine behält ihren Zustand —
     /// ein Stargate-Sprung während eines Boosts ist ausdrücklich
     /// erlaubt.
     ///
     /// # Errors
-    /// Liefert einen Fehler, wenn Schiff/Sprungtor unbekannt ist oder
-    /// das Sprungtor nicht in der aktuellen Zone liegt.
+    /// Liefert einen Fehler, wenn Schiff/Sprungtor unbekannt ist, das
+    /// Sprungtor nicht in der aktuellen Zone liegt, das Ziel-Tupel
+    /// nicht auflöst oder die Jump-Proximity (2500 m) verletzt ist.
     pub fn activate_stargate(
         &mut self,
         entity_id: EntityId,
         gate_id: &str,
+        ship_position_m: DVec3,
         catalog: &GameCatalog,
     ) -> Result<ZoneLocation, CombatError> {
         let ship = self
@@ -1133,6 +1199,46 @@ impl CombatWorld {
         if gate.zone_id != ship.zone.zone_id {
             return Err(CombatError::GateNotInCurrentZone {
                 gate_id: gate_id.to_string(),
+            });
+        }
+        // v0.1.6.50 (Roadmap 6.9a): Das Tor muss als Welt-Objekt mit
+        // aufloesendem Ziel-Tupel existieren — Proximitaets-Pruefung und
+        // Ziel-Spawn (`crate::net`) brauchen seine Welt-Position. WHY
+        // auch hier `UnknownGate`: Ein Tor-Template ohne zwillinghaftes
+        // Welt-Objekt hat keine Welt-Position und kann nicht gesprungen
+        // werden (defensiv — alle Template-Tore der Shipping-Kataloge
+        // haben ein Zwilling-Objekt; `validate_space_objects` prüft die
+        // Ziel-Tupel fail-fast beim Laden).
+        let gate_object =
+            find_space_object(catalog, gate_id).ok_or_else(|| CombatError::UnknownGate {
+                gate_id: gate_id.to_string(),
+            })?;
+        let target_object_id = match &gate_object.kind {
+            SpaceObjectKind::Stargate {
+                target_object_id, ..
+            } => target_object_id.clone(),
+            // Defensiv wie oben: Die ID verweist auf ein kein-Stargate-
+            // Welt-Objekt — kein gueltiges Sprungtor.
+            _ => {
+                return Err(CombatError::UnknownGate {
+                    gate_id: gate_id.to_string(),
+                })
+            }
+        };
+        if find_space_object(catalog, &target_object_id).is_none() {
+            return Err(CombatError::GateTargetUnresolved {
+                gate_id: gate_id.to_string(),
+                target_object_id,
+            });
+        }
+        // v0.1.6.50 (Roadmap 6.9a): Jump-Proximity — EVE-Wert 2500 m
+        // (EVE-University „Stargates": sofortiger Sprung innerhalb
+        // 2500 m, sonst Annäherung).
+        let distance_m = (ship_position_m - gate_object.position_vec()).length();
+        if distance_m > STARGATE_JUMP_PROXIMITY_M {
+            return Err(CombatError::GateOutOfRange {
+                gate_id: gate_id.to_string(),
+                distance_m,
             });
         }
         // Erfolg: Zone auf die Zielzone des Tors tauschen (kann ein
@@ -1544,6 +1650,53 @@ fn fitting_module_ids(fitting: &ShipFitting) -> Vec<String> {
         .collect()
 }
 
+/// v0.1.6.50 (Roadmap 6.9a): Sucht ein Welt-Objekt (Himmelskörper,
+/// Station, Sprungtor, …) katalogweit per ID. Iteriert die
+/// `BTreeMap`-Systeme deterministisch; Sprungtor-Templates
+/// ([`GameCatalog::stargate`]) und ihre Zwilling-Welt-Objekte teilen
+/// sich die ID (z. B. `sol_alpha_gate_tau_ceti`).
+fn find_space_object<'a>(catalog: &'a GameCatalog, object_id: &str) -> Option<&'a SpaceObject> {
+    catalog.systems.values().find_map(|system| {
+        system
+            .space_objects
+            .iter()
+            .find(|object| object.id == object_id)
+    })
+}
+
+/// v0.1.6.50 (Roadmap 6.9a): Löst ein Sprungtor als Welt-Objekt auf —
+/// Voraussetzung von Jump-Proximity-Prüfung
+/// ([`CombatWorld::activate_stargate`]) und Ziel-Spawn
+/// (`crate::net::stargate_spawn_state`). Liefert `None`, wenn die
+/// Tor-ID kein [`SpaceObjectKind::Stargate`]-Welt-Objekt ist.
+pub fn resolve_stargate_target<'a>(
+    catalog: &'a GameCatalog,
+    gate_id: &str,
+) -> Option<&'a SpaceObject> {
+    find_space_object(catalog, gate_id)
+        .filter(|object| matches!(object.kind, SpaceObjectKind::Stargate { .. }))
+}
+
+/// v0.1.6.50 (Roadmap 6.9a): Welt-Position des **Ziel**-Tors (Zwilling)
+/// eines Sprungtors — Grundlage des Ziel-Spawns in [`crate::net`].
+///
+/// Löst das Ziel-Tupel (`target_object_id`) des Tors `gate_id` auf und
+/// liefert die Welt-Position (f64-Meter) des Zieltor-Welt-Objekts.
+/// `None`, wenn `gate_id` kein [`SpaceObjectKind::Stargate`]-Welt-Objekt
+/// ist oder sein Ziel-Tupel nicht auflösbar ist (defensiv —
+/// [`CombatWorld::activate_stargate`] prüft dasselbe Ziel-Tupel bereits
+/// fail-fast vor dem Zonenwechsel).
+pub fn stargate_target_position(catalog: &GameCatalog, gate_id: &str) -> Option<DVec3> {
+    let gate = resolve_stargate_target(catalog, gate_id)?;
+    let target_object_id = match &gate.kind {
+        SpaceObjectKind::Stargate {
+            target_object_id, ..
+        } => target_object_id,
+        _ => return None,
+    };
+    find_space_object(catalog, target_object_id).map(|object| object.position_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1586,6 +1739,14 @@ mod tests {
             mid: vec![Some("mining_laser_01".to_string())],
             ..Default::default()
         }
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Welt-Position eines Katalog-Welt-
+    /// Objekts in Metern (f64); `DVec3::ZERO`, wenn das Objekt nicht
+    /// existiert. Nutzt das privatere [`find_space_object`] (das
+    /// Test-Modul ist ein Kind-Modul von `crate::combat`).
+    fn space_object_position(catalog: &GameCatalog, object_id: &str) -> DVec3 {
+        find_space_object(catalog, object_id).map_or(DVec3::ZERO, |object| object.position_vec())
     }
 
     /// Zwei testinterne Schiff-IDs (renet-Client-IDs sind
@@ -2248,43 +2409,134 @@ mod tests {
     /// v0.5.0 (Prompt 5.1): `activate_stargate` — systemübergreifender
     /// Wechsel Sol Alpha -> Tau Ceti und zurück; das Tor liegt nicht
     /// mehr in der aktuellen Zone, sobald man gesprungen hat.
+    /// v0.1.6.50 (Roadmap 6.9a): Die Erfolgsfälle verlangen die
+    /// Jump-Proximity (Schiff max. 2500 m vom Tor) — simuliert durch
+    /// Übergabe der Tor-Weltposition; die Ablehnungsfälle prüfen Tor/
+    /// Zone vor der Distanz, jede Position ist dort vertretbar.
     #[test]
     fn activate_stargate_wechselt_systemuebergreifend_hin_und_zurueck() {
         let template = test_ship_template();
         let catalog = test_catalog();
         let mut world = CombatWorld::with_default_asteroid_field(&catalog);
         world.ensure_ship(SCHUTZE, &template);
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        let rueckweg_pos = space_object_position(&catalog, "tau_ceti_gate_sol_alpha");
         // Unbekanntes ausführendes Schiff abgelehnt …
         assert_eq!(
-            world.activate_stargate(42, "sol_alpha_gate_tau_ceti", &catalog),
+            world.activate_stargate(42, "sol_alpha_gate_tau_ceti", gate_pos, &catalog),
             Err(CombatError::UnknownShip { entity_id: 42 })
         );
         // Unbekanntes Tor abgelehnt …
         assert_eq!(
-            world.activate_stargate(SCHUTZE, "tor_gibt_es_nicht", &catalog),
+            world.activate_stargate(SCHUTZE, "tor_gibt_es_nicht", gate_pos, &catalog),
             Err(CombatError::UnknownGate {
                 gate_id: "tor_gibt_es_nicht".to_string()
             })
         );
-        // Erfolg: Das Tor liegt in der Startzone -> Ziel tau_ceti.
+        // Erfolg: Das Tor liegt in der Startzone -> Ziel tau_ceti
+        // (6.9a: Schiff steht am Tor, Jump-Proximity erfüllt).
         let tau_ceti = world
-            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog)
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog)
             .expect("Sprungtor muss aus der Startzone aktivierbar sein");
         assert_eq!(tau_ceti.system_id, "tau_ceti");
         assert_eq!(tau_ceti.zone_id, "tau_ceti_belt");
         assert_eq!(world.ship_zone(SCHUTZE), Some(&tau_ceti));
         // Dasselbe Tor liegt jetzt NICHT mehr in der aktuellen Zone.
         assert_eq!(
-            world.activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog),
+            world.activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog),
             Err(CombatError::GateNotInCurrentZone {
                 gate_id: "sol_alpha_gate_tau_ceti".to_string()
             })
         );
-        // Rückweg über das Tau-Ceti-Tor -> zurück in die Startzone.
+        // Rückweg über das Tau-Ceti-Tor -> zurück in die Startzone
+        // (6.9a: Schiff steht am Gegenstück-Tor in tau_ceti_belt).
         let zurueck = world
-            .activate_stargate(SCHUTZE, "tau_ceti_gate_sol_alpha", &catalog)
+            .activate_stargate(SCHUTZE, "tau_ceti_gate_sol_alpha", rueckweg_pos, &catalog)
             .expect("Gegenstück-Tor muss in tau_ceti_belt aktivierbar sein");
         assert_eq!(zurueck, ZoneLocation::start_zone());
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Jump-Proximity — `activate_stargate`
+    /// verlangt, dass das Schiff höchstens [`STARGATE_JUMP_PROXIMITY_M`]
+    /// (2500 m, EVE-Wert) vom aktiven Tor entfernt steht. Der Grenzwert
+    /// ist inklusiv (2500 m gerade noch okay); 3000 m werden mit
+    /// `GateOutOfRange` abgelehnt und die Zone bleibt unverändert
+    /// (totale Ablehnung).
+    #[test]
+    fn activate_stargate_ohne_jump_proximity_wird_abgelehnt() {
+        let template = test_ship_template();
+        let catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
+        world.ensure_ship(SCHUTZE, &template);
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        // Grenzwert 2500 m (inklusiv): exakt am Limit -> Erfolg. Die
+        // Tor-Koordinaten sind ganzzahlige Meter (< 2^53), die
+        // Rückrechnung auf exakt 2500 m ist damit f64-exakt.
+        let an_grenze = gate_pos + DVec3::X * STARGATE_JUMP_PROXIMITY_M;
+        assert!(world
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", an_grenze, &catalog)
+            .is_ok());
+        // Zurück in die Startzone (das Tor liegt dann wieder in der
+        // aktuellen Zone); dafür steht das Schiff am Gegenstück-Tor.
+        let rueckweg_pos = space_object_position(&catalog, "tau_ceti_gate_sol_alpha");
+        world
+            .activate_stargate(SCHUTZE, "tau_ceti_gate_sol_alpha", rueckweg_pos, &catalog)
+            .expect("Rückweg muss gelingen");
+        // 3000 m > 2500 m: abgelehnt, Zone unverändert.
+        assert_eq!(
+            world.activate_stargate(
+                SCHUTZE,
+                "sol_alpha_gate_tau_ceti",
+                gate_pos + DVec3::X * 3_000.0,
+                &catalog
+            ),
+            Err(CombatError::GateOutOfRange {
+                gate_id: "sol_alpha_gate_tau_ceti".to_string(),
+                distance_m: 3_000.0,
+            })
+        );
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Löst das Ziel-Tupel des Tores nicht
+    /// auf (defektiertes `target_object_id`), lehnt `activate_stargate`
+    /// mit `GateTargetUnresolved` ab — der Zonen-Wechsel passiert nicht
+    /// (totale Ablehnung). WHY Manipulation: Ein über `load_from_dir`
+    /// geladener Katalog ist fail-fast validiert
+    /// (`validate_space_objects`) — der Fehlerpfad ist defensiv und
+    /// wird hier durch direkte Katalog-Manipulation erreicht.
+    #[test]
+    fn activate_stargate_mit_ungueltigem_ziel_tupel_wird_abgelehnt() {
+        let template = test_ship_template();
+        let mut catalog = test_catalog();
+        let mut world = CombatWorld::with_default_asteroid_field(&catalog);
+        world.ensure_ship(SCHUTZE, &template);
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
+        // Ziel-Objekt-Referenz des Tores absichtlich ungültig machen.
+        let system = catalog
+            .systems
+            .get_mut("sol_alpha")
+            .expect("sol_alpha muss im Testkatalog existieren");
+        for object in &mut system.space_objects {
+            if object.id != "sol_alpha_gate_tau_ceti" {
+                continue;
+            }
+            if let SpaceObjectKind::Stargate {
+                target_object_id, ..
+            } = &mut object.kind
+            {
+                *target_object_id = "tor_gibt_es_nicht".to_string();
+            }
+        }
+        assert_eq!(
+            world.activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog),
+            Err(CombatError::GateTargetUnresolved {
+                gate_id: "sol_alpha_gate_tau_ceti".to_string(),
+                target_object_id: "tor_gibt_es_nicht".to_string(),
+            })
+        );
+        // Zone unverändert (totale Ablehnung — kein halber Wechsel).
+        assert_eq!(world.ship_zone(SCHUTZE), Some(&ZoneLocation::start_zone()));
     }
 
     /// v0.5.0 (Prompt 5.1): Der zone-gefilterte Snapshot-Bau zeigt
@@ -2323,9 +2575,11 @@ mod tests {
             .is_empty());
         assert!(world.asteroid_snapshots_in_zone(&tau_ceti).is_empty());
         assert!(world.wreck_snapshots_in_zone(&tau_ceti).is_empty());
-        // ZIEL aktiviert das Sprungtor -> tau_ceti.
+        // ZIEL aktiviert das Sprungtor -> tau_ceti (6.9a: Schiff steht
+        // am Tor, Jump-Proximity erfüllt).
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
         world
-            .activate_stargate(ZIEL, "sol_alpha_gate_tau_ceti", &catalog)
+            .activate_stargate(ZIEL, "sol_alpha_gate_tau_ceti", gate_pos, &catalog)
             .expect("Sprungtor muss aktivierbar sein");
         // Ab jetzt zeigt der Startzone-Snapshot nur noch SCHUTZE …
         let start_snapshots = world.build_ship_snapshots_in_zone(&ship_states, &template, &start);
@@ -2487,9 +2741,11 @@ mod tests {
             Ok(ZoneLocation::start_zone())
         );
         assert_eq!(world.cruise_phase(SCHUTZE), Some(CruisePhase::Active));
-        // Stargate-Sprung aus der Startzone: auch hier bleibt der Boost.
+        // Stargate-Sprung aus der Startzone: auch hier bleibt der Boost
+        // (6.9a: Schiff steht am Tor, Jump-Proximity erfüllt).
+        let gate_pos = space_object_position(&catalog, "sol_alpha_gate_tau_ceti");
         let ziel_zone = world
-            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", &catalog)
+            .activate_stargate(SCHUTZE, "sol_alpha_gate_tau_ceti", gate_pos, &catalog)
             .expect("Sprungtor der Startzone muss aktivierbar sein");
         assert_eq!(ziel_zone.system_id, "tau_ceti");
         assert_eq!(ziel_zone.zone_id, "tau_ceti_belt");

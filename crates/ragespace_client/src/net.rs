@@ -375,9 +375,10 @@ impl NetClient {
     ///
     /// Server-Autorität: Der Server löst `gate_id` gegen den Sprungtor-
     /// Katalog auf (muss existieren), validiert dass der Client in der
-    /// Zone des Tores steht, setzt die Physik-Geschwindigkeit zurück und
-    /// springt das Schiff in Ziel-System/Ziel-Zone — Antwort mit
-    /// [`ServerMessage::WarpResult`].
+    /// Zone des Tores steht und sich in der Jump-Proximity (<= 2500 m)
+    /// am Tor befindet (v0.1.6.50, Roadmap 6.9a), und setzt das
+    /// Schiff deterministisch 12 000 m vor dem Ziel-Tor auf — Antwort
+    /// mit [`ServerMessage::WarpResult`].
     pub fn send_activate_stargate(
         &mut self,
         gate_id: &str,

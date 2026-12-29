@@ -461,10 +461,11 @@ impl ZoneTemplate {
 /// Sprungtor (Prompt 5.1, v0.5.0): verbindet eine Zone mit einer
 /// Ziel-Zone (im selben oder einem anderen Sternsystem).
 //
-/// Das Tor ist in v0.5.0 eine reine Katalog-Entität (keine Welt-Position):
 /// Der Client sendet seine ID per `ClientMessage::ActivateStargate`, der
 /// Server prüft serverautoritär, dass das Tor in der aktuellen Zone des
-/// Senders liegt, und warpht ihn ins Ziel.
+/// Senders liegt und dieser sich in der Jump-Proximity (<= 2500 m) am
+/// Tor befindet (v0.1.6.50, Roadmap 6.9a), und setzt ihn
+/// deterministisch 12 000 m vor dem Ziel-Tor (Zwilling des Tores).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StargateTemplate {
     /// Eindeutige technische ID (z. B. `"sol_alpha_gate_tau_ceti"`);

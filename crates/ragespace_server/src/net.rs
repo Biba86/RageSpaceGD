@@ -123,13 +123,16 @@ use ragespace_shared::{
 use ragespace_shared::locales::LocaleCatalog;
 
 use crate::admin;
-use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID};
+use crate::combat::{
+    stargate_target_position, CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_ID,
+};
 use crate::grid_state::{is_visible_to, GridState};
 use crate::persistence::SharedStore;
 use crate::warp_mode::WarpMode;
 use crate::warp_runtime::{
-    default_warp_profile, position_seed, ranged_dropout_position, resolve_object_target,
-    target_seed, validate_warp_range, WarpAim, WarpRuntime, WarpRuntimePhase, WarpShipState,
+    default_warp_profile, fnv1a64, position_seed, ranged_dropout_position, resolve_object_target,
+    target_seed, validate_warp_range, SplitMix64, WarpAim, WarpRuntime, WarpRuntimePhase,
+    WarpShipState,
 };
 
 /// Server-Tickrate in Hertz.
@@ -561,6 +564,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 ship_states: &mut ship_states,
                 warp_runtimes: &mut warp_runtimes,
                 warp_mode: cfg.warp_mode,
+                // v0.1.6.50: Tick-Zähler (Drop-out-Seed-Basis).
+                tick,
             };
             handle_client_messages(&mut server, &positions, &mut ctx);
         }
@@ -947,8 +952,11 @@ struct MessageContext<'a> {
     /// (letzter Wert gewinnt).
     pending_flight_inputs: &'a mut HashMap<u64, FlightInput>,
     /// v0.5.0 (Prompt 5.1): 6-DOF-Physik-Zustand pro Client — nach
-    /// einem erfolgreichen Warp/Sprungtor-Sprung wird der Zustand des
-    /// springenden Schiffes auf den Zonen-Ursprung (Ruhe) zurückgesetzt.
+    /// einem erfolgreichen Warp wird der Zustand auf den Zonen-Ursprung
+    /// (Ruhe) zurückgesetzt; v0.1.6.50 (Roadmap 6.9a): ein
+    /// Sprungtor-Sprung setzt das Schiff deterministisch ~12 km ans
+    /// **Ziel**-Tor statt an den Zonen-Ursprung (siehe
+    /// `stargate_spawn_state`).
     ship_states: &'a mut HashMap<u64, ShipPhysicsState>,
     /// Modul-Katalog (Waffen-/Bergbau-Laser-Nachschlag, Fitting-
     /// Validierung).
@@ -973,6 +981,10 @@ struct MessageContext<'a> {
     /// ist `Copy`); der Kommando-Handler verzweigt danach zwischen der
     /// 4-Phasen-Runtime und dem Sofort-Sprung (Bestandsverhalten).
     warp_mode: WarpMode,
+    /// v0.1.6.50 (Roadmap 6.9a): Aktueller Server-Tick-Zähler (Kopie) —
+    /// Basis des deterministischen Sprungtor-Drop-out-Seeds
+    /// (`stargate_dropout_seed`, 2-Sekunden-Bucket `tick / 60`).
+    tick: u64,
 }
 
 /// v0.4.1 (Prompt 4.2): Baut die Positions-Map (Entity-ID ->
@@ -985,6 +997,77 @@ fn world_positions(ship_states: &HashMap<EntityId, ShipPhysicsState>) -> HashMap
         .iter()
         .map(|(entity_id, state)| (*entity_id, state.position))
         .collect()
+}
+
+/// v0.1.6.50 (Roadmap 6.9a): Exakte Drop-out-Distanz eines Sprungtor-
+/// Wechsels in Metern (f64-Weltkoordinaten). Nur die *Richtung* des
+/// Drop-out-Punkts variiert deterministisch (pro 2-Sekunden-Bucket),
+/// die Distanz zum **Ziel**-Tor ist fix.
+const STARGATE_DROPOUT_DISTANCE_M: f64 = 12_000.0;
+
+/// v0.1.6.50 (Roadmap 6.9a): Deterministischer Seed für die Drop-out-
+/// Richtung eines Sprungtor-Sprungs — FNV-1a-64 über `(entity_id,
+/// gate_id, tick / 60)`. Der 2-Sekunden-Bucket (`tick / 60` bei 30 Hz)
+/// hält die Richtung pro Bucket stabil, variiert aber über Schiffe und
+/// Sprünge hinweg reproduzierbar (kein `rand`, keine Uhr-Zeit — rein
+/// deterministisch über Server/Client und Lade-Grenzen).
+fn stargate_dropout_seed(entity_id: u64, gate_id: &str, tick: u64) -> u64 {
+    let mut bytes = Vec::with_capacity(16 + gate_id.len());
+    bytes.extend_from_slice(&entity_id.to_le_bytes());
+    bytes.extend_from_slice(gate_id.as_bytes());
+    bytes.extend_from_slice(&(tick / 60).to_le_bytes());
+    fnv1a64(&bytes)
+}
+
+/// v0.1.6.50 (Roadmap 6.9a): Spawn-Zustand eines Schiffes nach einem
+/// Sprungtor-Wechsel — deterministisch am **Ziel**-Tor (Zwilling des
+/// gesprungenen Tors), exakt [`STARGATE_DROPOUT_DISTANCE_M`] entfernt.
+///
+/// Die Richtung streut gleichmäßig über die **volle Kugel** (Seed aus
+/// [`stargate_dropout_seed`]); die Schiffsnase (lokal `-Z`, siehe
+/// [`ShipPhysicsState::rotation`] = `Quat::IDENTITY` → Bug zeigt `-Z`)
+/// zeigt dabei direkt auf das Ziel-Tor, Geschwindigkeit und
+/// Winkelgeschwindigkeit sind null. Reine Funktion von
+/// `(entity_id, gate_id, tick, target_gate_pos_m)` — reproduzierbar,
+/// kein `rand`.
+fn stargate_spawn_state(
+    entity_id: u64,
+    gate_id: &str,
+    tick: u64,
+    target_gate_pos_m: DVec3,
+) -> ShipPhysicsState {
+    let mut rng = SplitMix64::new(stargate_dropout_seed(entity_id, gate_id, tick));
+    // Gleichmaessige Richtung auf der vollen Einheitskugel:
+    // z ~ U[-1, 1], phi ~ U[0, 2pi) (Muster wie `ranged_dropout_position`).
+    let z = 2.0 * rng.next_f64() - 1.0;
+    let phi = std::f64::consts::TAU * rng.next_f64();
+    let sin_theta = (1.0 - z * z).max(0.0).sqrt();
+    let dir = DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), z);
+    let position = target_gate_pos_m + dir * STARGATE_DROPOUT_DISTANCE_M;
+
+    // Bug (lokal -Z) soll zum Ziel-Tor zeigen: Vorwärts-Vektor ist
+    // `target - position`. Minimal-invasive Drehung von `-Z` auf den
+    // Ziel-Vektor via Achse-Winkel (glam 0.29 hat kein `Quat::between`);
+    // die Degenerationen (parallel/antiparallel) werden abgefangen, damit
+    // nie ein NaN-/Null-Quaternion entsteht.
+    let to_gate = (target_gate_pos_m - position).normalize().as_vec3();
+    let forward = Vec3::NEG_Z;
+    let cos = forward.dot(to_gate).clamp(-1.0, 1.0);
+    let rotation = if cos > 0.999_9 {
+        Quat::IDENTITY
+    } else if cos < -0.999_9 {
+        // Exakt entgegengesetzt: 180° um die Y-Achse (stabile Achse).
+        Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI)
+    } else {
+        Quat::from_axis_angle(forward.cross(to_gate).normalize(), cos.acos())
+    };
+
+    ShipPhysicsState {
+        position,
+        velocity: Vec3::ZERO,
+        rotation,
+        angular_velocity: Vec3::ZERO,
+    }
 }
 
 /// v0.4.1 (Prompt 4.2): Codiert ein [`ServerMessage::CombatResult`]
@@ -1162,9 +1245,11 @@ fn handle_client_messages(
 ///
 /// v0.5.0 (Prompt 5.1): `WarpToZone` und `ActivateStargate` werden
 /// gegen [`CombatWorld`] + [`GameCatalog`] geprüft und mit
-/// `ServerMessage::WarpResult` beantwortet; bei Erfolg wird die
-/// Physik des springenden Schiffes auf den Zonen-Ursprung
-/// (Ruhezustand) zurückgesetzt.
+/// `ServerMessage::WarpResult` beantwortet; bei Erfolg wird die Physik
+/// des springenden Schiffes zurückgesetzt — `WarpToZone` an den
+/// Zonen-Ursprung (Ruhezustand), v0.1.6.50 (Roadmap 6.9a):
+/// `ActivateStargate` deterministisch ~12 km ans **Ziel**-Tor (siehe
+/// `stargate_spawn_state`).
 fn handle_raw_message(
     server: &mut RenetServer,
     client_id: u64,
@@ -1393,17 +1478,27 @@ fn handle_raw_message(
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::ActivateStargate { gate_id }) => {
-            // v0.5.0 (Prompt 5.1): Systemübergreifender Sprung — das
-            // Tor muss in der aktuellen Zone des Schiffes liegen.
-            // Wie beim Warp wird die Physik an den Zonen-Ursprung
-            // des Ziels zurückgesetzt.
-            let result = match ctx
-                .combat
-                .activate_stargate(client_id, &gate_id, ctx.catalog)
-            {
+            // v0.1.6.50 (Roadmap 6.9a): Sprungtor als 2500-m-Nähe-Wechsel
+            // — das Schiff muss am Tor stehen (Proximity-Prüfung in
+            // `activate_stargate`); der Ziel-Spawn liegt deterministisch
+            // exakt 12 km am **Ziel**-Tor (Zwilling), nicht mehr am
+            // Zonen-Ursprung. Wire bleibt byte-identisch (`WarpResult`).
+            let ship_position_m = positions.get(&client_id).copied().unwrap_or(DVec3::ZERO);
+            let result = match ctx.combat.activate_stargate(
+                client_id,
+                &gate_id,
+                ship_position_m,
+                ctx.catalog,
+            ) {
                 Ok(zone) => {
+                    // v0.1.6.50: Ziel-Spawn am Ziel-Tor (Zwilling) — die
+                    // Ziel-Tupel-Auflösung hat `activate_stargate` bereits
+                    // fail-fast geprüft, `unwrap_or` ist rein defensiv.
                     if let Some(state) = ctx.ship_states.get_mut(&client_id) {
-                        *state = ShipPhysicsState::new();
+                        let target_gate_pos_m =
+                            stargate_target_position(ctx.catalog, &gate_id).unwrap_or(DVec3::ZERO);
+                        *state =
+                            stargate_spawn_state(client_id, &gate_id, ctx.tick, target_gate_pos_m);
                     }
                     // v0.1.6.27 (Prompt 6.8b): Systemwechsel bricht eine
                     // laufende Warp-Runtime ab (Physik steht im Ruhezustand).
@@ -1413,7 +1508,7 @@ fn handle_raw_message(
                         gate_id,
                         system_id = %zone.system_id,
                         zone_id = %zone.zone_id,
-                        "Sprungtor aktiviert – Systemwechsel"
+                        "Sprungtor aktiviert – Ziel-Spawn am Zwillingstor"
                     );
                     ServerMessage::WarpResult {
                         ok: true,
@@ -2082,6 +2177,10 @@ mod tests {
     use super::*;
     // Welt-Koordinaten (Vec3) für den Effective-Masse-Physik-Test (4.1).
     use glam::Vec3;
+    // v0.1.6.50 (Roadmap 6.9a): Sprungtor-Ziel-Auflösungs-Helfer aus
+    // `combat` für die Proximitäts-/Spawn-Tests (kein Re-Export über
+    // `use super::*`, da sie in `crate::combat` definiert sind).
+    use crate::combat::{resolve_stargate_target, stargate_target_position};
 
     /// v0.5.1 (Prompt 5.2): Frische In-Memory-Welt-DB pro Test
     /// (keine DB-Dateien im Repo, parallel-test-sicher).
@@ -2334,6 +2433,9 @@ mod tests {
         warp_runtimes: HashMap<u64, WarpRuntime>,
         /// v0.1.6.27 (Prompt 6.8b): Aktiver Warp-Modus des Harness.
         warp_mode: WarpMode,
+        /// v0.1.6.50 (Roadmap 6.9a): Server-Tick-Zähler des Harness —
+        /// Basis des deterministischen Sprungtor-Drop-out-Seeds.
+        tick: u64,
     }
 
     impl WarpRig {
@@ -2361,6 +2463,8 @@ mod tests {
                 // Default `Timed` (Produktions-Default seit v0.1.6.27).
                 warp_runtimes: HashMap::new(),
                 warp_mode: WarpMode::Timed,
+                // v0.1.6.50: fester Tick-Zähler (Drop-out-Seed-Basis).
+                tick: 0,
             };
             // Spielerkonto des Harness-Clients anlegen — wie der echte
             // Run-Loop beim Client-Connect (`ensure_player`), damit ein
@@ -2394,6 +2498,8 @@ mod tests {
                 // v0.1.6.27 (Prompt 6.8b): Warp-Runtime-Registry + Modus.
                 warp_runtimes: &mut self.warp_runtimes,
                 warp_mode: self.warp_mode,
+                // v0.1.6.50: Tick-Zähler (Drop-out-Seed-Basis).
+                tick: self.tick,
             };
             handle_raw_message(&mut self.server, 7, &raw, &positions, &mut ctx);
         }
@@ -2436,27 +2542,57 @@ mod tests {
         );
     }
 
+    /// v0.1.6.50 (Roadmap 6.9a): Platziert das Harness-Schiff (Entity 7)
+    /// exakt ans Welt-Objekt des Sprungtors `gate_id` — Voraussetzung für
+    /// die 2500-m-Proximitäts-Prüfung in `activate_stargate`.
+    fn place_ship_at_gate(rig: &mut WarpRig, gate_id: &str) {
+        let pos = resolve_stargate_target(&rig.catalog, gate_id)
+            .expect("Tor-Objekt muss im Katalog sein")
+            .position_vec();
+        rig.ship_states
+            .get_mut(&7)
+            .expect("Schiff-State muss registriert sein")
+            .position = pos;
+    }
+
     #[test]
     fn stargate_zweig_springt_systemueber_und_zurueck() {
         let mut rig = WarpRig::new();
 
         // Sprungtor der Startzone -> tau_ceti_belt (System tau_ceti).
+        // v0.1.6.50: Proximitäts-Anforderung — 2500 m am Quell-Tor.
+        place_ship_at_gate(&mut rig, "sol_alpha_gate_tau_ceti");
         rig.send(&ClientMessage::ActivateStargate {
             gate_id: "sol_alpha_gate_tau_ceti".into(),
         });
         let forward = rig.combat.ship_zone(7).cloned().expect("Zone");
         assert_eq!(forward.system_id, "tau_ceti");
         assert_eq!(forward.zone_id, "tau_ceti_belt");
-        assert_eq!(rig.ship_states[&7], ShipPhysicsState::new());
+        // v0.1.6.50: Drop-out exakt ~12 km vom ZIEL-Tor (Zwilling
+        // `tau_ceti_gate_sol_alpha`), nicht mehr am Zonen-Ursprung.
+        let target_gate = stargate_target_position(&rig.catalog, "sol_alpha_gate_tau_ceti")
+            .expect("Ziel-Tor-Position muss auflösbar sein");
+        let dropout_m = (rig.ship_states[&7].position - target_gate).length();
+        assert!(
+            (dropout_m - STARGATE_DROPOUT_DISTANCE_M).abs() < 1.0,
+            "Drop-out muss ~12 km vom Ziel-Tor liegen: {dropout_m}"
+        );
+        assert_eq!(
+            rig.ship_states[&7].velocity,
+            Vec3::ZERO,
+            "Drop-out ist ruhend (keine Eigenvelocity)"
+        );
 
-        // Dasselbe Tor erneut: liegt nicht mehr in der aktuellen
-        // Zone -> Ablehnung, Zone bleibt die von tau_ceti.
+        // Dasselbe Tor erneut: liegt nicht mehr in der aktuellen Zone ->
+        // Ablehnung (der Zonen-Check fällt VOR die Proximitäts-Prüfung),
+        // Zone bleibt die von tau_ceti.
         rig.send(&ClientMessage::ActivateStargate {
             gate_id: "sol_alpha_gate_tau_ceti".into(),
         });
         assert_eq!(rig.combat.ship_zone(7).cloned(), Some(forward.clone()));
 
         // Rück-Tor der Zielzone -> zurück zur Startzone.
+        place_ship_at_gate(&mut rig, "tau_ceti_gate_sol_alpha");
         rig.send(&ClientMessage::ActivateStargate {
             gate_id: "tau_ceti_gate_sol_alpha".into(),
         });
@@ -2464,6 +2600,122 @@ mod tests {
             rig.combat.ship_zone(7).cloned(),
             Some(ZoneLocation::start_zone()),
             "Rück-Sprung muss in die Startzone führen"
+        );
+        // Drop-out des Rück-Sprungs liegt ~12 km vom Ziel-Tor des
+        // Rück-Tors (`sol_alpha_gate_tau_ceti`) entfernt.
+        let return_target = stargate_target_position(&rig.catalog, "tau_ceti_gate_sol_alpha")
+            .expect("Ziel-Tor-Position muss auflösbar sein");
+        let dropout_back_m = (rig.ship_states[&7].position - return_target).length();
+        assert!(
+            (dropout_back_m - STARGATE_DROPOUT_DISTANCE_M).abs() < 1.0,
+            "Rück-Drop-out muss ~12 km vom Ziel-Tor liegen: {dropout_back_m}"
+        );
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Der Drop-out-Punkt liegt exakt
+    /// `STARGATE_DROPOUT_DISTANCE_M` (12 km) vom **Ziel**-Tor entfernt
+    /// (EVE-Style). Die deterministisch streuende Drop-out-Richtung
+    /// ändert an dieser Distanz nichts.
+    #[test]
+    fn sprungtor_ziel_spawn_exakt_12km_vom_zieltor() {
+        let mut rig = WarpRig::new();
+        place_ship_at_gate(&mut rig, "sol_alpha_gate_tau_ceti");
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".into(),
+        });
+        let target_gate = stargate_target_position(&rig.catalog, "sol_alpha_gate_tau_ceti")
+            .expect("Ziel-Tor-Position muss auflösbar sein");
+        let dropout_m = (rig.ship_states[&7].position - target_gate).length();
+        assert!(
+            (dropout_m - STARGATE_DROPOUT_DISTANCE_M).abs() < 1.0,
+            "Drop-out muss exakt ~12 km vom Ziel-Tor liegen: {dropout_m}"
+        );
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Determinismus — derselbe Server-Tick
+    /// (identischer Seed-Bucket `tick / 60`) erzeugt denselben Drop-out-
+    /// Punkt; die Spawn-Position variiert nicht (replay- und
+    /// lade-grenzensicher, kein `rand`, keine Uhrzeit).
+    #[test]
+    fn sprungtor_drop_out_ist_pro_tick_deterministisch() {
+        let sprung = |rig_tick: u64| -> (DVec3, Vec3) {
+            let mut rig = WarpRig::new();
+            rig.tick = rig_tick;
+            place_ship_at_gate(&mut rig, "sol_alpha_gate_tau_ceti");
+            rig.send(&ClientMessage::ActivateStargate {
+                gate_id: "sol_alpha_gate_tau_ceti".into(),
+            });
+            let state = &rig.ship_states[&7];
+            (state.position, state.velocity)
+        };
+        let (pos_a, vel_a) = sprung(0);
+        let (pos_b, vel_b) = sprung(0);
+        assert_eq!(
+            pos_a, pos_b,
+            "Gleicher Tick muss denselben Drop-out-Punkt ergeben"
+        );
+        assert_eq!(
+            vel_a, vel_b,
+            "Gleicher Tick => gleiche Drop-out-Geschwindigkeit"
+        );
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Nach dem Sprung showt das Schiff mit
+    /// Lokal-`-Z` direkt zum Ziel-Tor (Vorwärts-Vektor parallel zum
+    /// Vektor „Ziel-Tor minus Drop-out-Position"); Velocity und
+    /// Kreisbahn sind null (Ruhezustand am Ziel-Tor).
+    #[test]
+    fn sprungtor_drop_out_showt_zum_zieltor() {
+        let mut rig = WarpRig::new();
+        place_ship_at_gate(&mut rig, "sol_alpha_gate_tau_ceti");
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".into(),
+        });
+        let state = &rig.ship_states[&7];
+        assert_eq!(state.velocity, Vec3::ZERO, "Drop-out ohne Eigenvelocity");
+        assert_eq!(
+            state.angular_velocity,
+            Vec3::ZERO,
+            "Drop-out ohne Kreisbahn"
+        );
+        // Lokaler Vorwärts-Vektor ist `-Z`; nach der Drop-out-Rotation
+        // muss `rotation * (-Z)` zum Ziel-Tor zeigen.
+        let target_gate = stargate_target_position(&rig.catalog, "sol_alpha_gate_tau_ceti")
+            .expect("Ziel-Tor-Position muss auflösbar sein");
+        let to_gate = target_gate - state.position;
+        let forward = DVec3::from(state.rotation * Vec3::NEG_Z);
+        let cos = to_gate.dot(forward) / (to_gate.length() * forward.length());
+        assert!(cos > 0.999, "Schiff muss zum Ziel-Tor zeigen: cos={cos}");
+    }
+
+    /// v0.1.6.50 (Roadmap 6.9a): Sprung außerhalb der 2500-m-Proximität
+    /// wird abgelehnt (`CombatError::GateOutOfRange`) — Zone und Position
+    /// bleiben unangetastet (kein Teleport ins Nichts).
+    #[test]
+    fn sprungtor_ausserhalb_der_proximitaet_wird_abgelehnt() {
+        let mut rig = WarpRig::new();
+        // Schiff 50 km vom Quell-Tor entfernen (>> 2500 m Proximität).
+        let gate_pos = resolve_stargate_target(&rig.catalog, "sol_alpha_gate_tau_ceti")
+            .expect("Tor-Objekt muss im Katalog sein")
+            .position_vec();
+        rig.ship_states
+            .get_mut(&7)
+            .expect("Schiff-State muss registriert sein")
+            .position = gate_pos + DVec3::new(50_000.0, 0.0, 0.0);
+        let zone_before = rig.combat.ship_zone(7).cloned();
+        let pos_before = rig.ship_states[&7].position;
+
+        rig.send(&ClientMessage::ActivateStargate {
+            gate_id: "sol_alpha_gate_tau_ceti".into(),
+        });
+        assert_eq!(
+            rig.combat.ship_zone(7).cloned(),
+            zone_before,
+            "Außerhalb der Proximität darf die Zone nicht wechseln"
+        );
+        assert_eq!(
+            rig.ship_states[&7].position, pos_before,
+            "Abgelehnter Sprung darf die Position nicht ändern"
         );
     }
 

@@ -10,8 +10,10 @@
 //! wieder zurück. Erwartungen:
 //!
 //! * Beide Clients erhalten `WorldSnapshot`s mit Zonen-Kontext
-//!   (`system_id`/`zone_id`) und — solange beide in `sol_alpha_belt`
-//!   sind — mit **beiden** Schiffen,
+//!   (`system_id`/`zone_id`) und — solange sie im selben Grid (AOI)
+//!   stehen — mit **beiden** Schiffen (Testbeginn: beide ko-loktiert im
+//!   Ursprung; seit v0.1.6.50 springt ein Schiff 12 km am Ziel-Tor ab,
+//!   nach dem Ruecksprung ist B aus A's Grid AOI-gefiltert),
 //! * Nach A's Sprung enthält A's Snapshot nur A (`tau_ceti_belt`),
 //!   B's Snapshot nur B (`sol_alpha_belt`) — der Broadcast ist
 //!   grid-gefiltert (objekt-abgeleitete AOI, v0.1.6.6); Zone/System
@@ -19,8 +21,13 @@
 //! * Jeder Warp-/Sprungtor-Befehl wird serverseitig mit `WarpResult`
 //!   beantwortet (Erfolg: `ok: true`; Ablehnung: `ok: false` +
 //!   menschenlesbare Fehlermeldung),
-//! * Bei Erfolg setzt der Server den Physik-Zustand zurück (das
-//!   Schiff wird umplatziert: Position null).
+//! * Ein Sprungtor-Sprung ist seit v0.1.6.50 (Roadmap 6.9a) ein
+//!   Welt-Positions-Wechsel: Das Schiff muss am Tor stehen (Jump-
+//!   Proximity <= 2500 m — der Test warpt es vorher an das Tor heran)
+//!   und landet danach deterministisch exakt 12 000 m vor dem
+//!   **Ziel**-Tor (Zwilling), mit Blick darauf — nicht mehr am Zonen-
+//!   Ursprung. Ein `WarpToZone` setzt den Physik-Zustand dagegen
+//!   weiterhin auf den Ursprung zurück.
 //!
 //! Hinweis: v1 spawnnt das Asteroidenfeld nur in die Startzone
 //! (Per-Zonen-Generierung folgt mit einem späteren Prompt) — die
@@ -36,6 +43,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ragespace_client::NetClient;
+use ragespace_server::combat::resolve_stargate_target;
 use ragespace_server::net::{run, ServerRunConfig, StartWorldContent, DEFAULT_SHIP_ID};
 use ragespace_server::warp_mode::WarpMode;
 use ragespace_shared::{GameCatalog, ServerMessage, ShipSnapshot, ShipTemplate};
@@ -62,6 +70,16 @@ const TAU_CETI_ZONE: &str = "tau_ceti_belt";
 /// Sprungtor von `sol_alpha_belt` nach `tau_ceti_belt` (und zurück).
 const GATE_THERE: &str = "sol_alpha_gate_tau_ceti";
 const GATE_BACK: &str = "tau_ceti_gate_sol_alpha";
+
+/// Euklidische Distanz zweier Welt-Positionen (f64-Meter) — Grundlage
+/// der 12-km-Drop-out-Pruefung nach einem Sprungtor-Sprung
+/// (v0.1.6.50, Roadmap 6.9a).
+fn distance_m(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
 
 /// Treibt `client` bis zum abgeschlossenen Handshake (Pacing mit echtem
 /// Schlaf — siehe Modul-Doku in `ragespace_client::net`).
@@ -260,6 +278,34 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
         );
     }
 
+    // v0.1.6.50 (Roadmap 6.9a): Sprungtor-Sprünge verlangen Jump-
+    // Proximity (<= 2500 m ans Tor). Das DefaultField-Startworld wendet
+    // `spawn_position_m` nicht an — das Schiff steht im Ursprung, das
+    // Tor aber ~1,1e11 m entfernt. Darum warpt der Test A zuerst direkt
+    // an das Tor heran (Instant-Modus: deterministischer Streu-Punkt in
+    // [0, 2500) m um die Tor-Position), damit die Proximity-Pruefung im
+    // Server besteht. Die Tor-Weltpositionen stammen aus dem echten
+    // Katalog (robust gegen Katalog-Aenderungen).
+    let pos_catalog =
+        GameCatalog::load_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_data"))
+            .expect("assets_data/ muss parsebar sein");
+    let gate_there_pos = resolve_stargate_target(&pos_catalog, GATE_THERE)
+        .map(|object| object.position_m)
+        .expect("GATE_THERE muss ein Stargate-Welt-Objekt sein");
+    let gate_back_pos = resolve_stargate_target(&pos_catalog, GATE_BACK)
+        .map(|object| object.position_m)
+        .expect("GATE_BACK muss ein Stargate-Welt-Objekt sein");
+
+    // A an das Sprungtor heranwarpen (Landung < 2500 m => Proximity ok).
+    client_a
+        .send_warp_to_position(gate_there_pos, 0.0)
+        .expect("Warp an das Sprungtor muss in die Sende-Queue");
+    let (warp_ok, warp_error) = wait_warp_result(&mut client_a, &mut client_b);
+    assert!(
+        warp_ok,
+        "Warp an das Sprungtor muss gelingen (error: {warp_error:?})"
+    );
+
     // 5) A springt per Sprungtor nach Tau Ceti: Befehl auf dem
     //    zuverlaessigen Channel, der Server antwortet mit WarpResult.
     client_a
@@ -274,8 +320,8 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
 
     // 6) Zonen-gefilterter Snapshot fuer A: nur A in `tau_ceti_belt` —
     //    B wird aus dem Broadcast herausgefiltert (Sector/AOI). Der
-    //    Physik-Zustand wurde vom Server zurueckgesetzt (das Schiff
-    //    wird an den Zonen-Ursprung umplatziert).
+    //    Physik-Zustand wurde vom Server auf den Drop-out-Punkt gesetzt
+    //    (exakt 12 km vor dem Ziel-Tor GATE_BACK, v0.1.6.50).
     let (system_id, zone_id, ships) =
         wait_zone_snapshot(&mut client_a, &mut client_b, TAU_CETI_ZONE, 1);
     assert_eq!(
@@ -291,9 +337,14 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
         client_a.client_id(),
         "A's Snapshot darf nur A enthalten (B ist andere Zone)"
     );
-    assert_eq!(
-        ships[0].position_m_f64, [0.0; 3],
-        "Der Server muss den Physik-Zustand bei Erfolg zuruecksetzen"
+    // v0.1.6.50 (Roadmap 6.9a): Nach dem Sprung steht A deterministisch
+    // exakt 12 000 m vor dem ZIEL-Tor (Zwilling = GATE_BACK), nicht mehr
+    // am Zonen-Ursprung. Die Richtung streut, die Distanz ist fix.
+    let dropout_distance_m = distance_m(ships[0].position_m_f64, gate_back_pos);
+    assert!(
+        (dropout_distance_m - 12_000.0).abs() <= 1.0,
+        "Nach dem Sprungtor-Sprung muss A exakt 12 km vor dem Ziel-Tor \
+         stehen — Distanz {dropout_distance_m:.1} m"
     );
 
     // 7) B bleibt in der Startzone und sieht A nicht mehr: B's Snapshot
@@ -312,23 +363,64 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
          aussen vor — zonen-gefilterter Broadcast)"
     );
 
-    // 8) A springt zurueck: nach dem WarpResult sind wieder beide
-    //    Schiffe in der Startzone sichtbar. A's Queue enthaelt noch
-    //    alte 2-Schiffe-Snapshots (aus der Zeit vor dem Rausfluss) —
-    //    erst abarbeiten, damit der gelesene Snapshot garantiert nach
-    //    dem Ruecksprung erzeugt wurde.
+    // 8) A springt zurueck: nach dem WarpResult steht A wieder in der
+    //    Startzone. A's Queue enthaelt noch alte Snapshots (aus der
+    //    Zeit vor dem Rausfluss) — erst abarbeiten, damit der gelesene
+    //    Snapshot garantiert nach dem Ruecksprung erzeugt wurde.
+    // v0.1.6.50 (Roadmap 6.9a): Anders als im Alt-Verhalten (A kehrte
+    // an den Zonen-Ursprung zurueck und war mit B wieder co-loktiert)
+    // legt der Ruecksprung A deterministisch 12 km vor GATE_THERE ab.
+    // B ist dem ganzen Test ueber im Ursprung. A und B liegen damit in
+    // unterschiedlichen Grids (AOI) — im selben Zone-Kontext
+    // `sol_alpha_belt` sieht A B jedoch nicht (siehe Snapshot unten).
+    // v0.1.6.50 (Roadmap 6.9a): Nach dem Hin-Sprung steht A 12 km vor
+    // GATE_BACK — fuer den Ruecksprung muss A wieder an das Tor heran
+    // (Jump-Proximity <= 2500 m). Warp zurueck an das Tor (Instant:
+    // Landung < 2500 m).
+    client_a
+        .send_warp_to_position(gate_back_pos, 0.0)
+        .expect("Warp an GATE_BACK muss in die Sende-Queue");
+    let (warp_ok, warp_error) = wait_warp_result(&mut client_a, &mut client_b);
+    assert!(
+        warp_ok,
+        "Warp an GATE_BACK muss gelingen (error: {warp_error:?})"
+    );
     client_a
         .send_activate_stargate(GATE_BACK)
         .expect("Ruecksprung muss in die Sende-Queue");
     let (ok, error) = wait_warp_result(&mut client_a, &mut client_b);
     assert!(ok, "Ruecksprung muss angenommen werden (error: {error:?})");
     drain_snapshots(&mut client_a);
-    let (_system_id, _zone_id, ships) =
-        wait_zone_snapshot(&mut client_a, &mut client_b, START_ZONE, 2);
+    // v0.1.6.50 (Roadmap 6.9a): A sieht nach dem Ruecksprung nur noch
+    // sich selbst (1 Schiff). B liegt weit entfernt (A: 12 km vor
+    // GATE_THERE, B: Ursprung) in einem anderen Grid — `is_visible_to`
+    // ist grid-gebunden, also kein gegenseitiger Sichtkontakt. Der
+    // fruehere Erwartungswert "beide sichtbar" galt nur fuer das
+    // Alt-Verhalten (Ruecksprung an den Zonen-Ursprung).
+    let (system_id, _zone_id, ships) =
+        wait_zone_snapshot(&mut client_a, &mut client_b, START_ZONE, 1);
+    assert_eq!(
+        system_id, "sol_alpha",
+        "A muss nach dem Ruecksprung zurueck im System sol_alpha sein"
+    );
     assert_eq!(
         ships.len(),
-        2,
-        "Nach dem Ruecksprung muessen beide Schiffe wieder sichtbar sein"
+        1,
+        "Nach dem Ruecksprung sieht A nur sich selbst — B liegt in \
+         einem anderen Grid (AOI)"
+    );
+
+    // v0.1.6.50 (Roadmap 6.9a, Schritt 8b): Der Ruecksprung legt A
+    // ebenfalls exakt 12 km vor seinem Ziel-Tor (GATE_THERE) ab.
+    let ship_a = ships
+        .iter()
+        .find(|ship| ship.entity_id == client_a.client_id())
+        .expect("A muss im Rueck-Sprung-Snapshot enthalten sein");
+    let return_dropout_distance_m = distance_m(ship_a.position_m_f64, gate_there_pos);
+    assert!(
+        (return_dropout_distance_m - 12_000.0).abs() <= 1.0,
+        "Nach dem Ruecksprung muss A exakt 12 km vor dem Ziel-Tor \
+         stehen — Distanz {return_dropout_distance_m:.1} m"
     );
 
     // 9) Ablehnungs-Pfade (Server-Autoritaet):
@@ -386,6 +478,23 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
     assert!(
         ok,
         "Warp im eigenen System muss angenommen werden (error: {error:?})"
+    );
+
+    //    e) Sprungtor außer Reichweite (v0.1.6.50, Roadmap 6.9a): nach
+    //       d) steht A im Ursprung (WarpToZone setzt die Physik auf null
+    //       zurück), GATE_THERE liegt aber ~1,1e11 m entfernt — weit über
+    //       der Jump-Proximity von 2500 m. Der Zonen-Check besteht
+    //       (GATE_THERE liegt in A's Zone sol_alpha_belt), also muss die
+    //       Proximity-Prüfung `GateOutOfRange` auslösen.
+    client_a
+        .send_activate_stargate(GATE_THERE)
+        .expect("ActivateStargate muss in die Sende-Queue");
+    let (ok, error) = wait_warp_result(&mut client_a, &mut client_b);
+    assert!(!ok, "Sprungtor außer Reichweite muss abgelehnt werden");
+    let error = error.expect("Ablehnung muss eine Fehlermeldung tragen");
+    assert!(
+        error.contains("außer Reichweite"),
+        "Unerwartete Fehlermeldung: {error}"
     );
 
     // 10) Sauberer Abbau: Clients trennen, Server-Loop ueber das
