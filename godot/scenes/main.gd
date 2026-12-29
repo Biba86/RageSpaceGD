@@ -98,6 +98,9 @@ const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_r
 ## keine class_names, wie OVERVIEW_RMB_SELFTEST_SCRIPT).
 const UI_SMOKE_TEST_SCRIPT: GDScript = preload("res://scripts/ui_smoke_test.gd")
 const CONNECT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/connect_controller.gd")
+## v0.1.6.49 (Roadmap 6.8t Phase 2a): Main-HUD-Controller (HUD-Zeilen,
+## Statusbalken, f64-Absolutposition, Maus-Reticle) — Verbatim-Extrakt.
+const MAIN_HUD_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/main_hud_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -215,10 +218,13 @@ var warp_fx = null
 var warp_hud = null
 
 ## v0.1.6.49 (Roadmap 6.8t): Connect-Controller (Mod-Pack-Lader, Retry-
-## Schedule, Verbindungs-Callbacks) und UI-Smoke-Test-Controller — werden
-## in _ready erzeugt, ungetypt wie die uebrigen Controller.
+## Schedule, Verbindungs-Callbacks), UI-Smoke-Test-Controller und
+## Main-HUD-Controller (HUD-Zeilen, Statusbalken, f64-Absolutposition,
+## Maus-Reticle) — werden in _ready erzeugt, ungetypt wie die uebrigen
+## Controller.
 var connect_controller = null
 var ui_smoke_test = null
+var main_hud_controller = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -306,6 +312,14 @@ func _ready() -> void:
 	connect_controller = CONNECT_CONTROLLER_SCRIPT.new()
 	add_child(connect_controller)
 	connect_controller.setup(self)
+	# v0.1.6.49 (Roadmap 6.8t Phase 2a): Main-HUD-Controller erzeugen —
+	# HUD-Zeilen, Statusbalken, f64-Absolutposition und Maus-Reticle sind
+	# als Verbatim-Extrakte dorthin gewandert (Muster: .new() ->
+	# add_child -> setup). Die Reihenfolge ist unkritisch: setup() lagert
+	# nur die Context-Referenz ab (kein Side Effect zur Erzeugung).
+	main_hud_controller = MAIN_HUD_CONTROLLER_SCRIPT.new()
+	add_child(main_hud_controller)
+	main_hud_controller.setup(self)
 	# v0.5.3 (Prompt 5.4): Mod-Packs vor allem anderen nachladen. Die
 	# Daten-Kataloge (Rust: Server + Bridge) lesen mods/ unabhaengig davon.
 	connect_controller._load_mod_packs()
@@ -393,7 +407,7 @@ func _ready() -> void:
 	# v0.1.6.49 (Roadmap 6.8t): Retry-Logik lebt im connect_controller
 	# (Verbatim-Extrakt); die CONNECT_*-Konstanten bleiben in main.gd.
 	connect_controller._start_connect_with_retry()
-	_update_hud()
+	main_hud_controller._update_hud()
 	if _ui_smoke:
 		# v0.1.6.49 (Roadmap 6.8t Phase 1a): Smoke-Test-Logik ist ein
 		# Verbatim-Extrakt in scripts/ui_smoke_test.gd (Muster wie der
@@ -431,7 +445,7 @@ func _process(delta: float) -> void:
 		_update_chase_camera(delta)
 	_update_mining_beam()
 	_update_aim_overlay()
-	_update_hud()
+	main_hud_controller._update_hud()
 	_update_celestial_bodies()
 	_update_space_structures()
 
@@ -645,15 +659,6 @@ func _set_mouse_flight(active: bool) -> void:
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		print("RageSpace: Maus-Flug AUS (Tastatur-Steuerung).")
-
-
-## Verschiebt das (virtuelle) Maus-Reticle waehrend des Maus-Flugs;
-## begrenzt auf den Viewport mit Randabstand (Margin).
-func _update_aim_reticle(relative: Vector2) -> void:
-	var viewport_size := get_viewport().get_visible_rect().size
-	var margin := 30.0
-	_aim_reticle.x = clampf(_aim_reticle.x + relative.x, margin, maxf(margin, viewport_size.x - margin))
-	_aim_reticle.y = clampf(_aim_reticle.y + relative.y, margin, maxf(margin, viewport_size.y - margin))
 
 
 ## Orbit-Kamera-Modus verwalten: RMB halten = Orbit um das gefolgte
@@ -972,144 +977,6 @@ func _update_chase_camera(delta: float) -> void:
 	camera.global_basis = Basis(current_rotation.slerp(desired_rotation, rot_weight))
 
 
-## v0.1.6.38 (Roadmap 6.8j): rekonstruiert die ABSOLUTE Welt-Position
-## (f64 Meter) eines Schiffs aus dem schiff-zentrierten Snapshot (6.8i):
-## eigenes Schiff -> `origin_m` (der Anker-Punkt selbst); Remote ->
-## relative Eintrags-Position + `origin_m` elementweise addiert. Fehlt
-## `origin_m` im Snapshot (alter Bridge-Pfad), laeuft `(0,0,0)` — wie
-## bisher. Rueckgabe als PackedFloat64Array (f64!): NICHT ueber
-## Vector3 rechnen — f32 wuerde Katalogdistanzen ab ~1e8 m
-## abschneiden (Zwei-Ebenen-Regel, ROADMAP Z. 155).
-func _absolute_position_f64(entity_id: int) -> PackedFloat64Array:
-	var origin: PackedFloat64Array = _last_snapshot.get("origin_m", PackedFloat64Array())
-	if origin.size() != 3:
-		return PackedFloat64Array([0.0, 0.0, 0.0])
-	if entity_id == own_entity_id:
-		return origin
-	for entry in _last_snapshot.get("ships", []):
-		if int(entry.get("entity_id", -1)) == entity_id:
-			var rel: Vector3 = entry.get("position", Vector3.ZERO)
-			return PackedFloat64Array([origin[0] + rel.x, origin[1] + rel.y, origin[2] + rel.z])
-	return PackedFloat64Array([0.0, 0.0, 0.0])
-
-
-## HUD (CanvasLayer/InfoLabel): Verbindungsstatus, eigene entity_id,
-## Schiffsanzahl, Tempo/Position des gefolgten Schiffs, Ziel-Lock,
-## Kampf-Statuszeile + Tastenuebersicht; dazu die Statusbalken fuer
-## Schild/Panzerung/Rumpf des eigenen Schiffs (v0.4.2, Prompt 4.3).
-## v0.1.5.5 (Prompt 5.6): alle Zeilen laufen durch `LOCALES.t` — pro
-## Frame in der AKTUELLEN Sprache (ein Sprachwechsel wirkt ab dem
-## naechsten Frame, kein UI-Neuaufbau noetig).
-func _update_hud() -> void:
-	var connection_state: String
-	if network.is_server_connected():
-		connection_state = LOCALES.t("hud.connected", [own_entity_id])
-	else:
-		connection_state = LOCALES.t("hud.disconnected")
-	var flight_mode := (
-		LOCALES.t("hud.mode_mouse_flight") if _mouse_flight_active else LOCALES.t("hud.mode_keyboard")
-	)
-	var lines: PackedStringArray = [
-		LOCALES.t("hud.title"),
-		LOCALES.t("hud.connection", [connection_state]),
-		LOCALES.t("hud.entities", [ships.size(), asteroids.size(), wrecks.size()]),
-		LOCALES.t("hud.control_mode", [flight_mode, int(round(_throttle * 100.0))]),
-	]
-	if followed_ship != null:
-		# v0.1.6.38 (Roadmap 6.8j): "Gefolgt @" zeigt die ABSOLUTE
-		# Welt-Position (f64) — global_position ist schiff-zentriert
-		# (fuer das eigene Schiff permanent (0,0,0)). Die f64-
-		# Komponenten vermeiden das f32-Abschneiden von
-		# Katalogdistanzen (Zwei-Ebenen-Regel); das Tempo bleibt
-		# unveraendert (f32-Bereich, Quantisierung unkritisch).
-		var followed_pos: PackedFloat64Array = _absolute_position_f64(ships.find_key(followed_ship))
-		lines.append(
-			LOCALES.t("hud.followed", [
-				followed_ship.template_id,
-				followed_ship.velocity.length(),
-				followed_pos[0],
-				followed_pos[1],
-				followed_pos[2],
-			])
-		)
-	# v0.4.2: Ziel-Lock-Zeile (client-lokaler Zustand der Bridge).
-	var locked_id: int = network.get_locked_target()
-	if locked_id >= 0:
-		lines.append(LOCALES.t("hud.target_lock", [locked_id, _target_distance_text(locked_id)]))
-	else:
-		lines.append(LOCALES.t("hud.target_none"))
-	# v0.1.5.6 (Prompt 5.7): Cruise-Phase aus dem eigenen Snapshot-Eintrag
-	# (`cruise_state`: 0 = aus, 1 = lädt auf, 2 = aktiv, 3 = entlädt).
-	lines.append(_cruise_status_text())
-	# v0.4.2: Kampf-Statuszeile (nur solange gueltig, 4 s).
-	if _combat_status != "" and Time.get_ticks_msec() < _combat_status_until_ms:
-		lines.append(_combat_status)
-	# v0.1.6.28 (Roadmap 6.8c): Warp-Statuszeile (Quittung/Absturz, 4 s).
-	if _warp_status != "" and Time.get_ticks_msec() < _warp_status_until_ms:
-		lines.append(_warp_status)
-	lines.append(LOCALES.t("hud.keys_flight"))
-	lines.append(LOCALES.t("hud.keys_camera"))
-	lines.append(LOCALES.t("hud.keys_actions"))
-	info_label.text = "\n".join(lines)
-	_update_status_bars()
-
-
-## v0.4.2: Entfernungs-Anhaengsel fuer die Ziel-Lock-Zeile (z. B.
-## " (512 m)"); leer, wenn eigenes Ziel/Entfernung nicht ermittelbar.
-func _target_distance_text(target_entity_id: int) -> String:
-	var own_pos = _get_own_position()
-	if own_pos == null:
-		return ""
-	var target_pos = _find_entity_position(target_entity_id)
-	if target_pos == null:
-		return ""
-	return " (%.0f m)" % own_pos.distance_to(target_pos)
-
-
-## v0.1.5.6 (Prompt 5.7): Cruise-Phasen-Zeile fuer das HUD. Die Phase
-## kommt aus dem Snapshot-Eintrag des eigenen Schiffs (`cruise_state`,
-## gesetzt in godot_bridge.rs); "—" solange noch kein eigener Eintrag da
-## ist (gleicher Zustand wie die HP-Statusbalken).
-func _cruise_status_text() -> String:
-	if _own_hp.is_empty():
-		return LOCALES.t("hud.cruise", [LOCALES.t("hud.cruise_none")])
-	var phase := clampi(int(_own_hp.get("cruise_state", 0)), 0, 3)
-	var phase_key := "hud.cruise_off"
-	match phase:
-		1:
-			phase_key = "hud.cruise_charging"
-		2:
-			phase_key = "hud.cruise_active"
-		3:
-			phase_key = "hud.cruise_discharging"
-	return LOCALES.t("hud.cruise", [LOCALES.t(phase_key)])
-
-
-## v0.4.2: Statusbalken Schild/Panzerung/Rumpf aus dem letzten
-## Snapshot-Eintrag des eigenen Schiffs ("—" falls noch keiner da ist).
-func _update_status_bars() -> void:
-	if _own_hp.is_empty():
-		shield_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.shield_label")])
-		shield_bar.value = 0.0
-		armor_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.armor_label")])
-		armor_bar.value = 0.0
-		hull_label.text = LOCALES.t("hud.bar_empty", [LOCALES.t("hud.hull_label")])
-		hull_bar.value = 0.0
-		return
-	var shield_hp := float(_own_hp.get("shield_hp", 0.0))
-	var shield_max := float(_own_hp.get("max_shield_hp", 0.0))
-	var armor_hp := float(_own_hp.get("armor_hp", 0.0))
-	var armor_max := float(_own_hp.get("max_armor_hp", 0.0))
-	var hull_hp := float(_own_hp.get("hull_hp", 0.0))
-	var hull_max := float(_own_hp.get("max_hull_hp", 0.0))
-	shield_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.shield_label"), shield_hp, shield_max])
-	shield_bar.value = shield_hp / shield_max if shield_max > 0.0 else 0.0
-	armor_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.armor_label"), armor_hp, armor_max])
-	armor_bar.value = armor_hp / armor_max if armor_max > 0.0 else 0.0
-	hull_label.text = LOCALES.t("hud.bar_value", [LOCALES.t("hud.hull_label"), hull_hp, hull_max])
-	hull_bar.value = hull_hp / hull_max if hull_max > 0.0 else 0.0
-
-
 ## Mausrad (Zoom/Throttle): laeuft bewusst in `_input` — VOR der GUI-
 ## Verarbeitung — und wirkt UNBEDINGT: ohne gedrückte rechte Maustaste
 ## und ohne Orbit-Modus, solange weder das Fitting-Fenster noch das
@@ -1182,7 +1049,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
 		if _mouse_flight_active:
-			_update_aim_reticle(motion.relative)
+			main_hud_controller._update_aim_reticle(motion.relative)
 			return
 		if CONTROLS.is_action_pressed("orbit_camera"):
 			_orbit_yaw -= motion.relative.x * ORBIT_ROTATE_SPEED
@@ -1314,7 +1181,7 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		# Schiff waere diese permanent (0,0,0) (Anzeige luege sonst).
 		var followed_pos := PackedFloat64Array([0.0, 0.0, 0.0])
 		if followed_ship != null:
-			followed_pos = _absolute_position_f64(ships.find_key(followed_ship))
+			followed_pos = main_hud_controller._absolute_position_f64(ships.find_key(followed_ship))
 		print(
 			"RageSpace: Snapshot #%d, %d Schiff(e), Grid %s, gefolgt @ (%.1f, %.1f, %.1f)"
 			% [
