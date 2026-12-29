@@ -85,6 +85,12 @@ var _environment = null
 ## eigene Schiff aus Snapshot-`origin_m`. (0,0,0) bis der erste
 ## Snapshot eintrifft.
 var _observer := PackedFloat64Array([0.0, 0.0, 0.0])
+## True, sobald der erste Snapshot `origin_m` geliefert hat (6.8r):
+## Solange der Beobachter unbekannt ist, werden KEINE Koerper gebaut —
+## sonst stünde die Sonne (Katalog-Position (0,0,0)) im Szenen-Ursprung,
+## also IM Beobachter (Kamera in der Korona-Huelle = weisser Schleier
+## ueber dem ganzen Bild; Degradations-Fall ohne Verbindung).
+var _observer_ready := false
 ## Aktive System-ID (Filterkriterium fuer die Katalog-Objekte).
 var system_id: String = SYSTEM_ID_DEFAULT
 ## Gerenderte Koerper: je Eintrag root/spin_node/id/pos_f64.
@@ -102,21 +108,26 @@ func setup(network_node, world_environment) -> void:
 ## Snapshot-`origin_m` (6.8i). Der erste Aufruf baut die Koerper
 ## (Lazy-Build — frueher uebernommen von set_camera, das 6.8r entfaellt).
 func set_observer_position_f64(pos: PackedFloat64Array) -> void:
-	if pos.size() == 3:
-		_observer = pos
+	if pos.size() != 3:
+		return
+	_observer = pos
+	_observer_ready = true
 	if _bodies.is_empty():
 		_build_bodies()
 
 
 ## Aktuellen System-Kontext uebernehmen und bei Bedarf neu aufbauen.
+## Ohne Beobachter (kein Snapshot) wird nicht gebaut — siehe
+## `_observer_ready`-Doku.
 func set_system_context(new_system_id: String) -> void:
 	if new_system_id == system_id:
-		if _bodies.is_empty():
+		if _bodies.is_empty() and _observer_ready:
 			_build_bodies()
 		return
 	system_id = new_system_id
 	_clear_bodies()
-	_build_bodies()
+	if _observer_ready:
+		_build_bodies()
 
 
 ## Pro Frame (von main.gd aufgerufen): Koerper auf die beobachter-
