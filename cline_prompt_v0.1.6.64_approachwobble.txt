@@ -1,12 +1,21 @@
-# Prompt v0.1.6.64 — Kamera-Taumeln bei Annaeherung an grosse Objekte
-# (Sprungtor) per Doppelklick-Anflug: Vorhang-Oszillation des
-# Ansteuerungsvektors + Vollschub bis 500 m; Fix: Ziel-Winkelrate-
-# Deckelung in der Naehe + Bremsprofil + Standoff-bewusste Ankunft
+# Prompt v0.1.6.64 — Kamera-Taumeln beim Doppelklick-Anflug:
+# Vorhang-Oszillation nahe am Ziel + Vollschub bis 500 m +
+# Drehachsen-Degeneration bei Grosswinkel (Leerraum-Klick, Ziel
+# hinter dem Schiff). Fix: Nahzone-Winkelrate-Deckel + Bremsprofil
+# + stabile Drehachse + optionales Schub-Gating.
 
 ## Symptom (User, Wortlaut sinngemaess)
 "Wenn man sich einem Objekt naehert per Doppelklick, in dem Fall das
 Sprungtor, taumelt die Kamera. Bei weiteren Distanzen oder beim Klick
 ins All ist das nicht."
+
+NACHTRAG (gleicher User, nach 6.63-Abnahme): "Wenn man von dieser
+Position [vor dem Sprungtor, ~50 m davor stehend] ins Weltall
+doppelklickt, ist das Taumeln wieder da." — d. h. der Leerraum-Pfad
+(TargetRef::Position, Ziel 50 km vor dem Cursor-Strahl) taumelt
+ebenfalls, insbesondere wenn das Ziel HINTER dem Schiff liegt
+(Anflugwinkel ~180°), weil das Schiff von der auf-das-Tor-ausgerichteten
+Position aus Weg klickt.
 
 ## Eingegrenzte Ursache (verifiziert am Ist-Stand, vor Umsetzung
 ## gegenchecken)
@@ -40,6 +49,20 @@ VERDACHT (reihenfolge = Fix-Prioritaet):
    Taumeln am staerksten sichtbar ist; bei grossen Meshes (Tor)
    koennte zusaetzlich die Near-Plane des Kamera-Mesh mitten im
    Objekt-Geometrie-Clipping landen (Flicker-Taumeln).
+3. DREHACHSEN-DEGENERATION BEI GROSSWINKEL (NEU — deckt den
+   Leerraum-Nachtrag ab): Beim Doppelklick ins Leere aus der auf-das-
+   Tor-ausgerichteten Position liegt das Ziel oft HINTER dem Schiff
+   (Anflugwinkel ~180°). In `approach_rotation_input` ist die
+   Drehachse `forward.cross(dir)`; bei Winkel ~pi ist das ~0 → der
+   Degeneration-Zweig waehlt eine Hilfsachse `forward.y.abs() < 0.9 ?
+   Y : X`. Waehrend das Schiff die Wende rotiert, dreht `forward` mit,
+   und beim Ueberschreiten der 0.9-Schwelle SPRINGT die Hilfsachse
+   zwischen Y und X → Der desired_w-Vektor kippt diskontinuierlich,
+   das Feedforward (err/(accel·dt)) saettigt auf ±1 → Das Schiff
+   stolpert bei der Wende. Zusaetzlich injiziert `approach_step` Schub
+   in Zielrichtung UNABHAENGIG vom Bug (conjugate·dir·0.75) — bei
+   Grosswinkel beschleunigt das Schiff waehrend der Drehung, die
+   velocity-ausgerichtete Chase-Cam pendelt mit (Taumeln-Verstaerker).
 
 ## FIX (server-only + ggf. minimal Client, Wire byte-identisch —
 ## KEIN PROTOCOL_ID-Bump)
@@ -79,8 +102,33 @@ Statt Vollschub bis 500 m: Schub-Skalierung nach Bremsdistanz.
 - APPROACH_THROTTLE_FRAC bleibt 0.75 (75 % ist Start-Schub, nicht
   End-Schub).
 
-### 3. (Nur falls nach 1+2 noch Flicker) — NICHT jetzt bauen
-Near-Plane-Mesh-Clipping beim Tor: erst nach User-Abnahme von 1+2
+### 3. Stabile Drehachse + Schub-Gating bei Grosswinkel (NEU —
+###    deckt den Leerraum-Nachtrag ab, approach.rs)
+a) STABILE DREHACHSE (Hauptfix fuer die Wenden-Taumelei): Wenn
+   `forward.cross(dir)` degeneriert ist ODER der Winkel > ~150°
+   betraegt, die Achse NICHT aus `forward` (das mitrotiert) ableiten,
+   sondern aus `dir` + einer FESTEN Welt-Referenz, damit sie waehrend
+   der Wende stabil bleibt:
+   `axis = normalize(dir.cross(WORLD_UP))`, Fallback
+   `normalize(dir.cross(WORLD_RIGHT))` wenn `|dir.y| > 0.99`;
+   Vorzeichen EINHEITLICH festlegen (bei ~pi sind beide Drehsinne
+   gleichwertig — WHY-Kommentar, NICHT pro Tick wechseln). Damit
+   entfaellt der Hilfsachsen-Sprung; die Wende bleibt stabil.
+   (Bestehende Deadzone/Feedforward-Pfade fuer Normalwinkel
+   unveraendert lassen.)
+b) SCHUB-GATING (Verstaerker, EMPFOHLEN): Schub nach Bug-Ausrichtung
+   skalieren statt vollwaehrend drehen:
+   `thrust_scale = (1.0 - angle_rad / PI).clamp(0.0, 1.0)` (oder
+   stueckweise: voll <=20°, linear auf 0 bei >=90°). WHY: Das Schiff
+   richtet sich ERST aus und beschleunigt dann (entspricht dem
+   Original-Wunsch "align und throttle"); verhindert das Wegfegen der
+   Chase-Cam bei Großdrehungen. Multiplikativ mit dem Bremsprofil
+   aus Abschnitt 2 und APPROACH_THROTTLE_FRAC (0.75) verketten.
+   Wenn sich das Anfliegen zu träge anfühlt: nur a) bauen und im
+   Abschlussbericht vermerken, dass b) entfiel.
+
+### 4. (Nur falls nach 1+2+3 noch Flicker) — NICHT jetzt bauen
+Near-Plane-Mesh-Clipping beim Tor: erst nach User-Abnahme von 1+2+3
 ansprechen (Kamera-Near-Plane oder Ankunfts-Standoff an Objekt-
 Ausdehnung). Im Abschlussbericht als "offen, falls persistierend"
 vermerken.
@@ -93,6 +141,14 @@ vermerken.
 - NEU `bremsprofil_rampet_schub_gegen_bremsdistanz`: dist gross ->
   volle 0.75; dist = brake_dist/2 -> ~0.375 (Toleranz); dist >=
   brake_dist*2 -> 0.75.
+- NEU `drehabse_stabil_bei_grosswender_wende`: forward ~ -dir
+  (Anflugwinkel ~180°) und forward ueber mehrere Ticks rotieren
+  lassen; assert, dass die berechnete Drehachse/desired_w NICHT
+  diskontinuierlich springt (Vorzeichen der Drehkomponent bleibt
+  stabil, wenn a) gebaut). Reine Funktion extrahieren (wie bei #1),
+  damit testbar.
+- Falls b) gebaut: NEU `schub_gating_skaliert_mit_winkel`:
+  angle ~0 → thrust_scale ~1; angle ~pi/2 → ~0.5; angle ~pi → ~0.
 - Bestehende Anflug-Tests (6.60/6.62) muessen gruendig bleiben —
   falls sie `Flying`-Input mit exakt 0.75 bei grosser Distanz
   pruefen: Distanz im Fixture gross waehlen (bremsprofil ist dort
@@ -118,9 +174,12 @@ vermerken.
    RUHIG — kein Taumeln in den letzten ~2 s; Schiff bremst sichtbar
    sanft vor dem Tor.
 2. Doppelklick Asteroid/Wrack/Schiff: analog ruhig.
-3. Leerraum-Klick: unveraendert ruhig.
+3. Leerraum-Klick WEG von der auf-das-Tor-ausgerichteten Position
+   (Ziel hinter dem Schiff, ~180°-Wende): Drehung LAEUFT STABIL —
+   kein Zurueck-Kippen/Stolpern bei der Wende; (falls b) gebaut:
+   Schub erst nach der Ausrichtung.)
 4. Falls ein Rest-Flicker IM Tor-Mesh bleibt: melden (dann Near-
-   Plane-Followup, Abschnitt 3).
+   Plane-Followup, Abschnitt 4).
 
 ## Restriktionen
 - Kein .unwrap()/.expect(); approach.rs < 450 Z. (aktuell ~285).
