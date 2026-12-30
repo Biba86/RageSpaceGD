@@ -1,0 +1,123 @@
+# Prompt v0.1.6.59 — Doppelklick = SOFORT-Warp (per-command instant-Flag,
+# PROTOCOL_ID-Bump 6 -> 7)
+
+## Wunsch (User, Wortlaut sinngemaess)
+"Jetzt warp er gleich bei Doppelklick — Align reicht nicht, warpen!"
+Doppelklick auf eine Overview-Zeile soll SOFORT an den Ziel-Punkt
+springen (Teleport), NICHT die Timed-Aligning-Flugphase starten.
+
+## Verifizierte Repo-Fakten (Ist-Stand, vor Umsetzung gegenchecken)
+- Server hat zwei Warp-Modi (warp_mode.rs / net/mod.rs): `Instant`
+  (sofortiger Positionswechsel, net/warp.rs handle_resolved_warp
+  Zweig :139-166 — teleportiert an ranged_dropout_position(seed,
+  target, exclusion_radius, range_m)) und `Timed` (4-Phasen-Runtime
+  Aligning -> Accelerating -> ...). Modus ist ABER globale
+  Server-Config (RAGESPACE_WARP_MODE, main::load_config) — NICHT
+  pro Kommando waehlbar.
+- Wire: ClientMessage::WarpToCommand { target, range_m }
+  (messages.rs :157) und WarpToPositionCommand (6.8d). Kein
+  instant-Feld. PROTOCOL_ID = 6 (protocol.rs:49).
+- Client: godot_bridge warp_to_target(entity_id, range_m) (:492),
+  warp_to_position(position, range_m), send_warp_to_target in
+  client/net-Pfad (PROTOCOL_ID am Handshake, client/net.rs:148).
+- GDScript: overview_panel.gd _request_warp(row, range_m) (:454,
+  Pfade :464 warp_to_target / :471 warp_to_position); Doppelklick
+  (overview_row_list.gd :250-252, v0.1.6.58) ruft _request_warp(row,
+  0.0) — das startet im Timed-Modus die Align-Phase (User-Beschwerde).
+- Energiekosten: warp_runtime/cost.rs check_entry_cost (:92,
+  warp_entry_cost_gj = 10.0), Abbuchung im Runtime-Pfad (A4).
+  Instant-Zweig in handle_resolved_warp bunkelt KEINE Kosten
+  (Positionswechsel ohne Abbuchung) — s. Faktencheck unten.
+
+## DESIGN-ENTSCHEIDUNG (begrundet)
+Per-command-Flag statt Overload "range_m == 0 => instant": Die
+Menue-Eintraege "Warp direkt am Ziel (0)" (MENU_WARP_ZERO) und
+Doppelklick teilen range_m 0.0 — ein Semantik-Overload waere
+implizit und untestbar. Ein explizites `instant: bool` ist
+selbstdokumentierend, backward-incompatible ABER korrekt
+versioniert (Handshake lehnt mismatchende Protokoll-IDs ab —
+gewuenscht: alter Client gegen neuen Server connectet NICHT mehr).
+
+## Aenderungen
+
+### 1. crates/ragespace_shared/src/messages.rs (~+6 Z.)
+WarpToCommand += Feld `instant: bool` (Doc: "true = sofortiger
+Sprung (Instant-Zweig) unbeschadet des Server-Modus; false =
+Modus-Verhalten wie bisher"). SELBES Feld an
+WarpToPositionCommand. WHY-Kommentar: Wire-Bump-Grund.
+
+### 2. crates/ragespace_shared/src/protocol.rs (1 Z.)
+PROTOCOL_ID: 6 -> 7.
+
+### 3. crates/ragespace_client (net-Pfad + bridge, ~+12 Z.)
+- send_warp_to_target / send_warp_to_position: instant-Parameter
+  durchreichen (beide Kommando-Varianten bauen instant).
+- godot_bridge: warp_to_target(entity_id, range_m, instant: bool),
+  warp_to_position(position, range_m, instant: bool) — Signaturen
+  ERWEITERN (bestehende GDScript-Caller updaten, siehe 4).
+
+### 4. godot/scripts/overview_panel.gd (~+6 Z.)
+_request_warp(row, range_m, instant: bool = false): gibt das Flag an
+warp_to_target/warp_to_position durch. AUFRUFER:
+- overview_row_list.gd Doppelklick-Zweig (:252):
+  _panel._request_warp(row, 0.0, true)  <- SOFORT-Warp (User-Wunsch).
+- Uebrige Caller (Menue-Eintraege, Align, quick-buttons): unveraendert
+  (instant=false) — Grep nach _request_warp/allen Callsites sicher.
+
+### 5. crates/ragespace_server/src/net/warp.rs (~+15 Z.)
+- handle_warp_command / handle_warp_to_position: instant aus dem
+  Kommando an handle_resolved_warp durchreichen (Parameter += instant).
+- handle_resolved_warp: Zweig-Bedingung wird
+  `if ctx.warp_mode == WarpMode::Instant || instant` -> bestehender
+  Instant-Block (Teleport an ranged_dropout_position) gilt dann auch
+  im Timed-Modus fuer instant-Kommandos. Kosten: INSTANT-ZWEIG
+  BUCHT BISHER NICHT AB (Fakt 5) — dieses Verhalten 1:1 BEIBEHALTEN
+  (kein Cost-Refactor mitten im Wire-Bump; Follow-up notieren,
+  außer der User verlangt Abbuchung).
+- Align-Block (Instant-Modus lehnt Align ab) bleibt fuer
+  instant-Flags im Timed-Modus irrelevant (instant umgeht die Runtime).
+
+### 6. Tests (Baseline-WAECHST — neue Regel fuer diesen Prompt)
+Baseline ist jetzt "alle bestehenden Tests gruen, NEUE Tests dazu":
+- messages/protocol-Roundtrip-Test: WarpToCommand mit instant true/
+  false encodiert/decodiert (bestehender Roundtrip-Test erweitern).
+- Server: Test "instant-Flag in Timed-Modus springt sofort"
+  (Muster der vorhandenen Instant-Modus-Tests, net/mod.rs ~:935).
+- Handshake-Test bleibt gruen (PROTOCOL_ID kommt aus shared).
+
+### 7. Doku
+VERSION.md Top-Entry ## v0.1.6.59 — mit KLarem ABSCHNITT
+"WIRE: PROTOCOL_ID 6 -> 7" (Alte Clients connecten nicht mehr;
+like v0.1.6.46/6.9b-Präzedenz). ROADMAP: Workflow-Notiz
+Prompt-Artefakt cline_prompt_v0.1.6.59_instantjump.txt;
+6.8d/6.10-Referenz "Doppelklick-Direktanflug" um "(Sofort-Sprung
+seit v0.1.6.59)" ergaenzen.
+
+## Bewusst KEINE Aenderungen
+- Timed-Runtime/Aligning/Menu-Warps (range-Entries) unveraendert.
+- Stargate-Jump-Pfad (6.9) unangetastet.
+- Keine Cost-Aenderung (Follow-up falls User will).
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (ALLE bestehenden gruen + neue; handshake_binary-Test braucht
+   freien UDP-5000 — ggf. laufenden Spieltest-Server warten lassen,
+   Betriebslehre 6.8t).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   (Client-Crate relinkt wegen Signaturen — Doctor-Fallstrick 6.9e).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: Rohlog + OVERVIEW/RMB-Selbsttests in GETRENNTE
+   Laeufe (Gate-Protokoll 6.9c/6.53).
+4. VERSION.md + ROADMAP (o. g.).
+
+## Manuell offen (User-Fensterlauf)
+Doppelklick auf Row -> SCHNELLER Sprung an den Streu-Punkt (kein
+Aligning-Flick), Warp-HUD zeigt keinen Langzeit-Flow (Instant wie
+frueher im Instant-Modus). Menue-Warps bleiben Timed.
+
+## Restriktionen
+- Kein .unwrap()/.expect() in Produktionspfaden; explizite GDScript-
+  Typen an geaenderten Signaturen.
+- Abschlussbericht: Commit-Hash, Datei-Diff-Stat, neue Testnamen,
+  PROTOCOL_ID-Bestätigung, Gate-Exits, manuelle Punkte.
