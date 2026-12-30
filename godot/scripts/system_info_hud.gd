@@ -1,8 +1,6 @@
 extends Node
-## System-Info-Panel — EVE-Stil oben links, TRANSPARENT ohne Rahmen (Roadmap
-## 6.9e, v0.1.6.55): Katalog-Name + Security-Stufe farbig, Klasse, Zone, Tor-
-## Anzahl. Schwesterknoten des ZIELSENSOREN-Panels; Sicherheitslogik als REINE
-## Funktionen (Env-Selbst-Test); Bridge-Getter (KEIN Wire-Change); 6.9d-Muster.
+## System-Info-Panel — EVE-Stil oben links, rahmenlos (6.9e, v0.1.6.55; Stacking
+## ueber info_panel_bottom_y(), v0.1.6.56). Reine Env-Funktionen; kein Wire-Change.
 
 const LOCALES := preload("res://scripts/locales.gd")
 ## Rand wie das ZIELSENSOREN-Panel (24/24); Tor-Zaehler alle 1 s (Spec).
@@ -63,6 +61,11 @@ func clear() -> void:
 		_root.visible = false
 
 
+## Viewport-Unterseite der Info-Box — Stacking-Anker (v0.1.6.56), siehe cockpit_sensors.gd.
+func info_panel_bottom_y() -> float:
+	return _box.offset_bottom if _box != null else MARGIN_PX
+
+
 ## Zeilen neu aufbauen (Timer + Snapshot-Diff); altes .so/kein system_id: aus.
 func _refresh() -> void:
 	var net = _main.network if _main != null else null
@@ -71,8 +74,7 @@ func _refresh() -> void:
 		return
 	_root.visible = true
 	var system_name := str(net.get_system_name(_system_id))
-	if system_name.is_empty():
-		system_name = _system_id  # ID-Fallback (Muster 6.9d).
+	if system_name.is_empty(): system_name = _system_id  # ID-Fallback (Muster 6.9d).
 	var status := float(net.get_security_status(_system_id))
 	var level := round_security(status)
 	if level == 0.0: level = 0.0  # -0.0 -> +0.0 ("%.1f" zeigt sonst "-0.0").
@@ -115,8 +117,7 @@ func _ensure_overlay() -> void:
 	_box.offset_top = MARGIN_PX
 	_box.offset_right = MARGIN_PX + BOX_WIDTH_PX
 	_box.offset_bottom = MARGIN_PX + 120.0
-	# Zeile 1: Name + Security-Stufe (eigene Labels; Stufe = Security-Farbe).
-	var head := HBoxContainer.new()
+	var head := HBoxContainer.new()  # Zeile 1: Name + Stufe (Stufe = Security-Farbe).
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_box.add_child(head)
 	_name_label = _make_label("", TEXT_C, 15)
@@ -161,10 +162,9 @@ func security_class(status: float) -> String:
 func security_color(status: float) -> Color:
 	var level := round_security(status)
 	var table := [
-		[1.0, 0x2C75E1], [0.9, 0x399AEB], [0.8, 0x4ECEF8],
-		[0.7, 0x60DBA3], [0.6, 0x71E754], [0.5, 0xF5FF83],
-		[0.4, 0xDC6C06], [0.3, 0xCE440F], [0.2, 0xBB1116],
-		[0.1, 0x731F1F],
+		[1.0, 0x2C75E1], [0.9, 0x399AEB], [0.8, 0x4ECEF8], [0.7, 0x60DBA3],
+		[0.6, 0x71E754], [0.5, 0xF5FF83], [0.4, 0xDC6C06], [0.3, 0xCE440F],
+		[0.2, 0xBB1116], [0.1, 0x731F1F],
 	]
 	for entry in table:
 		if level >= entry[0]:

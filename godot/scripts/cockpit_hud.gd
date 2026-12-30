@@ -80,6 +80,10 @@ var _center_box: Control
 var _vel_label: Label
 var _thrust_label: Label
 var _sensors_mod = null ## cockpit_sensors.gd (setup/build/feed/clear)
+## v0.1.6.56 (6.9e-Fix, HUD-Stacking): Referenz auf das System-Info-Panel
+## (system_info_hud.gd) — main.gd setzt sie VOR dem add_child(), damit das
+## Sensors-Panel in cockpit_sensors.gd dynamisch darunter stapeln kann.
+var system_info_panel = null
 var _slot_plates: Array = []
 var _slot_labels: Array = [] ## je Platte ein zentrales Label (Inhalt folgt mit dem Server-Fitting-Spiegel)
 var _bar_boxes: Array = [] ## VBox je Trapez-Spalte (links/rechts)

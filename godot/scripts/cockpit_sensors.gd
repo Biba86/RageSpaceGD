@@ -17,20 +17,26 @@ const FORMAT_UTILS := preload("res://scripts/format_utils.gd")
 ## Distanz-Quantisierung (Anti-Flicker, wie overview_model 6.10).
 const QUANTUM_NEAR_M := 50.0
 const QUANTUM_FAR_M := 5000.0
+## HUD-Stacking (6.9e-Fix v0.1.6.56): Top dynamisch unter der System-Info
+## (info_panel_bottom_y() + GAP), Hoehe wie 6.12 (268 - 24); Fallback 24 px.
+const STACK_GAP_PX := 8.0
+const PANEL_HEIGHT_PX := 244.0
+const PANEL_TOP_FALLBACK_PX := 24.0
 
 ## Die Cockpit-HUD-Wirt-Instanz (ungetypt: Palette + Helfer + Konstanten).
 var _hud = null
 var _sensors: Dictionary = {}
 var _sensor_hidden: Array = []
 var _sensor_bars: Dictionary = {}
+var _panel: PanelContainer = null ## Gestacked in _apply_stacking() (v0.1.6.56).
 
 
 func setup(hud) -> void:
 	_hud = hud
 
 
-## Baut das Panel oben links (fixe 24/24 -> 320/268 px wie 6.12 — das
-## Sensors-Panel skaliert NICHT mit der Konsole) als Kind von `root`.
+## Baut das Panel oben links als Kind von `root` — Top dynamisch unter der
+## System-Info (HUD-Stacking v0.1.6.56), Breite/Hoehe fix wie 6.12 (24..320).
 func build(root: Control) -> void:
 	var panel := PanelContainer.new()
 	panel.name = "SensorsPanel"
@@ -48,9 +54,9 @@ func build(root: Control) -> void:
 	panel.anchor_left = 0.0
 	panel.anchor_right = 0.0
 	panel.offset_left = 24.0
-	panel.offset_top = 24.0
 	panel.offset_right = 320.0
-	panel.offset_bottom = 268.0
+	_panel = panel
+	_apply_stacking()
 	var box := VBoxContainer.new()
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_theme_constant_override("separation", 4)
@@ -84,6 +90,18 @@ func build(root: Control) -> void:
 	# v0.1.6.18 (6.7b/T3): Initialzustand = Leerzustand (kein Ziel) — sonst
 	# waeren vor dem ersten feed() alle Detailzeilen + Balken leer sichtbar.
 	clear()
+
+
+## Stacking (6.9e-Fix v0.1.6.56): Top = tatsaechliche Unterseite der System-Info
+## + GAP (dynamisch via info_panel_bottom_y(), Single Source of Truth); ohne
+## Info-Context (nicht verdrahtet) Fallback auf den bisherigen 24-px-Anker.
+func _apply_stacking() -> void:
+	var info = _hud.system_info_panel if _hud != null else null
+	var top := PANEL_TOP_FALLBACK_PX
+	if info != null and info.has_method("info_panel_bottom_y"):
+		top = float(info.info_panel_bottom_y()) + STACK_GAP_PX
+	_panel.offset_top = top
+	_panel.offset_bottom = top + PANEL_HEIGHT_PX
 
 
 ## Statische Locale-Texte neu setzen (Sprachwechsel live, wie 6.12).

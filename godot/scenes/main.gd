@@ -487,6 +487,9 @@ func _ready() -> void:
 	# CanvasLayer haengen; wird pro Snapshot gespeist (feed_snapshot).
 	cockpit_hud = COCKPIT_HUD_SCRIPT.new()
 	cockpit_hud.name = "HudCanvas"
+	# v0.1.6.56 (6.9e-Fix): HUD-Stacking — Sensors-Panel unter die System-Info;
+	# Referenz VOR dem add_child() (cockpit_hud._ready baut das Sensors-Panel).
+	cockpit_hud.system_info_panel = _system_info_hud
 	$Hud.add_child(cockpit_hud)
 	# v0.1.6.28 (Roadmap 6.8c): Warp-FX (Node; add_child VOR setup, weil
 	# _build_fx den Vignette-CanvasLayer als eigenes Kind haengt) + Warp-HUD
