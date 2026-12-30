@@ -1,0 +1,126 @@
+# Prompt v0.1.6.63 — WARP-FLUG ENDET AM REICHWEITEN-STANDOFF-STATT IM
+# ZENTRUM: Bahn kollidiert nicht mehr mit dem Zielobjekt (Root-Cause-
+# Fix fuer 6.10-Playtest-Befund "Schiff fliegt durch das Objekt, Objekt
+# verschwindet, Warp endet, Objekt taucht wieder auf")
+
+## Symptombild (User, Wortlaut sinngemaess, RMB-Menue JEGLICHER Eintrag)
+"Wenn das Warf [sic] am Ende ist, fliegt das Raumschiff immer durch das
+Objekt, das Objekt verschwindet, der Warp beendet [sic] und das Objekt
+taucht richtig wieder auf."
+Zusaetzlich erklaert derselbe Bug den frueheren Playtest-Eindruck
+"Warp landet immer auf 0" (Distanz-Display wirkte wie 0, obwohl 100 km
+gewaehlt waren).
+
+## ROOT CAUSE (verifiziert am Ist-Stand, vor Umsetzung gegenchecken)
+1. `warp_runtime/mod.rs::start` (:194-203): `distance_m = delta.length()`
+   ist die Distanz zum ZENTRUM; `WarpPlan::new(&profile, distance_m)`
+   plant die Bahn auf das Zentrum.
+2. `warp_runtime/tick.rs::tick_warping` (:261):
+   `position_m = aim.target_position_m - self.approach_dir * sample.rest_m`
+   — `rest_m` läuft in `WarpPlan` gegen 0, d. h. die sichtbare Flugbahn
+   endet exakt IM ZENTRUM des Zielobjekts (Kamera/Ship-Mesh im Objekt:
+   Backface-Culling/Clipping -> "Objekt verschwindet").
+3. Erst beim Phasenwechsel Warping->Dropout (:236-244) springt das
+   Schiff per `ranged_dropout_position` auf `range_m + 2500·cbrt(u)`
+   vom Zentrum — bei 100 km ein RUECKWAERTSTELPORT von ~100 km
+   ("Warp beendet, Objekt taucht wieder auf").
+Die Reichweite (range_m) wirkt deshalb NIE im Flug — nur als letzter
+Positions-Sprung. Das widerspricht der dokumentierten Semantik in
+net/warp.rs:31-32 ("der Dropout-Streu-Punkt liegt mindestens range_m
+vom Ziel") nur teilweise: der FLUG selbst missachtet range_m.
+
+## FIX (server-only, Wire byte-identisch — KEIN PROTOCOL_ID-Bump)
+Die Flugbahn endet am STANDOFF-PUNKT `Ziel − Richtung × range_m`,
+erst von dort streut der Dropout. Konkret in `warp_runtime/`:
+
+1. `mod.rs::start`:
+   - `let approach_distance_m = (distance_m - range_m).max(0.0);`
+   - Frische-Guard anpassen: `MIN_WARP_DISTANCE_M` gegen
+     `approach_distance_m` pruefen (ein 100-km-Warp mit range_m =
+     100_000 + Distanz 120 km hat nur 20 km Anflugstrecke — er muss
+     weiter erlaubt bleiben; die Pruefung bleibt MIN auf
+     approach_distance_m, WHY-Kommentar).
+   - `WarpPlan::new(&profile, approach_distance_m)`.
+2. `tick.rs::tick_warping`:
+   - `position_m = aim.target_position_m
+      - self.approach_dir * (sample.rest_m + self.range_m)`
+   - `progress` (:263): Nenner ist jetzt `self.plan.distance_m`
+     (= approach_distance_m) — Formel bleibt, Wert ist korrekt.
+   - Startpunkt-Check: beim ersten Warping-Tick ist rest_m =
+     plan.distance_m -> Position = Ziel − Richtung × (distance_m −
+     range_m + range_m) = ALTE Startposition ✓ (Test unten).
+3. Dropout-Streuung UNVERAENDERT (`ranged_dropout_position`,
+   seed.rs): Lande-Punkt bleibt `range_m + 2500·cbrt(u)` in
+   zufaelliger Richtung vom Zentrum. Der Sprung vom Standoff-Punkt
+   zum Streu-Punkt ist jetzt NUR noch max. 2,5 km + Richtungswechsel
+   (vorher: bis range_m zurueck). Kein Wire-Change, kein Seed-Change.
+4. Dropout-Drift (tick_dropout, 1 s × 100 m/s in approach_dir)
+   UNVERAENDERT (Eve-Inertia, gewollt).
+
+### Kantennaeflle (Tests, nicht Sonderfall-Codes)
+- range_m = 0: Standoff = Zentrum — altes Verhalten (Bahn endet im
+  Zentrum), Streuung bis 2,5 km bleibt. Bewusst: "Warp direkt am
+  Ziel (0)" = Eve-Anflug-Range 0. KEINE Sonderbehandlung.
+- range_m nahe distance_m: approach_distance_m -> 0 => Plan ueber
+  MIN-Wache; wenn MIN unterschritten -> TargetTooClose mit
+  distance_m = approach_distance_m (Fehlermeldung nennt jetzt die
+  Anflugstrecke — WHY-Kommentar, Text der Fehler-Variante
+  ggf. um "Anflugstrecke" praezisieren, Message-Format bleibt
+  sonst stabil).
+- `WarpPlan::new` / `sample` selbst NICHT anfassen (reine
+  Distanz-Funktion, ihre Tests bleiben 1:1 gruen).
+
+## Tests (Baseline 288 waechst; warp_runtime-Tests liegen modular)
+- NEU `warping_bahn_endet_am_standoff_nicht_im_zentrum`: Start an
+  Position P, Ziel T, range_m = 10_000 -> letzter Warping-Tick
+  (rest_m -> 0) liefert Position auf Distanz ~10_000 m von T
+  (nicht ~0); erste Warping-Position == Startposition.
+- NEU `start_prueft_min_distanz_gegen_anflugstrecke`: range_m gross
+  genug, dass distance_m > MIN aber approach_distance_m < MIN ->
+  TargetTooClose (bzw. Grenzwert-Fall dokumentieren).
+- Bestehende `ranged_dropout_position`-Tests (seed.rs) muessen
+  1:1 gruendig bleiben (Streuung unveraendert).
+- Existing `warping`-Tick-Tests in mod.rs/tick.rs pruefen, ob sie
+  range_m = 0 nutzen (dann unveraendert gruendig) — falls sie
+  Positionen hart pinnen, Erwartungswerte auf die neue Standoff-
+  Semantik nachfuehren (Doku-Kommentar pro Test).
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 288 + neue; handshake_binary braucht freien UDP 5000 —
+   Betriebslehre 6.8t).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   (Server-Crate geaendert; Debug-.so-Mtime-Fallstrick 6.57/6.59
+   beachten: beruehrte Crate-Dateien neu beruehren oder
+   cargo clean -p ragespace_client + Rebuild).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog; OVERVIEW/RMB-Selbsttests in GETRENNTE
+   Laeufe, Gate-Protokoll 6.53).
+4. VERSION.md Top-Entry ## v0.1.6.63 (server-only, Wire
+   byte-identisch, PROTOCOL_ID bleibt 8; "Offen (manuell)":
+   Fenster-Lauf unten). ROADMAP: Workflow-Notiz
+   cline_prompt_v0.1.6.63_warpstandoff.txt + 6.10-Notiz (Playtest-
+   Befund "Warp durchfliegt Objekt / landet auf 0" -> Root-Cause
+   Fix).
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. RMB -> Warp (100 km): Schiff fliegt SICHTBAR bis ~100 km vor
+   dem Ziel und bleibt dort (kein Durchflug, Objekt verschwindet
+   nicht, Rueckwaertssprung weg).
+2. Warp (10 km / 30 km): analog, Landung nahe am Streu-Radius.
+3. "Warp direkt am Ziel (0)": landet wie bisher in <= 2,5 km
+   (gewollt), Objekt bleibt sichtbar.
+4. Nach Warp-Ende: 1-s-Drift (Eve-Inertia) bleibt; HUD-Distanz
+   stimmt zur Sicht-Distanz.
+
+## Restriktionen
+- Kein .unwrap()/.expect() in Produktionspfaden.
+- warp_runtime-Dateien < 450 Z. (tick.rs ~350, mod.rs ~400 —
+   Wuchs minimal halten; falls mod.rs ueber 450, THEN-Option:
+   Pruefblock in cost.rs ziehen, NICHT neu zerlegen).
+- Wire/Frames/Telemetrie-Felder unveraendert (progress-Wert darf
+   laufen, Feldtyp bleibt).
+- Abschlussbericht: Commit-Hash, Datei-Diff-Stat, Bestands-Test-
+   Anpassungen (falls Erwartungswerte nachgezogen), neue Tests,
+   Gate-Exits.
