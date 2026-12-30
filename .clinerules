@@ -14,6 +14,18 @@
   - Kein `class_name` in `.gd`-Skripten verwenden.
   - Nodes immer zuerst per `add_child()` in den SceneTree einhängen, bevor `global_position` oder `global_transform` gesetzt wird.
   - `GPUParticles3D.amount` muss immer `>= 1` sein; Tonemapping auf ACES (`glow_hdr_threshold > 1.2`).
+- **Build-Frische nach JEDEM Rust-Änderung (Nutzer-Regel, 30.12.2026):**
+  Sobald irgendetwas am Server/Crate-Code geändert wird, MUSS der Build
+  direkt danach erneuert werden — NICHT aufs Spiel-Test verschieben:
+  1. `cargo clean -p ragespace_client && cargo build --workspace`
+     (WHY: Der Client linkt nur an `ragespace_shared`; bei reine
+     Server-Änderungen relinkt cargo die `.so` NICHT — der Doctor
+     meldet sonst fälschlich „VERALTET" bzw. der Fenster-Lauf nutzt
+     einen ALTEN `.so`-Stand. Präzedenz v0.1.6.54/57/63.)
+  2. Danach erst `./scripts/check_gdextension.sh` (muss „ERGEBNIS: ok"
+     melden) und der Headless-Gate.
+  3. Im Abschlussbericht explizit vermerken, dass die `.so` neu
+     verlinkt wurde (mtime-Check oder Doctor-Ausgabe).
 - **Strikter Task-Scope (Qwen-35B-Schutz):** Bearbeite nur die explizit im Prompt genannten Dateien und Crates (Richtwert: ≤ ~350 neue Zeilen pro Task). Keine ungefragten Änderungen an `Cargo.toml`, Protokoll-Versionen oder fremden `.ron`-Katalogen.
 
 # Verbindlicher 4-Takt-Abschluss (jeder Code-Prompt)
