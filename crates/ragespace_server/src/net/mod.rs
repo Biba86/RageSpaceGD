@@ -1037,10 +1037,10 @@ mod tests {
     }
 
     /// Der Autopilot-Schub zeigt in WELTRAUM-Richtung Ziel und beträgt
-    /// genau 50 % des Schub-Bereichs (die Physik rechnet
-    /// `rotation * (thrust * max_thrust)`).
+    /// genau `APPROACH_THROTTLE_FRAC` des Schub-Bereichs (die Physik
+    /// rechnet `rotation * (thrust * max_thrust)`).
     #[test]
-    fn approach_step_schub_zeigt_zum_ziel_mit_50_prozent() {
+    fn approach_step_schub_zeigt_zum_ziel_mit_throttle_frac() {
         let template = test_ship_template();
         let dt = 1.0 / 30.0;
         // Schiff im Urspung (Identität: Bug zeigt nach -Z), Ziel 10 km
@@ -1052,11 +1052,11 @@ mod tests {
         else {
             panic!("Ziel 10 km entfernt — der Anflug muss laufen");
         };
-        // Identitäts-Rotation: lokal == welt. Schub = 50 % nach -Z.
+        // Identitäts-Rotation: lokal == welt. Schub = FRAC nach -Z.
         let expected = Vec3::new(0.0, 0.0, -APPROACH_THROTTLE_FRAC);
         assert!(
             (input.thrust - expected).length() < 1e-6,
-            "Schub muss 50 % in Zielrichtung sein: {:?}",
+            "Schub muss APPROACH_THROTTLE_FRAC in Zielrichtung sein: {:?}",
             input.thrust
         );
 

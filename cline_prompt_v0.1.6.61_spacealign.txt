@@ -3,6 +3,13 @@
 # Objekt; Leerraum -> Anflug in Cursor-Richtung (TargetRef::Position,
 # Wire-Bump 8 -> 9). Panel-Doppelklick bleibt Anflug (unveraendert).
 
+## WICHTIG — Konstanten-Update vor Umsetzung (v0.1.6.62)
+`APPROACH_THROTTLE_FRAC` ist seit v0.1.6.62 auf **0.75** (User: 75 %
+Schub, Eve-Warp-Bereitschaftsschwelle). Alle im Folgenden genannten
+„50 %“-Textstellen meinen damit den aktuellen Wert der Konstanten —
+IMMER symbolisch gegen `APPROACH_THROTTLE_FRAC` referenzieren/testen,
+nie den Zahlenwert hart einbacken.
+
 ## Wunsch (User, Wortlaut sinngemaess)
 "Der Doppelklick auf ein Objekt im Weltraum, im Weltraum selbst oder
 auf ein Objekt im Weltraum soll den Befehl ALIGN ausfuehren, wie in

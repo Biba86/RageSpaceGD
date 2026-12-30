@@ -72,10 +72,12 @@ const APPROACH_ARRIVAL_REL_SPEED_MPS: f32 = 0.5;
 /// entspricht der Warp-Align-Schwelle (`align_angle_deg`).
 pub(super) const APPROACH_ARRIVAL_ANGLE_DEG: f32 = 5.0;
 
-/// Schub-Anteil des Anflugs — 50 % des Schub-Bereichs (User-Wunsch
-/// „Throttle auf 50 %“). WHY: Das Schiff beschleunigt sichtbar,
-/// überspeedet das Ziel aber nicht vor der Ankunft.
-pub(super) const APPROACH_THROTTLE_FRAC: f32 = 0.5;
+/// Schub-Anteil des Anflugs — 75 % des Schub-Bereichs (User-Wunsch
+/// 6.10: „wir machen 75 % Schub“). WHY: 75 % ist zugleich die Eve-
+/// Warp-Bereitschaftsschwelle („aligned“ = 75 % Max-Speed in Ziel-
+/// richtung) — der Anflug ueberspielt damit direkt in den Warp-
+/// einsteigenden Timed-Flow.
+pub(super) const APPROACH_THROTTLE_FRAC: f32 = 0.75;
 
 /// Rotations-Raten-Limit (Grad/s). WHY: Duplikat von
 /// `ALIGN_ROTATION_RATE_DEG_S` in `crate::warp_runtime::tick` (dort
@@ -157,12 +159,12 @@ pub(super) fn approach_step(
     }
 
     let rotation = approach_rotation_input(state, dir, template, dt);
-    // Schub: 50 % des Bereichs in WELTRAUM-Richtung Ziel. Die Physik
+    // Schub: 75 % des Bereichs in WELTRAUM-Richtung Ziel. Die Physik
     // rechnet `rotation * (thrust * max_thrust)` (siehe
     // `step_ship_physics`), daher muss der Input in Schiffs-LOKAL
     // vorliegen: `conjugate * dir` (bei Einheits-Quaternionen:
     // conjugate = inverse). Die per-Achse-Clamp der Physik (±1) ist
-    // hier ein No-op (Komponenten <= 0.5).
+    // hier ein No-op (Komponenten <= 0.75).
     let local_thrust = state.rotation.conjugate() * dir * APPROACH_THROTTLE_FRAC;
     ApproachStep::Flying(FlightInput {
         thrust: local_thrust,
