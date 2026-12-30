@@ -1,11 +1,26 @@
-# Prompt v0.1.6.61 — Doppelklick im Weltraum = ALIGN (EVE-Mechanik):
-# Objekt unter Cursor -> Align auf Objekt; Leerraum -> Align in Cursor-
-# Richtung (TargetRef::Position, Wire-Bump 8 -> 9)
+# Prompt v0.1.6.61 — Doppelklick im Weltraum UND im Panel = EIN
+# Befehl: ANFLUG (6.60-Autopilot). Objekt unter Cursor -> Anflug auf
+# Objekt; Leerraum -> Anflug in Cursor-Richtung (TargetRef::Position,
+# Wire-Bump 8 -> 9). Panel-Doppelklick bleibt Anflug (unveraendert).
 
 ## Wunsch (User, Wortlaut sinngemaess)
 "Der Doppelklick auf ein Objekt im Weltraum, im Weltraum selbst oder
 auf ein Objekt im Weltraum soll den Befehl ALIGN ausfuehren, wie in
-EVE Online."
+EVE Online." + NACHKLARUNG: "im Weltraum und im Panel" — der
+Doppelklick soll in BEIDEN Kontexten (Weltraum-Szene UND
+Uebersichts-Panel) denselben Befehl ausloesen.
+
+## BEFELSWAHL (aus der Nachklarung + Repo-Historie abgeleitet)
+Der gleiche Befehl in beiden Kontexten = der 6.60-ANFLUG
+(handle_approach_command: Rotation <= 90°/s + 50 % Schub, Ankunft
+~500 m, Abbruch bei manuellem Input/CancelWarp) — das ist das
+Verhalten, das der User fuer den Panel-Doppelklick in v0.1.6.60
+explizit gewollt hat ("align und throttle auf 50 %"). Der
+Weltraum-Doppelklick nutzt DENSELBEN Server-Pfad
+(AlignToCommand { approach: true }), nicht den Timed-Align
+(auto_warp=false). Damit ist das Doppelklick-Verhalten ueberall
+eins: Panel-Zeile = Anflug, Weltraum-Objekt = Anflug, Weltraum-
+Leerraum = Anflug in Klickrichtung.
 
 ## EVE-Mechanik (recherchiert, Quelle: EVE-Forum/Uni-Wiki, Stand 2026)
 1. Doppelklick IM WELTRAUM (leere Szenerie) = Align in die
@@ -55,20 +70,24 @@ EVE Online."
      _pick_best_at_cursor() -> int, beide Nutzer rufen ihn auf;
      Raum fuer < 450-Ziel: Controller bleibt < 320 Z.).
   2. TREFFER (best_id >= 0):
-     - Entity-Typ (ships): lock_target + network.warp_align_target/
-       send_align_to_target(Entity, FALSE) — das bestehende Align
-       (auto_warp=false). Objekt-IDs: asteroids/Wrecks sind
-       Space-Objects — PRUEFE wie _pick_target_at_cursor sie unterscheidet
-       (entity_id-Range? separate Maps!) und Nutze den passenden
-       Bridge-Pfad (entity vs object_id).
+     - Entity-Typ (ships): lock_target + align_to_target(entity_id,
+       approach=TRUE) — der 6.60-ANFLUG (Bridge godot_bridge.rs:563,
+       Server handle_approach_command). Objekt-IDs: asteroids/
+       Wrecks sind Space-Objects — PRUEFE wie _pick_target_at_cursor
+       sie unterscheidet (entity_id-Range? separate Maps!) und nutze
+       den passenden Bridge-Pfad (entity vs object_id, beide mit
+       approach=TRUE).
      - Lock bleibt wie beim Simple-Klick (kein Verhaltensbruch).
-  3. LEERRAUM (best_id < 0): Align in CURSOR-RICHTUNG:
+     - Hinweis: handle_approach_command lehnt Ziele <= 500 m ab
+       (approach.rs:252) — das ist gewollt (EVE: nahes Ziel = schon
+       aligned); der Fehler-Print des Clients ist akzeptabel.
+  3. LEERRAUM (best_id < 0): ANFLUG in CURSOR-RICHTUNG:
      absolute Welt-Richtung = (camera.global_basis * ray_dir).normalized()
      + eigene Welt-Position (aus _last_snapshot/own position, wie
      main.gd sie cached) -> Zielpunkt = eigene_position + richtung *
      ALIGN_FAR_M (Konstante, z. B. 50_000 m — WHY: weit genug raus,
      damit die Peilung stabil ist; Balancing-Punkt).
-     -> NEUER Server-Pfad (siehe 2).
+     -> NEUER Server-Pfad (siehe 2), ebenfalls ANFLUG (approach).
   4. Kein Netzwerk / own position unbekannt -> Print + return
      (Muster _pick_target_at_cursor:97).
 
@@ -79,28 +98,34 @@ EVE Online."
   WarpToPositionCommand.
 - resolve_warp_aim (net/warp.rs): Position-Zweig wie
   handle_warp_to_position:110 (finite-Check! -> warp_result_err bei
-  NaN, MUSTER :105-109), exclusion_radius 0.0.
+  NaN, MUSTER :105-109), exclusion_radius 0.0. handle_approach_command
+  ruft resolve_warp_aim bereits auf (approach.rs:246) — der
+  Position-Zweig wirkt damit auch fuer den Anflug.
 - PROTOCOL_ID 8 -> 9 (protocol.rs:63). VERSION.md-Wire-Abschnitt
   (Präzedenz 6.59/6.60: alter Client connectet nicht mehr).
 
-### 3. Doppelklick im Panel bleibt UNVERAENDERT
-overview_row_list.gd-Doppelklick = 6.60-Anflug (_request_approach) —
-NICHT anfassen. Die zwei Doppelklick-Kontexte (Panel-Zeile vs.
-Weltraum) sind bewusst unterschiedlich; WHY-Kommentar in beiden
-Dateien aufeinander verweisen.
+### 3. Doppelklick im Panel bleibt UNVERAENDERT (6.60-Anflug)
+overview_row_list.gd-Doppelklick = _request_approach (approach=true)
+— NICHT anfassen. Ab 6.61 ist der Weltraum-Doppelklick DERSELBE
+Befehl (Anflug) — WHY-Kommentar in beiden Dateien: "ein Befehl in
+beiden Kontexten (User-Nachklarung 6.10)".
 
 ### 4. Bridge (godot_bridge.rs, ~+8 Z.)
-send_align_to_position(position: [f64; 3]) bzw. Erweiterung des
-bestehenden Align-Bridge-Funks um Positions-Target; GDScript-
-wrapper in network.gd/main-HUD-Controller wo die Align-Calls
-leben (Grep send_align_to_target in godot/scripts/).
+Neue Brücken-Funktion fuer Positions-Anflug: align_to_position(
+position: [f64; 3]) -> send_align_to_target(TargetRef::Position(..),
+approach=TRUE) — Analog zu align_to_target (:563)/align_to_object.
+GDScript-Wrapper in godot/scripts/ wo die Align-Calls leben (Grep
+align_to_target in godot/scripts/); _on_space_double_click ruft ihn
+fuer den Leerraum-Fall.
 
 ## Tests (Baseline 288 waechst)
 - TargetRef::Position Roundtrip (encodiert/decodiert, finite +
   non-finite Ablehnung serverseitig als Test der validierenden
   Funktion).
-- resolve_warp_aim Position-Zweig (finite ok / NaN err).
-- Bestehende Align-Tests (6.8b) muessen gruendig bleiben.
+- resolve_warp_aim Position-Zweig (finite ok / NaN err) + Anflug
+  auf Position-Ziel (handle_approach_command mit Position setzt
+  approaches-Eintrag).
+- Bestehende Anflug-Tests (6.60) muessen gruendig bleiben.
 
 ## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
 1. cargo fmt --all --check && cargo check --workspace && cargo clippy
@@ -114,15 +139,18 @@ leben (Grep send_align_to_target in godot/scripts/).
    "Offen (manuell)"); ROADMAP: Workflow-Notiz Prompt-Artefakt
    cline_prompt_v0.1.6.61_spacealign.txt + 6.10-Notiz:
    Doppelklick-Historie vervollstaendigen (Panel: Anflug 6.60;
-   Weltraum: Align 6.61).
+   Weltraum: DERSSELBE Anflug-Befehl 6.61 — ein Befehl, beide
+   Kontexte).
 
 ## Manuell offen (User-Fensterlauf)
 1. Doppelklick auf fremdes Schiff/Asteroid im Weltraum -> Lock
-   bleibt + Schiff ALIGNIERT (dreht zum Ziel, Warp-HUD Aligning).
-2. Doppelklick ins LEERE -> Align in Klickrichtung (Zielpunkt weit
-   vorn am Cursor-Strahl).
-3. Simple-Klick unveraendert = nur Lock.
-4. Panel-Doppelklick unveraendert = 6.60-Anflug.
+   bleibt + Schiff fliegt AN (6.60-Autopilot: dreht zum Ziel,
+   50 % Schub, kommt bei ~500 m zum Stehen).
+2. Doppelklick ins LEERE -> Anflug in Klickrichtung.
+3. Doppelklick auf Panel-Zeile -> unveraendert 6.60-Anflug
+   (derselbe Befehl — Konsistenz-Check).
+4. Simple-Klick unveraendert = nur Lock.
+5. RMB-Menue-Warps unveraendert Timed.
 
 ## Restriktionen
 - main.gd-Wuchs <= 6 Z.; space_objects_controller.gd < 320 Z.
