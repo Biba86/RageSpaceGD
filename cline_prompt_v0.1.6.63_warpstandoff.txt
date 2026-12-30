@@ -70,7 +70,7 @@ erst von dort streut der Dropout. Konkret in `warp_runtime/`:
 - `WarpPlan::new` / `sample` selbst NICHT anfassen (reine
   Distanz-Funktion, ihre Tests bleiben 1:1 gruen).
 
-## Tests (Baseline 288 waechst; warp_runtime-Tests liegen modular)
+## Tests (Baseline 294 waechst — v0.1.6.61 hat 288+6); warp_runtime-Tests liegen modular)
 - NEU `warping_bahn_endet_am_standoff_nicht_im_zentrum`: Start an
   Position P, Ziel T, range_m = 10_000 -> letzter Warping-Tick
   (rest_m -> 0) liefert Position auf Distanz ~10_000 m von T
@@ -88,7 +88,7 @@ erst von dort streut der Dropout. Konkret in `warp_runtime/`:
 ## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
 1. cargo fmt --all --check && cargo check --workspace && cargo clippy
    --workspace --all-targets (0 Warnungen) && cargo test --workspace
-   (Baseline 288 + neue; handshake_binary braucht freien UDP 5000 —
+   (Baseline 294 + neue; handshake_binary braucht freien UDP 5000 —
    Betriebslehre 6.8t).
 2. cargo build --workspace && ./scripts/check_gdextension.sh
    (Server-Crate geaendert; Debug-.so-Mtime-Fallstrick 6.57/6.59
