@@ -29,10 +29,14 @@ use super::dispatch::MessageContext;
 /// Caller — gleiches Muster wie [`handle_hangar_transfer`]).
 ///
 /// `range_m` (v0.1.6.29) ist die gewünschte Ankunftsdistanz zum Ziel in
-/// Metern: der Dropout-Streu-Punkt liegt mindestens `range_m` vom Ziel
-/// entfernt (auf diese Distanz addiert die deterministische Streu-Kugel
-/// bis zu `DROPOUT_SCATTER_RADIUS_M`). `0.0` reproduziert das
-/// Bestandsverhalten (der Standoff-Clamp allein entscheidet).
+/// Metern. Seit v0.1.6.63 (Prompt 6.63) gilt sie für den GESAMTEN Flug:
+/// die Timed-Bahn endet am Standoff-Punkt `Ziel − Richtung × range_m`
+/// (der Plan deckt nur die Anflugstrecke `Distanz − range_m` ab; der
+/// MIN-Guard prüft die Anflugstrecke), und erst von dort streut der
+/// Dropout weiter — der Streu-Punkt liegt mindestens `range_m` vom Ziel
+/// (auf diese Distanz addiert die deterministische Streu-Kugel bis zu
+/// `DROPOUT_SCATTER_RADIUS_M`). `0.0` reproduziert das Bestandsverhalten
+/// (Standoff = Zentrum, der Exklusions-Clamp allein entscheidet).
 ///
 /// `instant` (v0.1.6.59) erzwingt den Sofort-Sprung auch im
 /// `Timed`-Modus (siehe [`handle_resolved_warp`]); `AlignToCommand`

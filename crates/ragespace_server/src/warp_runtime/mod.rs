@@ -110,9 +110,13 @@ pub struct WarpRuntime {
     plan: Option<WarpPlan>,
     aim: Option<WarpAim>,
     /// v0.1.6.29 (Prompt 6.8d): Gewuenschte Ankunftsdistanz (Reichweite,
-    /// Range) in Metern. Der Dropout-Streu-Punkt liegt mindestens so weit
-    /// vom Ziel entfernt (siehe `warp_runtime::ranged_dropout_position`).
-    /// `0.0` = Bestandsverhalten (Standoff-Clamp allein entscheidet).
+    /// Range) in Metern. v0.1.6.63 (Prompt 6.63): sie bestimmt jetzt den
+    /// ENDPUKT des Sichtflugs — die Warping-Bahn endet am Standoff
+    /// `Ziel − Richtung × range_m` (der Plan deckt nur die Anflugstrecke
+    /// `Distanz − range_m` ab); erst von dort streut der Dropout weiter
+    /// (Streu-Punkt mindestens so weit vom Ziel, siehe
+    /// `warp_runtime::ranged_dropout_position`). `0.0` = Bestandsverhalten
+    /// (Standoff = Zentrum, der Exklusions-Clamp allein entscheidet).
     range_m: f64,
     approach_dir: DVec3,
     warp_start_s: Option<f64>,
@@ -171,8 +175,9 @@ impl WarpRuntime {
     /// `range_m` (v0.1.6.29) ist die gewuenschte Ankunftsdistanz in Metern
     /// (siehe [`validate_warp_range`]).
     ///
-    /// Prueft zuerst die Reichweite, dann die Distanz (>=
-    /// [`MIN_WARP_DISTANCE_M`]) und — falls `auto_warp` — die
+    /// Prueft zuerst die Reichweite, dann die ANFLUGSTRECKE
+    /// (Ziel-Distanz − `range_m`, v0.1.6.63) gegen
+    /// [`MIN_WARP_DISTANCE_M`] und — falls `auto_warp` — die
     /// Eintrittskosten gegen `capacitor_gj`. Der eigentliche Abzug erfolgt
     /// beim Gate-Pass (siehe [`Self::tick`]), nicht hier.
     // 6.8d fügte `seed` + `range_m` hinzu (8 Args inkl. `self`); ein
@@ -193,17 +198,28 @@ impl WarpRuntime {
         validate_warp_range(range_m)?;
         let delta = aim.target_position_m - ship_position_m;
         let distance_m = delta.length();
-        if !distance_m.is_finite() || distance_m < MIN_WARP_DISTANCE_M {
+        // v0.1.6.63 (Prompt 6.63 — Standoff-Fix): Der Plan uebernimmt nur
+        // die ANFLUGSTRECKE `distance_m − range_m`, damit die sichtbare
+        // Bahn am Standoff-Punkt `Ziel − Richtung × range_m` endet und
+        // nicht im Zielzentrum (6.10-Befund: "Schiff fliegt durch das
+        // Objekt"). Der MIN-Guard gilt deshalb gegen die Anflugstrecke:
+        // ein Ziel mit Zentrum-Distanz > MIN, aber Anflugstrecke < MIN
+        // ( grosses range_m) wird abgelehnt — die Fehlermeldung nennt die
+        // Anflugstrecke. `max(0.0)` faengt range_m >= distance_m ab;
+        // NaN/Infinity faellt ueber den Finite-Check durch.
+        let approach_distance_m = (distance_m - range_m).max(0.0);
+        if !distance_m.is_finite() || approach_distance_m < MIN_WARP_DISTANCE_M {
             return Err(WarpRuntimeError::TargetTooClose {
-                distance_m,
+                distance_m: approach_distance_m,
                 min_m: MIN_WARP_DISTANCE_M,
             });
         }
-        let plan =
-            WarpPlan::new(&profile, distance_m).map_err(|_| WarpRuntimeError::TargetTooClose {
-                distance_m,
+        let plan = WarpPlan::new(&profile, approach_distance_m).map_err(|_| {
+            WarpRuntimeError::TargetTooClose {
+                distance_m: approach_distance_m,
                 min_m: MIN_WARP_DISTANCE_M,
-            })?;
+            }
+        })?;
         if auto_warp {
             check_entry_cost(capacitor_gj, &profile)?;
         }
@@ -311,6 +327,70 @@ mod tests {
             )
             .expect_err("zu nahes Ziel muss ablehnen");
         assert!(matches!(err, WarpRuntimeError::TargetTooClose { .. }));
+    }
+
+    #[test]
+    fn start_prueft_min_distanz_gegen_anflugstrecke() {
+        // v0.1.6.63 (Prompt 6.63 — Standoff-Fix): Der MIN-Guard gilt gegen
+        // die ANFLUGSTRECKE (Ziel-Distanz − range_m), nicht gegen die
+        // Zentrum-Distanz: distance_m > MIN, aber Anflugstrecke < MIN
+        // ( grosses range_m) => TargetTooClose; die Meldung nennt die
+        // Anflugstrecke.
+        let distance_m = MIN_WARP_DISTANCE_M + 50_000.0; // Zentrum: > MIN
+        let range_m = 60_000.0; // Anflug = 140 km < MIN (150 km)
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        let err = rt
+            .start(
+                test_profil(),
+                TEST_SEED,
+                aim,
+                range_m,
+                DVec3::ZERO,
+                1000.0,
+                true,
+            )
+            .expect_err("Anflugstrecke unter MIN muss ablehnen");
+        assert!(
+            matches!(err, WarpRuntimeError::TargetTooClose { .. }),
+            "muss TargetTooClose liefern"
+        );
+        // Gemeldet wird die Anflugstrecke (nicht die Zentrum-Distanz).
+        let WarpRuntimeError::TargetTooClose {
+            distance_m: gemeldet,
+            min_m,
+        } = err
+        else {
+            panic!("muss TargetTooClose sein");
+        };
+        assert!(
+            (gemeldet - (distance_m - range_m)).abs() < 1e-9,
+            "gemeldet wird die Anflugstrecke ({gemeldet}), nicht {distance_m}"
+        );
+        assert_eq!(min_m, MIN_WARP_DISTANCE_M);
+
+        // Grenzwert (dokumentiert): Anflugstrecke == MIN ist noch gueltig
+        // — WarpPlan::new akzeptiert exakt MIN_WARP_DISTANCE_M.
+        let aim_grenz = WarpAim {
+            target_position_m: DVec3::new(MIN_WARP_DISTANCE_M + range_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt_grenz = WarpRuntime::new();
+        rt_grenz
+            .start(
+                test_profil(),
+                TEST_SEED,
+                aim_grenz,
+                range_m,
+                DVec3::ZERO,
+                1000.0,
+                true,
+            )
+            .expect("Anflugstrecke == MIN muss gelten");
+        assert!(rt_grenz.is_active());
     }
 
     #[test]

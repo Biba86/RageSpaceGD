@@ -226,6 +226,11 @@ impl WarpRuntime {
     /// Warping-Phase: tastet den Plan ab und berechnet Flug-Position und
     /// -Geschwindigkeit deterministisch; bei `Done` wird gestreut und in
     /// `Dropout` gewechselt.
+    ///
+    /// v0.1.6.63 (Prompt 6.63 — Standoff-Fix): Der Plan deckt nur die
+    /// Anflugstrecke (`Ziel-Distanz − range_m`) ab; die Position wird um
+    /// `range_m` auf den Standoff-Punkt versetzt, damit die sichtbare Bahn
+    /// dort endet und nicht im Zielzentrum.
     fn tick_warping(&mut self, now_s: f64) -> WarpTickOutcome {
         let (Some(plan), Some(aim)) = (self.plan, self.aim) else {
             return self.noop_outcome();
@@ -258,7 +263,15 @@ impl WarpRuntime {
             };
         }
         self.phase = WarpRuntimePhase::Warping(sample.phase);
-        let position_m = aim.target_position_m - self.approach_dir * sample.rest_m;
+        // v0.1.6.63 (Prompt 6.63 — Standoff-Fix): `+ self.range_m` verschiebt
+        // die sichtbare Position auf den Standoff-Punkt `Ziel − Richtung ×
+        // range_m` — die Bahn endet dort statt im Zentrum (6.10-Befund
+        // "Schiff fliegt durch das Objekt"). Erster Warping-Tick: rest_m =
+        // plan.distance_m (Anflugstrecke) => Position = alte Startposition;
+        // bei range_m = 0 unveraendert das alte Verhalten. `progress` und
+        // `remaining_m` messen damit die Restdistanz bis zum Standoff-Punkt
+        // (HUD-Distanz stimmt zur Sicht-Distanz).
+        let position_m = aim.target_position_m - self.approach_dir * (sample.rest_m + self.range_m);
         let velocity_mps = self.approach_dir * sample.v_mps;
         let progress = (1.0 - sample.rest_m / plan.distance_m).clamp(0.0, 1.0);
         let snap = WarpTelemetrySnapshot {
@@ -436,6 +449,59 @@ mod tests {
             d >= range_m - 1e-6 && d <= range_m + DROPOUT_SCATTER_RADIUS_M + 1e-6,
             "Ankunftsdistanz {d} ausserhalb [{range_m}, {}]",
             range_m + DROPOUT_SCATTER_RADIUS_M
+        );
+    }
+
+    #[test]
+    fn warping_bahn_endet_am_standoff_nicht_im_zentrum() {
+        // v0.1.6.63 (Prompt 6.63 — Standoff-Fix): Die sichtbare Warping-
+        // Bahn endet am Standoff-Punkt (~range_m vom Ziel), nicht im
+        // Zentrum (Root-Cause des 6.10-Befunds "Schiff fliegt durch das
+        // Objekt"). Erste Warping-Position == Startposition.
+        let profil = test_profil();
+        let range_m = 10_000.0;
+        let distance_m = 1.5e11;
+        let approach_distance_m = distance_m - range_m;
+        let plan = WarpPlan::new(&profil, approach_distance_m).expect("Plan");
+        let total = plan.total_duration_s;
+        let aim = WarpAim {
+            target_position_m: DVec3::new(distance_m, 0.0, 0.0),
+            exclusion_radius_m: 0.0,
+        };
+        let mut rt = WarpRuntime::new();
+        rt.start(profil, 42, aim, range_m, DVec3::ZERO, 1000.0, true)
+            .expect("Start");
+        let ship = WarpShipState {
+            position_m: DVec3::ZERO,
+            velocity_mps: DVec3::X * 250.0,
+            forward: DVec3::X,
+            // forward = rotation * NEG_Z => Rotation dreht -Z um -90 Grad auf +X.
+            rotation: DQuat::from_axis_angle(DVec3::Y, -std::f64::consts::FRAC_PI_2),
+        };
+        // Tick 1 (t = 0): Aligning -> Gate-Pass -> Warping(Accelerating).
+        rt.tick(&ship, 0.0);
+        // Erster Warping-Tick (elapsed ~0): rest_m = Anflugstrecke =>
+        // Position = Ziel − Richtung × (Anflugstrecke + range_m) =
+        // Startposition (Toleranz faengt nur f64-Ulp-Fehler des
+        // Vektor-Normalisierens ein).
+        let out_start = rt.tick(&ship, 0.0);
+        let start_pos = out_start.position_m.expect("Warping liefert Position");
+        assert!(
+            start_pos.length() < 1e-2,
+            "erste Warping-Position ist die Startposition, ist aber {start_pos:?}"
+        );
+        // Letzter Warping-Tick (knapp vor Done): Position liegt am Standoff.
+        let out_last = rt.tick(&ship, total - 1e-6);
+        let last_pos = out_last.position_m.expect("Warping liefert Position");
+        assert!(matches!(
+            rt.phase(),
+            WarpRuntimePhase::Warping(WarpPhase::Decelerating)
+        ));
+        let d_ziel = last_pos.distance(aim.target_position_m);
+        assert!(
+            d_ziel >= range_m - 1e-3 && d_ziel <= range_m + plan.exit_radius_m + 1.0,
+            "Landung auf Standoff-Distanz {d_ziel}, erwartet ~[{range_m}, {}]",
+            range_m + plan.exit_radius_m + 1.0
         );
     }
 

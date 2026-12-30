@@ -35,9 +35,13 @@ pub enum WarpRuntimeError {
         /// Vorhandene Energie in GJ.
         available_gj: f64,
     },
-    /// Ziel zu nah (unterhalb der Mindest-Warprdistanz).
+    /// Ziel zu nah (Anflugstrecke unterhalb der Mindest-Warprdistanz).
+    ///
+    /// v0.1.6.63 (Prompt 6.63 — Standoff-Fix): `distance_m` nennt die
+    /// ANFLUGSTRECKE (Ziel-Distanz − `range_m`), gegen die der MIN-Guard
+    /// gilt — die Bahn endet am Standoff-Punkt, nicht im Zielzentrum.
     TargetTooClose {
-        /// Distanz zum Ziel in Metern.
+        /// Anflugstrecke in Metern (Ziel-Distanz − Reichweite).
         distance_m: f64,
         /// Untergrenze in Metern.
         min_m: f64,
@@ -73,7 +77,9 @@ impl WarpRuntimeError {
                 "Energie unzureichend: {required_gj:.3} GJ noetig, {available_gj:.3} GJ verfuegbar"
             ),
             WarpRuntimeError::TargetTooClose { distance_m, min_m } => {
-                format!("Ziel zu nah: {distance_m:.1} m < {min_m:.1} m Mindest-Warprdistanz")
+                format!(
+                    "Ziel zu nah: Anflugstrecke {distance_m:.1} m < {min_m:.1} m Mindest-Warprdistanz"
+                )
             }
             WarpRuntimeError::NotAligned { angle_deg, max_deg } => format!(
                 "Nicht ausgerichtet: {angle_deg:.3} Grad > {max_deg:.3} Grad Align-Schwelle"
