@@ -897,6 +897,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Entity(8),
             range_m: 0.0,
+            instant: false,
         });
 
         // Runtime gestartet (Phase Aligning) — Position/Velocity des
@@ -966,6 +967,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToCommand {
             target,
             range_m: 0.0,
+            instant: false,
         });
         assert!(
             rig.warp_runtimes.is_empty(),
@@ -991,6 +993,121 @@ mod tests {
         assert_eq!(rig.ship_states[&7].position, position);
     }
 
+    /// v0.1.6.59 (Prompt 6.59): Das per-Kommando-Flag `instant` springt
+    /// auch im Produktions-Modus `Timed` sofort an den
+    /// `ranged_dropout_position`-Punkt — ohne Runtime-Eintrag und ohne
+    /// Energie-Abbuchung; einen parallel laufenden Timed-Warp verwirft
+    /// der Instant-Zweig (sonst würde der Runtime-Tick die Sprung-
+    /// Position sofort überschreiben). Ein Kommando mit `instant =
+    /// false` startet danach weiterhin die Timed-Runtime (der Modus
+    /// selbst bleibt unverändert `Timed`).
+    #[test]
+    fn warp_instant_flag_im_timed_modus_springt_sofort() {
+        let mut rig = WarpRig::new();
+        // Modus bleibt der Produktions-Default `Timed` (WarpRig::new).
+        assert_eq!(rig.warp_mode, WarpMode::Timed);
+
+        let target = TargetRef::Object("sol_alpha_p1".into());
+        // Erwartung: dieselbe Ziel-Auflösung + Streuung wie der Handler.
+        let aim = resolve_object_target(
+            &rig.catalog
+                .system("sol_alpha")
+                .expect("sol_alpha muss im Katalog sein")
+                .space_objects,
+            &target,
+        )
+        .expect("sol_alpha_p1 muss auflösbar sein");
+        let expected = ranged_dropout_position(
+            target_seed(&target),
+            aim.target_position_m,
+            aim.exclusion_radius_m,
+            0.0,
+        );
+        let expected_v3 = DVec3::new(expected.x, expected.y, expected.z);
+        let capacitor_before = rig.combat.capacitor_gj(7);
+
+        // 1) WarpToCommand mit instant=true: Sofort-Sprung statt Timed-Flug.
+        rig.send(&ClientMessage::WarpToCommand {
+            target,
+            range_m: 0.0,
+            instant: true,
+        });
+        assert!(
+            rig.warp_runtimes.is_empty(),
+            "instant-Kommando darf keine Runtime anlegen"
+        );
+        let position = rig.ship_states[&7].position;
+        assert!(
+            (position - expected_v3).length() < 0.5,
+            "instant muss an den Streu-Punkt springen: {position} vs {expected_v3}"
+        );
+        assert_eq!(
+            rig.ship_states[&7].velocity,
+            Vec3::ZERO,
+            "Physik endet nach dem instant-Sprung im Ruhezustand"
+        );
+        assert_eq!(
+            rig.combat.capacitor_gj(7),
+            capacitor_before,
+            "instant springt ohne Energie-Abbuchung"
+        );
+
+        // 2) WarpToPositionCommand mit instant=true: ebenso Sofort-Sprung.
+        const POSITION_M: [f64; 3] = [1_000_000.0, 2_000_000.0, 3_000_000.0];
+        let position_m = DVec3::new(POSITION_M[0], POSITION_M[1], POSITION_M[2]);
+        let expected_pos = ranged_dropout_position(position_seed(position_m), position_m, 0.0, 0.0);
+        let expected_pos_v3 = DVec3::new(expected_pos.x, expected_pos.y, expected_pos.z);
+        rig.send(&ClientMessage::WarpToPositionCommand {
+            position_m_f64: POSITION_M,
+            range_m: 0.0,
+            instant: true,
+        });
+        assert!(rig.warp_runtimes.is_empty());
+        assert!(
+            (rig.ship_states[&7].position - expected_pos_v3).length() < 0.5,
+            "instant-Positions-Warp muss an den Streu-Punkt springen"
+        );
+        assert_eq!(
+            rig.combat.capacitor_gj(7),
+            capacitor_before,
+            "instant-Positions-Warp bucht ebenfalls nicht ab"
+        );
+
+        // 3) Laufender Timed-Warp wird durch instant verworfen; ein
+        //    Kommando mit instant=false startet danach weiterhin die
+        //    Runtime (Modus bleibt Timed).
+        rig.ship_states.insert(8, ShipPhysicsState::new());
+        rig.ship_states
+            .get_mut(&8)
+            .expect("Ziel-Schiff muss registriert sein")
+            .position = DVec3::new(0.0, 0.0, -1_000_000.0);
+        let entity_target = TargetRef::Entity(8);
+        rig.send(&ClientMessage::WarpToCommand {
+            target: entity_target.clone(),
+            range_m: 0.0,
+            instant: false,
+        });
+        assert_eq!(
+            rig.warp_runtimes.get(&7).map(WarpRuntime::phase),
+            Some(WarpRuntimePhase::Aligning),
+            "instant=false startet weiterhin die Timed-Runtime"
+        );
+        rig.send(&ClientMessage::WarpToCommand {
+            target: entity_target,
+            range_m: 0.0,
+            instant: true,
+        });
+        assert!(
+            rig.warp_runtimes.is_empty(),
+            "instant muss einen laufenden Timed-Warp verwerfen"
+        );
+        assert_eq!(
+            rig.combat.capacitor_gj(7),
+            capacitor_before,
+            "Abbruch des Timed-Warps vor dem Gate-Pass bucht nicht ab"
+        );
+    }
+
     /// Ablehnungs-Pfade: Unbekanntes Objekt-Ziel und die eigene Position
     /// als Entity-Ziel (Distanz 0) hinterlassen weder einen Runtime-
     /// Eintrag noch verändern sie die Physik.
@@ -1003,6 +1120,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Object("gibts_nicht".into()),
             range_m: 0.0,
+            instant: false,
         });
         assert!(rig.warp_runtimes.is_empty());
         assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
@@ -1012,6 +1130,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToCommand {
             target: TargetRef::Entity(7),
             range_m: 0.0,
+            instant: false,
         });
         assert!(rig.warp_runtimes.is_empty());
         assert_eq!(rig.ship_states[&7].position, DVec3::ZERO);
@@ -1043,6 +1162,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToCommand {
             target,
             range_m: RANGE_M,
+            instant: false,
         });
         let position = rig.ship_states[&7].position;
         let expected_v3 = DVec3::new(expected.x, expected.y, expected.z);
@@ -1071,6 +1191,7 @@ mod tests {
             rig.send(&ClientMessage::WarpToCommand {
                 target: TargetRef::Object("sol_alpha_p1".into()),
                 range_m,
+                instant: false,
             });
             assert_eq!(rig.ship_states[&7].position, DVec3::ZERO, "Range {range_m}");
             assert!(rig.warp_runtimes.is_empty(), "Range {range_m}");
@@ -1080,6 +1201,7 @@ mod tests {
         rig.send(&ClientMessage::WarpToPositionCommand {
             position_m_f64: [f64::NAN, 0.0, 0.0],
             range_m: 0.0,
+            instant: false,
         });
         assert_eq!(rig.ship_states[&7].position, DVec3::ZERO, "NaN-Koordinate");
         assert!(rig.warp_runtimes.is_empty());
@@ -1102,6 +1224,7 @@ mod tests {
         rig_a.send(&ClientMessage::WarpToPositionCommand {
             position_m_f64: POSITION_M,
             range_m: RANGE_M,
+            instant: false,
         });
         let first = rig_a.ship_states[&7].position;
         assert!(rig_a.warp_runtimes.is_empty());
@@ -1111,6 +1234,7 @@ mod tests {
         rig_b.send(&ClientMessage::WarpToPositionCommand {
             position_m_f64: POSITION_M,
             range_m: RANGE_M,
+            instant: false,
         });
         let second = rig_b.ship_states[&7].position;
         assert!(rig_b.warp_runtimes.is_empty());

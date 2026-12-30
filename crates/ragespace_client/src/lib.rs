@@ -78,6 +78,11 @@ pub use ragespace_shared::{ClientMessage, ServerMessage};
 /// `None`; [`net::NetClient::send_warp_to_position`] sendet es via
 /// zuverlässiger Channel. `WarpToCommand` trägt zusätzlich `range_m`
 /// (gewünschte Ankunftsdistanz) — serverautoritär validiert.
+///
+/// v0.1.6.59 (Prompt 6.59): [`ClientMessage::WarpToCommand`] und
+/// [`ClientMessage::WarpToPositionCommand`] tragen zusätzlich `instant`
+/// (Sofort-Sprung per Kommando statt Timed-Flug — serverautoritär
+/// zweigt der Server auf den Instant-Pfad um).
 pub fn respond(msg: &ClientMessage) -> Option<ServerMessage> {
     match msg {
         ClientMessage::Ping { timestamp } => Some(ServerMessage::Pong {
@@ -172,6 +177,7 @@ mod tests {
             respond(&ClientMessage::WarpToCommand {
                 target: TargetRef::Object("Station".into()),
                 range_m: 0.0,
+                instant: false,
             }),
             None
         );
@@ -187,6 +193,7 @@ mod tests {
             respond(&ClientMessage::WarpToPositionCommand {
                 position_m_f64: [1.0, 2.0, 3.0],
                 range_m: 0.0,
+                instant: false,
             }),
             None
         );

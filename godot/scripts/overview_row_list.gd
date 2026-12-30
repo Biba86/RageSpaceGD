@@ -239,17 +239,18 @@ func _on_row_input(event: InputEvent, row_id: String) -> void:
 			_model.select_row(row_id)
 			_panel._refresh_selected()
 			if button.double_click:
-				# v0.1.6.58 (6.10-Spieltest-Fix): Doppelklick = Direktanflug zum Ziel
-				# (User-Wunsch); 0 m = direkt am Ziel (Semantik wie MENU_WARP_ZERO).
-				# Der Server-Autopilot (seit v0.1.6.33) uebernimmt Ausrichten + Schub.
-				# Auswahl (select_row + _refresh_selected) bleibt davor unveraendert
-				# (Highlight/Sichtbarkeit erhalten). Zeile live nachschlagen
-				# (v0.1.6.10-Muster, expliziter Typ weil _model ungetypt ist); leere
-				# Zeile = kein Ziel. Kein Doppel-Warp: double_click ist in Godot nur
-				# beim 2. Klick des Paares true.
+				# v0.1.6.59 (Prompt 6.59): Doppelklick = Sofort-Sprung (instant=true)
+				# statt Timed-Flug — der Server zweigt per Kommando-Flag auf den
+				# Instant-Pfad um (auch im Produktions-Modus `Timed`). Das RMB-
+				# Kontextmenue bleibt bewusst beim Timed-Warp. Auswahl
+				# (select_row + _refresh_selected) bleibt unveraendert erhalten.
+				# Zeile live nachschlagen (v0.1.6.10-Muster, expliziter Typ weil
+				# _model ungetypt ist); leere Zeile = kein Ziel. Kein Doppel-Warp:
+				# double_click ist in Godot nur beim 2. Klick des Paares true.
+				# (v0.1.6.58: hier lief zuerst der Timed-Direktanflug.)
 				var row: Dictionary = _model.row_by_id(row_id)
 				if not row.is_empty():
-					_panel._request_warp(row, 0.0)
+					_panel._request_warp(row, 0.0, true)
 			accept_event()
 		MOUSE_BUTTON_RIGHT:
 			# Zeile live nachschlagen (v0.1.6.10): kein veraltetes Dictionary
@@ -365,10 +366,12 @@ func sync_menu_open_flag() -> void:
 func _on_menu_action(id: int) -> void:
 	# v0.1.6.29 (Prompt 6.8d): Warp-Items dekodieren die Reichweite aus dem
 	# Id-Offset (MENU_WARP_ZERO = 0 m; MENU_WARP_BASE + i = WARP_RANGES[i]).
+	# v0.1.6.59 (Prompt 6.59): instant=false — das Kontextmenue bleibt
+	# bewusst beim Timed-Warp (Sofort-Sprung nur per Doppelklick).
 	if id == MENU_WARP_ZERO:
-		_panel._request_warp(_menu_row, 0.0)
+		_panel._request_warp(_menu_row, 0.0, false)
 	elif id >= MENU_WARP_BASE and id < MENU_WARP_BASE + WARP_RANGES.size():
-		_panel._request_warp(_menu_row, WARP_RANGES[id - MENU_WARP_BASE])
+		_panel._request_warp(_menu_row, WARP_RANGES[id - MENU_WARP_BASE], false)
 	elif id == MENU_JUMP:
 		# v0.1.6.52 (Roadmap 6.9c): Katalog-ID aus der Zeilen-ID
 		# ("obj:<katalog_id>" — baugt overview_model.feed; dasselbe

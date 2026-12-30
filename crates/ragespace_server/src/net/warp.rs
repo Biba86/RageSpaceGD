@@ -5,7 +5,9 @@
 //! `resolve_warp_aim`).
 //!
 //! Rein mechanisch ausgegliedert aus `net.rs` (Prompt v0.1.6.57 —
-//! Muster analog `combat/`): kein Verhaltenswechsel, 1:1. Die
+//! Muster analog `combat/`). v0.1.6.59 (Prompt 6.59): die Kommandos
+//! `WarpToCommand`/`WarpToPositionCommand` tragen das Feld `instant`
+//! (Sofort-Sprung per Kommando, auch im `Timed`-Modus). Die
 //! Warp-Runtime selbst liegt in `crate::warp_runtime` (unangetastet).
 
 use glam::DVec3;
@@ -32,6 +34,10 @@ use super::dispatch::MessageContext;
 /// bis zu `DROPOUT_SCATTER_RADIUS_M`). `0.0` reproduziert das
 /// Bestandsverhalten (der Standoff-Clamp allein entscheidet).
 ///
+/// `instant` (v0.1.6.59) erzwingt den Sofort-Sprung auch im
+/// `Timed`-Modus (siehe [`handle_resolved_warp`]); `AlignToCommand`
+/// ruft den Handler immer mit `false` auf.
+///
 /// [`WarpMode::Instant`]: sofortiger Sprung an den deterministischen
 /// Dropout-Streu-Punkt, Physik danach im Ruhezustand — keine Runtime,
 /// keine Energie-Abbuchung.
@@ -48,6 +54,7 @@ pub(super) fn handle_warp_command(
     target: TargetRef,
     auto_warp: bool,
     range_m: f64,
+    instant: bool,
 ) -> ServerMessage {
     // Command-Validität (v0.1.6.29): Reichweite zuerst prüfen —
     // unabhängig von Ziel, Distanz und Energie.
@@ -63,11 +70,14 @@ pub(super) fn handle_warp_command(
     handle_resolved_warp(
         ctx,
         client_id,
-        aim,
-        seed,
-        range_m,
-        auto_warp,
-        format!("{target:?}"),
+        ResolvedWarpPlan {
+            aim,
+            seed,
+            range_m,
+            auto_warp,
+            instant,
+            label: format!("{target:?}"),
+        },
     )
 }
 
@@ -79,11 +89,15 @@ pub(super) fn handle_warp_command(
 /// Die Exklusions-Sphäre ist `0.0` (eine reine Position hat keinen
 /// Standoff-Radius); der Streu-Seed stammt aus [`position_seed`], damit
 /// Bookmark-Warps deterministisch reproduzierbar streuen.
+///
+/// `instant` (v0.1.6.59): Sofort-Sprung per Kommando, analog
+/// [`handle_warp_command`].
 pub(super) fn handle_warp_to_position(
     ctx: &mut MessageContext<'_>,
     client_id: EntityId,
     position_m_f64: [f64; 3],
     range_m: f64,
+    instant: bool,
 ) -> ServerMessage {
     if let Err(err) = validate_warp_range(range_m) {
         return warp_result_err(err.message());
@@ -101,11 +115,14 @@ pub(super) fn handle_warp_to_position(
     handle_resolved_warp(
         ctx,
         client_id,
-        aim,
-        seed,
-        range_m,
-        true,
-        format!("Position {:?}", aim.target_position_m),
+        ResolvedWarpPlan {
+            aim,
+            seed,
+            range_m,
+            auto_warp: true,
+            instant,
+            label: format!("Position {:?}", aim.target_position_m),
+        },
     )
 }
 
@@ -118,31 +135,60 @@ fn warp_result_err(error: String) -> ServerMessage {
     }
 }
 
+/// v0.1.6.59 (Prompt 6.59): Bundle für [`handle_resolved_warp`] — die
+/// gemeinsame Instant/Timed-Signatur hätte sonst 8 Parameter (Clippy-
+/// Limit `too_many_arguments` = 7). Rein mechanisch, keine
+/// Semantik-Änderung.
+struct ResolvedWarpPlan {
+    aim: WarpAim,
+    seed: u64,
+    range_m: f64,
+    auto_warp: bool,
+    instant: bool,
+    label: String,
+}
+
 /// v0.1.6.29 (Prompt 6.8d): Gemeinsamer Instant/Timed-Codepfad für einen
 /// aufgelösten Warp-Zielpunkt (`aim` + deterministischer `seed` +
 /// gewünschte `range_m`). `label` dient nur dem Logging (TargetRef bzw.
 /// Position).
 ///
-/// Invariante: im `Instant`-Modus wird `auto_warp == true` erwartet
-/// (Align wird von [`handle_warp_command`] schon abgefangen); die
-/// defensive Prüfung unten bleibt als Schutz vor künftigen Callern.
+/// v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Instant-Zweig auch im
+/// `Timed`-Modus (per-Kommando-Sofort-Sprung, z. B. Doppelklick im
+/// Übersichtspanel); der Modus selbst bleibt unverändert (`Timed` bleibt
+/// Produktions-Default).
+///
+/// Invariante: im `Instant`-Modus (und bei `instant == true`) wird
+/// `auto_warp == true` erwartet (Align wird von [`handle_warp_command`]
+/// schon abgefangen); die defensive Prüfung unten bleibt als Schutz vor
+/// künftigen Callern.
 fn handle_resolved_warp(
     ctx: &mut MessageContext<'_>,
     client_id: EntityId,
-    aim: WarpAim,
-    seed: u64,
-    range_m: f64,
-    auto_warp: bool,
-    label: String,
+    plan: ResolvedWarpPlan,
 ) -> ServerMessage {
+    let ResolvedWarpPlan {
+        aim,
+        seed,
+        range_m,
+        auto_warp,
+        instant,
+        label,
+    } = plan;
     // Zweig Instant: sofortiger Positionswechsel (Bestandsverhalten).
-    if ctx.warp_mode == WarpMode::Instant {
+    // v0.1.6.59: `instant` betreibt denselben Zweig auch im `Timed`-Modus.
+    if ctx.warp_mode == WarpMode::Instant || instant {
         if !auto_warp {
             return warp_result_err(
                 "Align-Manöver erfordert WarpMode::Timed (Instant-Modus: kein Align-Fenster)"
                     .to_string(),
             );
         }
+        // v0.1.6.59: Ein im `Timed`-Modus noch laufender Warp wird
+        // verworfen — sonst würde der Runtime-Tick die Sprung-Position
+        // sofort wieder überschreiben. Im reinen `Instant`-Modus ist die
+        // Registry leer (No-op).
+        ctx.warp_runtimes.remove(&client_id);
         // v0.1.6.29: Reichweiten-Offset — Ankunft in
         // [range_m, range_m + DROPOUT_SCATTER_RADIUS_M] um das Ziel.
         let scatter_m =

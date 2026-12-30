@@ -38,6 +38,11 @@
 //! `cloak_remaining_ms: u32` (Rest-Gate-Cloak-Zeit, gesättigt bei
 //! `u32::MAX`) — das Wire-Format ändert sich, `PROTOCOL_ID` steigt von
 //! 5 auf 6.
+//!
+//! v0.1.6.59 (Prompt 6.59): `WarpToCommand` und `WarpToPositionCommand`
+//! erhalten das Feld `instant` (Sofort-Sprung statt Timed-Flug, per
+//! Kommando — Doppelklick im Übersichtspanel) — das Wire-Format ändert
+//! sich, `PROTOCOL_ID` steigt von 6 auf 7.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -46,7 +51,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 6;
+pub const PROTOCOL_ID: u64 = 7;
 
 #[cfg(test)]
 mod tests {
@@ -69,6 +74,9 @@ mod tests {
         // `position_m_f64: [f64; 3]` werden (absolute Weltkoordinaten).
         // v0.1.6.51 (Roadmap 6.9b): 5 -> 6, weil `ShipSnapshot` das Feld
         // `cloak_remaining_ms: u32` erhält (Rest-Gate-Cloak-Zeit).
-        assert_eq!(PROTOCOL_ID, 6);
+        // v0.1.6.59 (Prompt 6.59): 6 -> 7, weil `WarpToCommand` und
+        // `WarpToPositionCommand` das Feld `instant` erhalten
+        // (Sofort-Sprung per Kommando).
+        assert_eq!(PROTOCOL_ID, 7);
     }
 }

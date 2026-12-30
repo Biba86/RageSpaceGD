@@ -297,8 +297,11 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
         .expect("GATE_BACK muss ein Stargate-Welt-Objekt sein");
 
     // A an das Sprungtor heranwarpen (Landung < 2500 m => Proximity ok).
+    // v0.1.6.59: drittes Argument ist das per-Kommando-`instant`-Flag;
+    // der Test-Server läuft im `WarpMode::Instant`, daher `false`
+    // (Modus-Drive — Verhalten wie vor 6.59).
     client_a
-        .send_warp_to_position(gate_there_pos, 0.0)
+        .send_warp_to_position(gate_there_pos, 0.0, false)
         .expect("Warp an das Sprungtor muss in die Sende-Queue");
     let (warp_ok, warp_error) = wait_warp_result(&mut client_a, &mut client_b);
     assert!(
@@ -378,7 +381,7 @@ fn sprungtor_wechselt_system_und_snapshot_ist_zonen_gefiltert() {
     // (Jump-Proximity <= 2500 m). Warp zurueck an das Tor (Instant:
     // Landung < 2500 m).
     client_a
-        .send_warp_to_position(gate_back_pos, 0.0)
+        .send_warp_to_position(gate_back_pos, 0.0, false)
         .expect("Warp an GATE_BACK muss in die Sende-Queue");
     let (warp_ok, warp_error) = wait_warp_result(&mut client_a, &mut client_b);
     assert!(

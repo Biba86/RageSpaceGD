@@ -392,13 +392,17 @@ impl NetClient {
     }
 
     /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::WarpToCommand
-    /// { target, range_m }` auf den **zuverlässig sortierten** Channel ein
-    /// (Flush erst im nächsten [`NetClient::update`]).
+    /// { target, range_m, instant }` auf den **zuverlässig sortierten**
+    /// Channel ein (Flush erst im nächsten [`NetClient::update`]).
     ///
     /// v0.1.6.29 (Prompt 6.8d): `range_m` ist die gewünschte
     /// Ankunftsdistanz zum Ziel in Metern (0 = direkt am Ziel bzw. am
     /// Standoff-Clamp). Der Server streut deterministisch in einer Kugel
     /// um das Ziel (Radius `range_m` + Streu-Kugel).
+    ///
+    /// v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Sofort-Sprung
+    /// auch im serverseitigen `Timed`-Modus (Doppelklick im
+    /// Übersichtspanel); `false` = regulärer Timed-Warp.
     ///
     /// Server-Autorität: Der serverautoritative 4-Phasen-Warp
     /// (`warp_runtime`) prüft Zielauflösung, Align-Bedingungen, Reichweite
@@ -411,16 +415,25 @@ impl NetClient {
         &mut self,
         target: TargetRef,
         range_m: f64,
+        instant: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = encode(&ClientMessage::WarpToCommand { target, range_m })?;
+        let bytes = encode(&ClientMessage::WarpToCommand {
+            target,
+            range_m,
+            instant,
+        })?;
         self.client
             .send_message(DefaultChannel::ReliableOrdered, bytes);
         Ok(())
     }
 
     /// v0.1.6.29 (Prompt 6.8d): Reiht `ClientMessage::WarpToPositionCommand
-    /// { position_m_f64, range_m }` auf den **zuverlässig sortierten**
-    /// Channel ein (Bookmark-Warp zu einer reinen Welt-Position).
+    /// { position_m_f64, range_m, instant }` auf den **zuverlässig
+    /// sortierten** Channel ein (Bookmark-Warp zu einer reinen
+    /// Welt-Position).
+    ///
+    /// v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Sofort-Sprung
+    /// (analog [`NetClient::send_warp_to_target`]).
     ///
     /// Server-Autorität: Der Server streut deterministisch in einer Kugel
     /// um die Position (Radius `range_m` + Streu-Kugel) und lehnt nicht-
@@ -432,10 +445,12 @@ impl NetClient {
         &mut self,
         position_m: [f64; 3],
         range_m: f64,
+        instant: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bytes = encode(&ClientMessage::WarpToPositionCommand {
             position_m_f64: position_m,
             range_m,
+            instant,
         })?;
         self.client
             .send_message(DefaultChannel::ReliableOrdered, bytes);

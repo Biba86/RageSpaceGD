@@ -451,7 +451,11 @@ func _request_lock(row: Dictionary) -> void:
 ## received (an main.gd gebunden, nicht hier). v0.1.6.47 (6.8s): bei
 ## Erfolg geht das warp_requested-Signal mit dem Zeilen-Namen raus —
 ## main.gd reicht ihn an das zentrierte Warp-HUD weiter ("Warp zu: <Name>").
-func _request_warp(row: Dictionary, range_m: float) -> void:
+## v0.1.6.59 (Prompt 6.59): `instant` (Default false) erzwingt den
+## Sofort-Sprung per Kommando — der Server zweigt auch im Produktions-
+## Modus `Timed` auf den Instant-Pfad um (Doppelklick im Zeilen-List);
+## das RMB-Kontextmenue bleibt bewusst beim Timed-Warp (`false`).
+func _request_warp(row: Dictionary, range_m: float, instant: bool = false) -> void:
 	var entity_id := int(row.get("entity_id", -1))
 	var row_id := str(row.get("row_id", ""))
 	var category := str(row.get("category", ""))
@@ -461,21 +465,21 @@ func _request_warp(row: Dictionary, range_m: float) -> void:
 		print("RageSpace: Warp nicht moeglich (kein Netzwerk).")
 		return
 	if entity_id >= 0:
-		if _network.warp_to_target(entity_id, range_m):
+		if _network.warp_to_target(entity_id, range_m, instant):
 			print("RageSpace: Warp angefordert: entity_id=%d, range_m=%.0f." % [entity_id, range_m])
 			emit_signal("warp_requested", target_name)
 		else:
 			push_warning("RageSpace: Warp fehlgeschlagen (entity_id=%d)." % entity_id)
 	elif category == "bookmark":
 		var pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
-		if _network.warp_to_position(pos, range_m):
+		if _network.warp_to_position(pos, range_m, instant):
 			print("RageSpace: Bookmark-Warp angefordert: row_id=%s, range_m=%.0f." % [row_id, range_m])
 			emit_signal("warp_requested", target_name)
 		else:
 			push_warning("RageSpace: Bookmark-Warp fehlgeschlagen (row_id=%s)." % row_id)
 	elif row_id.begins_with("obj:"):
 		var object_id := row_id.substr(4)
-		if _network.warp_to_object(object_id, range_m):
+		if _network.warp_to_object(object_id, range_m, instant):
 			print("RageSpace: Warp angefordert: object_id=%s, range_m=%.0f." % [object_id, range_m])
 			emit_signal("warp_requested", target_name)
 		else:

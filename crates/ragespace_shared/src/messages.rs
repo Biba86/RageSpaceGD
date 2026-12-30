@@ -31,6 +31,9 @@ use crate::warp::WarpPhase;
 // (gewünschte Ankunfts-Distanz; das Feld wird ANGEHÄNGT, Index 11 bleibt)
 // und `WarpToPositionCommand` (Index 14, Bookmark-Warp zu einer reinen
 // Welt-Position) hängt dahinter an.
+// v0.1.6.59 (Prompt 6.59): `WarpToCommand` und `WarpToPositionCommand`
+// erhalten das Feld `instant` (Sofort-Sprung statt Timed-Flug — wird
+// ANGEHÄNGT, beide Varianten-Indizes bleiben 11 bzw. 14).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
     /// Herzschlag-/Verbindungsprüfung des Clients.
@@ -154,11 +157,19 @@ pub enum ClientMessage {
     /// Standoff-Clamp); der Server streut deterministisch in einer Kugel
     /// um das Ziel (Radius `range_m` + Streu-Kugel) und klemmt außerhalb
     /// der Exklusions-Sphäre.
+    ///
+    /// v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Sofort-Sprung —
+    /// im `Timed`-Modus wird der Instant-Zweig wie im `Instant`-Modus
+    /// betreten (kein Aligning/Warp/Cruising, keine Runtime, keine
+    /// Energie-Abbuchung). `false` = regulärer Timed-Warp.
     WarpToCommand {
         /// Ziel-Referenz des Warps.
         target: TargetRef,
         /// Gewünschte Ankunftsdistanz zum Ziel in Metern (v0.1.6.29).
         range_m: f64,
+        /// Sofort-Sprung ohne Flugphase (v0.1.6.59; ANGEHÄNGT hinter
+        /// `range_m`).
+        instant: bool,
     },
     /// v0.1.6.26 (Prompt 6.8): Align-Kommando (Peilung vor Warp-Start).
     AlignToCommand {
@@ -174,11 +185,17 @@ pub enum ClientMessage {
     /// (Radius `range_m` + Streu-Kugel) und klemmt außerhalb der
     /// Exklusions-Sphäre; keine Ziel-Auflösung nötig. Nicht-finite
     /// Koordinaten lehnt der Server ab.
+    ///
+    /// v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Sofort-Sprung —
+    /// analog [`ClientMessage::WarpToCommand`].
     WarpToPositionCommand {
         /// Welt-Position des Zielpunkts in Metern (f64, Grid-lokal).
         position_m_f64: [f64; 3],
         /// Gewünschte Ankunftsdistanz zur Position in Metern (v0.1.6.29).
         range_m: f64,
+        /// Sofort-Sprung ohne Flugphase (v0.1.6.59; ANGEHÄNGT hinter
+        /// `range_m`).
+        instant: bool,
     },
 }
 
@@ -1054,17 +1071,34 @@ mod tests {
     fn warp_to_command_wire_format_index_elf() {
         // v0.1.6.26 (Prompt 6.8): `WarpToCommand` ist Varianten-Index 11.
         // v0.1.6.29 (Prompt 6.8d): Der Payload erhält `range_m` (f64,
-        // 8 Bytes little-endian) als letztes Feld — Index und
+        // 8 Bytes little-endian) als zweites Feld. v0.1.6.59 (Prompt
+        // 6.59): `instant` (bool, 1 Byte ohne Längen-Präfix — bincode,
+        // Muster `ToggleCruise`) wird dahinter ANGEHÄNGT — Index und
         // Ziel-Serialisierung bleiben unverändert (Anhängeregel).
         let msg = ClientMessage::WarpToCommand {
             target: crate::space::TargetRef::Object("Station".into()),
             range_m: 10_000.0,
+            instant: true,
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &11u32.to_le_bytes());
-        assert_eq!(&bytes[bytes.len() - 8..], &10_000.0f64.to_le_bytes());
+        assert_eq!(
+            &bytes[bytes.len() - 9..bytes.len() - 1],
+            &10_000.0f64.to_le_bytes()
+        );
+        assert_eq!(&bytes[bytes.len() - 1..], &[1u8]); // instant = true
         let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
         assert_eq!(msg, decoded);
+        // v0.1.6.59: `instant = false` rundet symmetrisch (0-Byte).
+        let msg_off = ClientMessage::WarpToCommand {
+            target: crate::space::TargetRef::Object("Station".into()),
+            range_m: 10_000.0,
+            instant: false,
+        };
+        let bytes_off = bincode::serialize(&msg_off).unwrap();
+        assert_eq!(&bytes_off[bytes_off.len() - 1..], &[0u8]);
+        let decoded_off: ClientMessage = bincode::deserialize(&bytes_off).unwrap();
+        assert_eq!(msg_off, decoded_off);
     }
 
     #[test]
@@ -1093,10 +1127,13 @@ mod tests {
         // v0.1.6.29 (Prompt 6.8d): Anhängeregel — `WarpToPositionCommand`
         // ist Varianten-Index 14 (nach WarpToCommand=11 …
         // CancelWarpCommand=13); Payload = 3 × f64 (24 Bytes
-        // little-endian) + f64 (8 Bytes): 4 + 24 + 8 = 36 Bytes.
+        // little-endian) + f64 (8 Bytes). v0.1.6.59 (Prompt 6.59):
+        // `instant` (bool, 1 Byte) wird dahinter ANGEHÄNGT:
+        // 4 + 24 + 8 + 1 = 37 Bytes.
         let msg = ClientMessage::WarpToPositionCommand {
             position_m_f64: [1.0, -2.5, 3.0e6],
             range_m: 10_000.0,
+            instant: true,
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &14u32.to_le_bytes()); // Varianten-Index 14
@@ -1104,10 +1141,23 @@ mod tests {
         assert_eq!(&bytes[12..20], &(-2.5f64).to_le_bytes());
         assert_eq!(&bytes[20..28], &3.0e6f64.to_le_bytes());
         assert_eq!(&bytes[28..36], &10_000.0f64.to_le_bytes());
-        assert_eq!(bytes.len(), 36);
+        assert_eq!(&bytes[36..37], &[1u8]); // instant = true
+        assert_eq!(bytes.len(), 37);
         let decoded: ClientMessage = bincode::deserialize(&bytes)
             .expect("WarpToPositionCommand muss symmetrisch dekodieren");
         assert_eq!(msg, decoded);
+        // v0.1.6.59: `instant = false` rundet symmetrisch (0-Byte).
+        let msg_off = ClientMessage::WarpToPositionCommand {
+            position_m_f64: [1.0, -2.5, 3.0e6],
+            range_m: 10_000.0,
+            instant: false,
+        };
+        let bytes_off = bincode::serialize(&msg_off).unwrap();
+        assert_eq!(&bytes_off[36..37], &[0u8]);
+        assert_eq!(bytes_off.len(), 37);
+        let decoded_off: ClientMessage = bincode::deserialize(&bytes_off)
+            .expect("WarpToPositionCommand muss symmetrisch dekodieren");
+        assert_eq!(msg_off, decoded_off);
     }
 
     #[test]

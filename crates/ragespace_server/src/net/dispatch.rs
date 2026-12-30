@@ -447,33 +447,44 @@ pub(super) fn handle_raw_message(
             let result = handle_hangar_transfer(ctx, client_id, &item_id, quantity, to_hangar);
             send_hangar_result(server, client_id, &result);
         }
-        Ok(ClientMessage::WarpToCommand { target, range_m }) => {
+        Ok(ClientMessage::WarpToCommand {
+            target,
+            range_m,
+            instant,
+        }) => {
             // v0.1.6.27 (Prompt 6.8b): Warp-Kommando — im `Timed`-Modus
             // startet es die Warp-Runtime (Align -> Warp -> Dropout), im
             // `Instant`-Modus springt das Schiff sofort an den
             // deterministischen Streu-Punkt (siehe `handle_warp_command`).
             // v0.1.6.29 (Prompt 6.8d): `range_m` ist die gewünschte
             // Ankunftsdistanz zum Ziel (0 = Bestandsverhalten/Standoff).
-            let result = handle_warp_command(ctx, client_id, target, true, range_m);
+            // v0.1.6.59 (Prompt 6.59): `instant` erzwingt den Sofort-Sprung
+            // auch im `Timed`-Modus (Doppelklick im Übersichtspanel).
+            let result = handle_warp_command(ctx, client_id, target, true, range_m, instant);
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::AlignToCommand { target }) => {
             // v0.1.6.27 (Prompt 6.8b): Align-Manöver ohne Auto-Warp — die
             // Runtime peilt das Ziel an, warpt aber nicht automatisch.
             // v0.1.6.29 (Prompt 6.8d): Align-Manöver haben keine
-            // Reichweite (0.0 = Ankunft am Standoff-Clamp).
-            let result = handle_warp_command(ctx, client_id, target, false, 0.0);
+            // Reichweite (0.0 = Ankunft am Standoff-Clamp). Align ist per
+            // Definition ein Flug-Manöver — `instant` ist hier immer
+            // `false` (v0.1.6.59).
+            let result = handle_warp_command(ctx, client_id, target, false, 0.0, false);
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::WarpToPositionCommand {
             position_m_f64,
             range_m,
+            instant,
         }) => {
             // v0.1.6.29 (Prompt 6.8d): Warp zu einer reinen Welt-Position
             // (f64-Meter, z. B. aus einem Bookmark) — ohne `TargetRef`.
             // Nicht-finite Koordinaten und ungültige Reichweiten werden
             // serverautoritär abgelehnt (siehe `handle_warp_to_position`).
-            let result = handle_warp_to_position(ctx, client_id, position_m_f64, range_m);
+            // v0.1.6.59 (Prompt 6.59): `instant` = Sofort-Sprung per
+            // Kommando (analog `WarpToCommand`).
+            let result = handle_warp_to_position(ctx, client_id, position_m_f64, range_m, instant);
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::CancelWarpCommand) => {
