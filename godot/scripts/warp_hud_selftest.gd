@@ -24,6 +24,11 @@ extends RefCounted
 ## (idle + leere Ziel-Zeile); unter dem Timeout und bei inaktiver Phase
 ## passiert nichts (Deckung fuer abgebrochene Warps — CancelWarpCommand
 ## sendet keine End-Telemetrie).
+## (8) Tempo-Format (v0.1.6.66, Prompt 6.66): format_speed ueber
+## FORMAT_UTILS — eigener AU-Schwellwert (0,001 AU/s) + adaptive AU/s-
+## Nachkommastellen; km/s-/m/s-Zweige unveraendert; format_distance als
+## Gegenprobe unveraendert. (9) Pruef-Nebenaufgabe 6.66: die 50-m/s-Tempo-
+## Quantisierung ist bei AU-Groezahlen ein Anzeige-No-op.
 ##
 ## Kein `class_name` (headless-freundlich).
 
@@ -102,6 +107,31 @@ func run() -> int:
 	# Inaktive Phase ("idle") laeuft nicht ab (kein Reset-Spam pro Frame).
 	_hud._expire_if_stale_at(_hud._last_active_feed_ms + 999999)
 	errors += _check(_hud._phase == "idle", "WARP: idle-Phase laeuft nicht ab")
+	# (8) Tempo-Format (v0.1.6.66, Prompt 6.66): format_speed ueber das
+	# HUD-preloadete FORMAT_UTILS — AU/s-Grenze ist EIGEN
+	# (SPEED_AU_THRESHOLD_MPS = 0,001 AU/s) und die AU/s-Nachkommastellen
+	# adaptiv (Nullen abgeschnitten). Additionsfrei: 3-AU/s-Cruise =>
+	# "3 AU/s"; 660.000 km/s (0,0044 AU/s) => "0.004 AU/s" (<= 12 Zeichen
+	# — der User-Befund waren die langen km/s-Rohzahlen); 660.000 m/s =>
+	# km/s-Zweig "660.0 km/s" (weit unter der AU-Schwelle); 629 m/s =>
+	# "629 m/s"; exakt an der Schwelle => "0.001 AU/s".
+	var fu = _hud.FORMAT_UTILS
+	var three_au_mps := 448_793_612_100.0 # 3 AU/s = overview_panel.WARP_STREAK_REF_MPS
+	var au_cruise_str: String = fu.format_speed(three_au_mps)
+	errors += _check(au_cruise_str == "3 AU/s", "FORMAT: 3 AU/s => '3 AU/s' (adaptiv, ist '%s')" % au_cruise_str)
+	var au_small_str: String = fu.format_speed(660_000_000.0) # 660.000 km/s = 0,0044 AU/s
+	errors += _check(au_small_str == "0.004 AU/s" and au_small_str.length() <= 12, "FORMAT: 0,0044 AU/s => '0.004 AU/s' (<= 12 Zeichen, ist '%s')" % au_small_str)
+	errors += _check(fu.format_speed(660_000.0) == "660.0 km/s", "FORMAT: 660.000 m/s => '660.0 km/s' (km/s-Zweig)")
+	errors += _check(fu.format_speed(629.0) == "629 m/s", "FORMAT: 629 m/s => '629 m/s' (m/s-Zweig)")
+	errors += _check(fu.format_speed(fu.SPEED_AU_THRESHOLD_MPS) == "0.001 AU/s", "FORMAT: exakt an der AU-Schwelle => '0.001 AU/s'")
+	# Gegenprobe: die Distanz-Formatierung bleibt unangetastet (0,1-AU-Schwelle).
+	errors += _check(fu.format_distance(three_au_mps) == _hud.LOCALES.t("overview.dist_au", [3.0]), "FORMAT: format_distance unveraendert (AU-Zweig)")
+	# (9) Pruef-Nebenaufgabe (v0.1.6.66): die 50-m/s-Tempo-Quantisierung ist
+	# bei AU-Groezahlen ein No-op fuer die Anzeige — die feinste AU/s-
+	# Anzeigestufe (0,001 AU/s ~ 1,5e8 m/s) liegt ~3 Mio. Mal ueber dem
+	# Quantum. 3 AU/s ist ein exaktes 50er-Vielfaches => identisches Resultat.
+	errors += _check(_hud._quantize_speed(three_au_mps) == three_au_mps, "QUANT: 3 AU/s bleibt bei 50-m/s-Quantisierung exakt gleich (No-op)")
+	errors += _check(absf(_hud._quantize_speed(three_au_mps + 23.0) - (three_au_mps + 23.0)) <= _hud.QUANTUM_SPEED_MPS, "QUANT: Fehler <= 50 m/s << 0,001-AU/s-Anzeigestufe")
 	print("[WARP-SELFTEST] Fehler: %d" % errors)
 	return errors
 

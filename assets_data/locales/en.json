@@ -44,7 +44,7 @@
   "hud.sensors_none": "No target locked",
   "hud.sensors_speed": "Speed: %s",
   "hud.sensors_type": "Type: %s",
-  "hud.speed_au": "%.2f AU/s",
+  "hud.speed_au": "%s AU/s",
   "hud.speed_km": "%.1f km/s",
   "hud.speed_m": "%.0f m/s",
   "hud.tactical_locked": "LOCKED",

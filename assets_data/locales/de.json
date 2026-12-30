@@ -44,7 +44,7 @@
   "hud.sensors_none": "Kein Ziel gesperrt",
   "hud.sensors_speed": "Tempo: %s",
   "hud.sensors_type": "Typ: %s",
-  "hud.speed_au": "%.2f AU/s",
+  "hud.speed_au": "%s AU/s",
   "hud.speed_km": "%.1f km/s",
   "hud.speed_m": "%.0f m/s",
   "hud.tactical_locked": "GESPERRT",
