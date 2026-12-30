@@ -1,0 +1,85 @@
+# Prompt v0.1.6.66 — HUD-Tempo: frueher AU/s-Umschalter (Anzeige
+# beim Warpen kurz halten); eigener Schwellwert fuer SPEED, getrennt
+# von der Distanz-Schwelle
+
+## Symptom (User, nur Warpphase)
+Waehrend des Warpens schießt der Tempo-Wert (Warp-HUD und/oder
+Cockpit-HUD) in den hohen km/s-Bereich (bis nahe 0,1 AU/s ~
+15.000.000 km/s) — dort zeigt `format_speed` ROHE km/s-Zahlen mit
+7+ Stellen ("14900000 km/s" ~ 15 Zeichen) und die Zeile wird lang.
+Subwarp (m/s) ist in Ordnung. Im Warp-Endbereich (>= 0,1 AU/s) zeigt
+das HUD bereits korrekt "x,x AU/s" — kurz.
+
+## URSACHE (format_utils.gd)
+`SPEED` und `DISTANCE` teilen sich `AU_THRESHOLD_M = 0.1 AU`
+(Zeile 19-20). Fuer Tempo ist diese Schwelle zu hoch gesetzt:
+zwischen 1 km/s und 0,1 AU/s gibt es keinen kompakteren Datentyp als
+km/s — und dort liegen genau die langen Strings.
+
+## FIX (GDScript-only: godot/scripts/format_utils.gd; KEIN Rust,
+## KEIN Wire-Change, PROTOCOL_ID bleibt 9)
+1. NEUE EIGENE KONSTANTE `SPEED_AU_THRESHOLD_MPS` — Vorschlag:
+   `0.001 * AU_M` (~149.598 km/s). WHY: darunter bleibt die km/s-
+   Anzeige maximal "149597 km/s" (10 Zeichen) — kompakt genug;
+   darueber wird AU/s mit adaptiven Nachkommastellen kurz gehalten.
+   Balancing-Punkt, im Kommentar begruenden; Distanz-Schwelle
+   `AU_THRESHOLD_M` (0,1 AU) UNVERAENDERT lassen (Distanz hat damit
+   kein Problem, User-Bestätigung).
+2. `format_speed` umbauen:
+   - `mps >= SPEED_AU_THRESHOLD_MPS` -> AU/s MIT ADAPTIVEN DEZIMALEN
+     (3 Stellen, nachfolgende Nullen abschneiden: 0,001 / 0,004 /
+     0,1 / 3 AU/s), ueber `AU_M` normal (3,0 AU/s bleibt).
+   - `mps >= SPEED_KM_THRESHOLD_MPS` (1000) -> km/s wie bisher.
+   - sonst m/s wie bisher.
+   - Locale-Key `hud.speed_au` WIEDERVERWENDEN (Parameter ist der
+     formatierte Zahlenstring oder der Float — an die bestehende
+     Signature von `LOCALES.t("overview.dist_au", ...)`-Muster
+     anpassen; Pruefen, wie locales.gd %/Format handhabt und die
+     Formatierung dort zentral lassen, NICHT im Caller duplizieren,
+     falls locales das kann — sonst minimal im Helper).
+3. `format_distance` UNVERAENDERT.
+
+## Pruf-Nebenaufgabe (im Abschlussbericht beantworten)
+Das Warp-HUD quantisiert Tempo in 50-m/s-Stufen
+(warp_hud.gd `_quantize_speed`) — bei AU-Großenzahlen ist das
+irrelevant (no-op), bestaetigen oder falls broken fixen (eindeutig
+im Bericht).
+
+## Tests (GDScript-seitig, kein Rust-Test)
+- `format_utils` hat (vermutlich) keinen Test-Harness — pruefen:
+  falls ein Godot-Selftest-Pfad existiert (z. B. scripts/*_test.gd
+  oder headless-Smoke), dort 3 Faelle additionsfreiergaeh:
+  660_000.0 m/s -> "0,004 AU/s"-aehnlich (adaptiv, <= 12 Zeichen),
+  448_793_612_100.0 (3 AU/s) -> "3 AU/s"-Format, 629.0 -> "629 m/s".
+  Falls kein Harness existiert: im Bericht vermerken, Headless-Gate
+  covers Skript-Syntax.
+
+## Verifikation (4-Takt, GDScript-BERUEHRT — Takt 1/2 entfallen nur
+## falls KEINE Rust-Datei angefasst wird; format_utils.gd ist rein
+## Client -> Rust-Gates trotzdem fahren, sie sind Pflicht)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets && cargo test --workspace (Baseline:
+   aktueller Stand NACH 6.65 — dort 300 + 6.65-Tests; keine neuen
+   Rust-Tests erwartet).
+2. BUILD-FRISCHE-REGEL (.clinerules): auch bei GDScript-only
+   `./scripts/check_gdextension.sh` fahren (muss "ok" melden) —
+   Rust-Rebuild nur noetig, falls eine .rs-Datei angefasst wurde
+   (dann clean -p ragespace_client + build + Vermerk im Bericht).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog).
+4. VERSION.md Top-Entry ## v0.1.6.66 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.66_speedau.txt (6.10-Notiz: User-Wunsch
+   "Tempo-Anzeige beim Warpen kürzer — AU frueher").
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. Warp starten: Tempo-Zeile bleibt KURZ (< ~12 Zeichen) waehrend
+   des gesamten Warps ("0,004 AU/s" ... "3,0 AU/s").
+2. Subwarp: m/s-Anzeige unveraendert.
+3. Distanz-Anzeige unveraendert (AU/10-km-Schwellen).
+
+## Restriktionen
+- Nur format_utils.gd (+ optional locales.gd / warp_hud.gd falls
+  quantize-Fix noetig); keine Physik, kein Wire.
+- Locale-Keys: keine NEUEN Keys noetig (hud.speed_au existiert).
+- Abschlussbericht: Commit-Hash, Diff-Stat, Gates, Antwort auf die
+  Pruef-Nebenaufgabe.
