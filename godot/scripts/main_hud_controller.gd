@@ -142,17 +142,27 @@ func _update_hud() -> void:
 		if fire_elapsed < WEAPON_TIMER_MS:
 			lines.append(LOCALES.t("hud.weapon_timer", [int(ceil((WEAPON_TIMER_MS - fire_elapsed) / 1000.0))]))
 	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Statuszeile — eine Server-
-	# Ablehnung (4 s, vom Jump-Controller) hat Vorrang vor dem
-	# Proximitaets-Hinweis; sonst das naechste Tor im 5-km-Grid.
+	# Ablehnung (4 s, vom Jump-Controller) hat Vorrang; v0.1.6.53
+	# (Roadmap 6.9d) reiht sich dahinter ein: Ablehnung > Systemwechsel
+	# (4-s-Fenster, gesetzt im Snapshot-Diff in main.gd — exakt das
+	# _warp_status-Muster) > Proximitaets-Hinweis; danach folgt die
+	# System-Zeile.
 	var gate_status: String = ""
 	if _main._stargate_jump_controller != null:
 		gate_status = _main._stargate_jump_controller.status_line()
 	if gate_status != "":
 		lines.append(gate_status)
+	elif _main._system_change_status != "" and Time.get_ticks_msec() < _main._system_change_status_until_ms:
+		lines.append(_main._system_change_status)
 	else:
 		var gate_hint := _stargate_proximity_text()
 		if gate_hint != "":
 			lines.append(gate_hint)
+	# v0.1.6.53 (Roadmap 6.9d): aktuelle System-Zeile — leer solange kein
+	# Snapshot da ist (Trennung: keine Zeile statt "System: ").
+	var system_id := str(_main._last_snapshot.get("system_id", ""))
+	if system_id != "":
+		lines.append(LOCALES.t("hud.system_current", [system_name(system_id)]))
 	lines.append(LOCALES.t("hud.keys_flight"))
 	lines.append(LOCALES.t("hud.keys_camera"))
 	lines.append(LOCALES.t("hud.keys_actions"))
@@ -245,6 +255,21 @@ func _gate_km_text(meters: float) -> String:
 	var km := meters / 1000.0
 	var sep := "," if LOCALES.language == LOCALES.DEFAULT_LANGUAGE else "."
 	return ("%.1f" % km).replace(".", sep)
+
+
+## v0.1.6.53 (Roadmap 6.9d): Anzeigename eines Sternsystems. Der Katalog
+## traegt nur IDs (assets_data/systems/*.ron — keine Namen), also laeuft
+## der Name ueber den Locale-Key "system.<id>". t() gibt bei fehlendem Key
+## den KEY zurueck (locales.gd) — der waere als Systemname unschoen, also
+## Key-Echo-Erkennung: Key kommt zurueck => rohe ID anzeigen (nie den
+## Key). Genutzt von der HUD-System-Zeile und dem Snapshot-Diff in
+## main.gd (Systemwechsel-Statuszeile).
+func system_name(system_id: String) -> String:
+	var key := "system." + system_id
+	var text := LOCALES.t(key)
+	if text == key:
+		return system_id
+	return text
 
 
 ## Vector3/PackedFloat64Array/Array -> PackedFloat64Array (f64, Zwei-

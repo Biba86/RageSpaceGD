@@ -551,10 +551,42 @@ func self_test() -> int:
 		"6.9c: Stargate-Distanz 2000 m (im 5-km-Grid)")
 	var gate_id := str(gate_row.get("row_id", "")).trim_prefix("obj:")
 	errors += _check(gate_id == "selftest_gate", "6.9c: row_id-Parsing -> Katalog-ID")
+	# 6.9d (Roadmap): Uebersichts-Filter "nur Ziel-System" (seit 5.1
+	# vorhanden — SPEC sagt "nur testen, nicht neu bauen"): feed mit
+	# Objekten aus ZWEI Systemen liefert nur Zeilen des Ziel-Systems
+	# (feed ueberspringt Fremd-system_id-Zeilen).
+	var sys_snapshot := {
+		"system_id": "selftest",
+		"origin_m": PackedFloat64Array([0.0, 0.0, 0.0]),
+		"ships": [{"entity_id": 1, "ship_template_id": "own", "position": Vector3.ZERO, "velocity": Vector3.ZERO}],
+	}
+	var sys_objects := [
+		{"id": "gate_home", "name": "Heimtor", "system_id": "selftest", "kind": "stargate", "position_m_f64": PackedFloat64Array([1_000.0, 0.0, 0.0])},
+		{"id": "gate_foreign", "name": "Fremdtor", "system_id": "anders", "kind": "stargate", "position_m_f64": PackedFloat64Array([2_000.0, 0.0, 0.0])},
+	]
+	feed("selftest", sys_snapshot, sys_objects, 1)
+	var foreign_rows := 0
+	var home_rows := 0
+	for row in rows:
+		var row_id := str(row.get("row_id", ""))
+		if row_id == "obj:gate_foreign":
+			foreign_rows += 1
+		elif row_id == "obj:gate_home":
+			home_rows += 1
+	errors += _check(foreign_rows == 0, "6.9d: Fremd-System-Zeile gefiltert (nur Ziel-System)")
+	errors += _check(home_rows == 1, "6.9d: Ziel-System-Zeile vorhanden (Heimtor)")
+	# 6.9d: System-Anzeigename — Locale-Key "system.<id>" mit Key-Echo-
+	# Fallback auf die rohe ID (Katalog hat keine Namen). Der Helper lebt
+	# im main_hud_controller — load() statt preload (die Test-Abhaengigkeit
+	# soll keinen Parse-Zyklus riskieren; runtime-Load reicht hier).
+	var hud_probe = load("res://scripts/main_hud_controller.gd").new()
+	errors += _check(hud_probe.system_name("sol_alpha") == "Sol", "6.9d: system_name(sol_alpha) == Sol")
+	errors += _check(hud_probe.system_name("unbekannt_x") == "unbekannt_x", "6.9d: system_name-Fallback (Key-Echo -> rohe ID)")
+	hud_probe.free()
 	for lang in ["de", "en"]:
 		var table: Dictionary = LOCALES._tables.get(lang, {})
-		for key in ["hud.gate_ready", "hud.gate_far", "hud.warp.gate_out_of_range", "hud.warp.gate_weapon_timer"]:
-			errors += _check(table.has(key), "6.9c: Locale-Key %s (%s)" % [key, lang])
+		for key in ["hud.gate_ready", "hud.gate_far", "hud.warp.gate_out_of_range", "hud.warp.gate_weapon_timer", "hud.system_current", "hud.warp.system_change", "system.sol_alpha", "system.tau_ceti", "system.sirius_prime"]:
+			errors += _check(table.has(key), "6.9c/6.9d: Locale-Key %s (%s)" % [key, lang])
 	print("[OVERVIEW-SELFTEST] Fehler: %d" % errors)
 	return errors
 

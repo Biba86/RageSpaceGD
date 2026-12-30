@@ -43,6 +43,7 @@ const TABLES := {
 		"hud.warp.phase_dropout": "Austritt",
 		"hud.warp.result_ok": "✓ Warp abgeschlossen.",
 		"hud.warp.result_rejected": "✗ Warp abgelehnt: %s",
+		"hud.warp.system_change": "Systemwechsel: %s",
 	},
 	"en": {
 		"hud.bar_armor": "ARM",
@@ -75,6 +76,7 @@ const TABLES := {
 		"hud.warp.phase_dropout": "Dropout",
 		"hud.warp.result_ok": "✓ Warp complete.",
 		"hud.warp.result_rejected": "✗ Warp rejected: %s",
+		"hud.warp.system_change": "System change: %s",
 	},
 }
 

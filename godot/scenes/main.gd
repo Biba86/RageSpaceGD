@@ -116,6 +116,11 @@ const SPACE_OBJECTS_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/space_o
 ## "Springen" -> activate_stargate, Ablehnungs-Klassifizierung,
 ## Statuszeile) — eigenes Modul wg. 450-Z.-Limit (Muster 6.8t).
 const STARGATE_JUMP_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/stargate_jump_controller.gd")
+## v0.1.6.53 (Roadmap 6.9d): Jump-Screen-Controller — Schwarzblenden-
+## Sequenz beim Sprungtor-Sprung (Platzhalter fuer die spaetere Jump-
+## Animation; client-only, Wire byte-identisch). Muster wie
+## stargate_jump_controller (6.9c).
+const JUMP_SCREEN_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/jump_screen_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -253,6 +258,16 @@ var space_objects_controller = null
 ## activate_stargate + klassifizierte Ablehnungs-Statuszeile) — wird in
 ## _ready erzeugt (nach dem Uebersichts-Panel, dessen Signal er nutzt).
 var _stargate_jump_controller = null
+## v0.1.6.53 (Roadmap 6.9d): Jump-Screen-Controller (Schwarzblenden-Sequenz
+## beim Sprung — Platzhalter fuer die spaetere Jump-Animation) + System-
+## wechsel-Statuszeile (4-s-Fenster, gesetzt im Snapshot-Diff in
+## _on_world_snapshot — exaktes _warp_status-Muster). _prev_system_id
+## spiegelt die system_id des VORHERIGEN Snapshots: der erste (Connect-)
+## Snapshot ist der Startzustand, kein Wechsel.
+var _jump_screen_controller = null
+var _prev_system_id: String = ""
+var _system_change_status: String = ""
+var _system_change_status_until_ms: int = 0
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -435,7 +450,15 @@ func _ready() -> void:
 	_stargate_jump_controller = STARGATE_JUMP_CONTROLLER_SCRIPT.new()
 	add_child(_stargate_jump_controller)
 	_stargate_jump_controller.setup(self)
-	overview_panel.jump_requested.connect(_stargate_jump_controller.request_jump)
+	# v0.1.6.53 (Roadmap 6.9d): Jump-Screen-Controller (Schwarzblenden-
+	# Platzhalter) — add_child VOR setup (Node-zuerst-Regel); das Panel
+	# "Springen" geht jetzt an den neuen Handler statt direkt an den
+	# Controller (Doppel-Sprung-Schutz + Blendung startet beim Klick,
+	# siehe _on_jump_requested).
+	_jump_screen_controller = JUMP_SCREEN_CONTROLLER_SCRIPT.new()
+	add_child(_jump_screen_controller)
+	_jump_screen_controller.setup(self)
+	overview_panel.jump_requested.connect(_on_jump_requested)
 	# v0.1.6.25 (Roadmap 6.7): Tactical-Radar-Overlay — bewusst VOR den
 	# Brackets eingehaengt, damit die Ringe unter den Klammern liegen;
 	# Default AN (Toggle per "N"-Aktion hud_tactical, rebindingfaehig).
@@ -759,6 +782,16 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		celestial_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
 	if space_structure_renderer != null:
 		space_structure_renderer.set_system_context(str(snapshot.get("system_id", "sol_alpha")))
+	# v0.1.6.53 (Roadmap 6.9d): Systemwechsel-Statuszeile — Vorher-/
+	# Nachher-Diff der Snapshot-system_id. WHY Skip bei
+	# _prev_system_id == "": der erste (Connect-)Snapshot ist der
+	# Startzustand, kein Wechsel — sonst staende beim Verbinden sofort
+	# "Systemwechsel: ..." im HUD.
+	var new_system_id := str(snapshot.get("system_id", ""))
+	if _prev_system_id != "" and new_system_id != _prev_system_id:
+		_system_change_status = LOCALES.t("hud.warp.system_change", [main_hud_controller.system_name(new_system_id)])
+		_system_change_status_until_ms = Time.get_ticks_msec() + 4000
+	_prev_system_id = new_system_id
 	# v0.1.6.46 (Roadmap 6.8r): absolute Schiffsweltposition (f64) als
 	# Beobachter-Ursprung fuer die massstabsgetreuen Himmelskoerper UND
 	# die beobachter-relative Platzierung der Strukturen (Floating
@@ -864,6 +897,14 @@ func _clear_ships() -> void:
 	# (pending-Sprung + Ablehnungs-Statuszeile).
 	if _stargate_jump_controller != null:
 		_stargate_jump_controller.reset()
+	# v0.1.6.53 (Roadmap 6.9d): Schwarzblenden-Sequenz hart beenden + den
+	# system_id-Spiegel zuruecksetzen — der naechste (Re-)Connect-Snapshot
+	# ist wieder ein Initial-Snapshot (keine Systemwechsel-Zeile beim
+	# Wiederverbinden).
+	if _jump_screen_controller != null:
+		_jump_screen_controller.abort()
+	_prev_system_id = ""
+	_system_change_status = ""
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
 	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
 	# v0.1.6.47 (6.8s): Warp-Zielzeile mitgeloescht.
@@ -1036,6 +1077,21 @@ func _on_warp_requested(target_name: String) -> void:
 		warp_hud.set_target(target_name)
 
 
+## v0.1.6.53 (Roadmap 6.9d): Das Uebersichts-Panel forderte "Springen" an —
+## Doppel-Sprung-Schutz (Schwarzblende laeuft bereits?) und dann Sprung-
+## anfrage an den Sprungtor-Controller + Start der Schwarzblenden-Sequenz.
+## WHY Start bei Klick (nicht bei WarpResult): Der Server teleportiert
+## sofort bei Aktivierung (6.9a); der Snapshot-Switch wäre vor dem
+## Ergebnis-Eingang sichtbar — die Blendung muss FRÜHER laufen als die
+## Quittung.
+func _on_jump_requested(gate_id: String) -> void:
+	if _jump_screen_controller != null and _jump_screen_controller.is_active():
+		return  # Sequenz laeuft — kein Doppel-Sprung.
+	_stargate_jump_controller.request_jump(gate_id)
+	if _jump_screen_controller != null:
+		_jump_screen_controller.begin()
+
+
 ## Serverantwort auf Warp-/Align-Befehle (Bridge-Signal warp_result_received;
 ## Quittung fuer warp_to_target/warp_to_object/warp_to_position/align_to_*/cancel_warp).
 ## Zeigt die Meldung 4 s lang im HUD (gleiche Rolle wie _on_combat_result).
@@ -1045,7 +1101,16 @@ func _on_warp_result(success: bool, message: String) -> void:
 	# v0.1.6.52 (Roadmap 6.9c): pending-Sprungtor-Sprung? Der Controller
 	# konsumiert die Quittung (klassifizierte Ablehnungs-Statuszeile);
 	# true = verbraucht, die generischen Warp-Zeilen unten ueberspringen.
-	if _stargate_jump_controller != null and _stargate_jump_controller.handle_warp_result(success, message):
+	# v0.1.6.53 (Roadmap 6.9d): konsumierte Quittung + Ablehnung => die
+	# Schwarzblenden-Sequenz hart beenden (sonst bliebe der Screen bis zu
+	# 5,6 s dunkel, obwohl gar nicht gesprungen wurde).
+	# Explizite Annotation: _stargate_jump_controller ist ungetypt, die
+	# Methoden-Kette ist fuer den Compiler Variant — `:=` koennte den Typ
+	# nicht inferieren (Parse-Fehler; Muster 6.8t/6.8s-Typannotationen).
+	var jump_receipt_consumed: bool = _stargate_jump_controller != null and _stargate_jump_controller.handle_warp_result(success, message)
+	if jump_receipt_consumed:
+		if not success and _jump_screen_controller != null:
+			_jump_screen_controller.abort()
 		return
 	# v0.1.5.5 (Prompt 5.6): nur der sichtbare Prefix kommt aus der
 	# Locale-Tabelle; `message` selbst ist ein Server-Text (Deutsch).
