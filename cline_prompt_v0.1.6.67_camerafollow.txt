@@ -1,5 +1,5 @@
-# Prompt v0.1.6.67 — Verfolgekamera: adaptives Tracking bei
-#ANflug/Manoevern (Kamera darf Schiff nicht aus dem Bild verlieren)
+# Prompt v0.1.6.67 — Verfolgekamera: adaptives Tracking +
+# Schub-Lag (gedeckelt) wieder aktivieren
 
 ## Symptom (User, Video fehler3.webm, aktueller Stand nach 6.66)
 Doppelklick-Anflug: Das Schiff beschleunigt/manoevriert, die
@@ -15,9 +15,15 @@ Fixe Tracking-Raten ohne Lag-Schutz:
 - CAMERA_ROTATION_RATE = 5.0 (main.gd:138) -> beim Ausrichten/
   Drehmanöver slerpt die Kamera-Orientierung hinterher, das Schiff
   gleitet aus dem Bild.
-WICHTIG (6.8o-Präzedenz, NICHT backen): Der Geschwindigkeits-LAG
-(Richtung = Flugvektor) bleibt ENTFERNT. Dieser Fix macht nur das
-TRACKING adaptiv — keine Richtungsänderung der Kamera.
+GESCHICHTE (beide Nutzer-Entscheidungen, jetzt KOMBINIERT):
+- v0.1.6.42 (6.8o, 5d0e38d): Lag GEGEN den Flugvektor eingebaut
+  (CAMERA_SPEED_LAG_S = 0.35, MAX 45 m) als Motion-Cue.
+- v0.1.6.44 (6.8o-Followup, daea1e5): Nutzer bat um Abschaltung —
+  entfernt.
+- NEU (Video fehler3.webm): Ohne Lag verliert die Kamera das Schiff
+  beim Anflug. Nutzer-Entscheidung (31.12.): Lag WIEDER AKTIVIEREN,
+  aber (a) nur bei aktivem Schub und (b) mit reduzierter Decke.
+Der alte Lag-Code liegt in git show 5d0e38d / Reverse von daea1e5.
 
 ## FIX (GDScript-only: camera_orbit_controller.gd + main.gd-Konstanten;
 ## KEIN Rust, KEIN Wire-Change, PROTOCOL_ID bleibt 9)
@@ -47,7 +53,21 @@ Analog: `eff_rot_rate = max(CAMERA_ROTATION_RATE,
   Fallback wie bei 1 — falls nicht verfuegbar, nur Positions-Fix und
   im Bericht vermerken).
 
-### 3. Kein Verhaltens-Change im Ruhezustand
+### 3. Lag bei SCHUB wieder aktivieren (gedeckelt, Nutzer-Entscheidung 31.12.)
+Den 6.8o-Lag (git show 5d0e38d) WIEDER EINBAUEN, aber modifiziert:
+- Nur bei aktivem Schub: throttle-Spiegel ist in main.gd vorhanden
+  (`_throttle`, cockpit_hud.feed_snapshot) — am Schiffs-Node bzw.
+  main verfügbar machen/prüfen; Gate: `throttle > 0.05`.
+- Decke REDUKZIERT: `CAMERA_SPEED_LAG_MAX_M := 20.0` (statt alter
+  45.0) — WHY: Motion-Cue ohne Schiffsverlust (Kamera zieht max.
+  20 m hinter die Schiffshinterkante).
+- `CAMERA_SPEED_LAG_S := 0.35` wie 6.8o (unverändert).
+- Formel wie 6.8o: `desired_position -= velocity.normalized() *
+  min(speed * LAG_S, LAG_MAX)` — NUR wenn Gate offen.
+- IM RUHEZUSTAND (kein Schub): kein Lag — exakt 6.8o-Verhalten
+  (Nutzer-Wunsch von damals bleibt für cruise/resett gewahrt).
+
+### 4. Kein Verhaltens-Change im Ruhezustand
 Bei stehendem/langsamem Schiff (speed < ~20 m/s UND lag klein)
 muss das Tracking EXAKT wie bisher sein (eff_rate == alter Fixwert) —
 Anti-Flicker/Aesthetik unveraendert.
@@ -80,10 +100,14 @@ keine Physik), IM BERICHT dokumentieren.
    ganzen Flugs im Bild (Mitte), kein Hinerwegrutschen.
 2. Nach Warp-Dropout/Standoff: Schiff sofort sichtbar (Snap),
    Kamera nicht verlorener.
-3. Langsames Fliegen/Hovern: Kameragefuehl unveraendert ruhig.
+3. LANGSAM/HOVER (kein Schub): Kameragefuehl unveraendert ruhig,
+   KEIN Lag.
+4. VOLLSCHUB: sichtbarer Motion-Cue (Kamera zieht bis ~20 m hinter
+   die Hinterkante), aber Schiff bleibt im Bild.
 
 ## Restriktionen
-- 6.8o-Respekt: KEINE Geschwindigkeits-Vektor-Richtung backen.
+- Lag-Formel: 6.8o-Werte LAG_S=0.35 übernehmen, MAX auf 20.0 senken
+  (Nutzer-Balancing 31.12.) — alter Stand in git show 5d0e38d.
 - Nur camera_orbit_controller.gd (+ main.gd falls Konstanten dorthin
   muessen) + ggf. minimale Velocity-Exponierung am Schiffs-Node.
 - Kein Wire/Physik-Change. Abschlussbericht: Commit-Hash, Diff-Stat,
