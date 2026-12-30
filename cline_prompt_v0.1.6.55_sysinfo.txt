@@ -1,0 +1,137 @@
+# Prompt v0.1.6.55 — EVE-Stil System-Info-Panel (oben links, transparent)
+
+## Wunsch (User, Wortlaut sinngemaess)
+Ueber dem ZIELSENSOREN-Fenster links oben eine EVE-Online-artige
+Systeminformations-Anzeige: Systemname, Sicherheitsstufe farbig mit
+Klasse, aktuelle Zone, Sprungtor-Anzahl — TRANSPARENT, OHNE Rahmen.
+Vorlage (EVE-Screenshot): "Siseide 0.3" (Stufe farbig), Klasse,
+Zone/Mond-Zeile, Sovereignty-Zeile. Wir uebernehmen die Informations-
+Hierarchie, nicht das Pixel-Layout.
+
+## Recherchierte EVE-Fakten (EVE Developer Docs "System Security",
+## developers.eveonline.com/docs/guides/system-security/)
+- Security Status: f64 in [-1.0, 1.0], Anzeige mit GENAU 1 Dezimale.
+- RUNDUNGSREGEL (EVE-exakt): 0.0 -> 0.0; 0.0 < x < 0.05 -> 0.1
+  (sonst Rundung); x >= 0.05 -> normale Kaufmannsrundung auf 1 Stelle.
+- Sicherheits-KLASSEN (EVE-Schwellen):
+  - High-Sec:   x >= 0.45
+  - Low-Sec:    0.0 < x < 0.45
+  - Null-Sec:   x <= 0.0
+- FARBTABELLE (EVE-exakt, Hex, auf gerundete Stufe angewendet — hoechste
+  Schwelle gewinnt):
+  >= 1.0 #2C75E1 | >= 0.9 #399AEB | >= 0.8 #4ECEF8 | >= 0.7 #60DBA3 |
+  >= 0.6 #71E754 | >= 0.5 #F5FF83 | >= 0.4 #DC6C06 | >= 0.3 #CE440F |
+  >= 0.2 #BB1116 | >= 0.1 #731F1F | else #8D3163
+- Sovereignty-Zeile (EVE: NPC-Fraktion/Player-Entitaet, "Contested"):
+  BEWUSST OUT OF SCOPE — wir haben keine Fraktions-Welt. Later inkrement.
+
+## Verifizierte Repo-Fakten (Ist-Stand, vor Umsetzung gegenchecken)
+- ANZEIGENAMEN EXISTIEREN IM KATALOG: StarSystemTemplate.name
+  (crates/ragespace_shared/src/templates.rs:514, z. B. "Sol Alpha" in
+  assets_data/systems/sol_alpha.ron). Die 6.9d-HUD-Zeile nutzt derzeit
+  Locale-Keys system.<id> mit ID-Fallback (main_hud_controller.gd
+  system_name(), Z. ~267) — das bleibt UNVERAENDERT; dieses Panel
+  nutzt zusaetzlich den Katalog-Namen. KEINE Entsalzung in 6.9d.
+- Der Client-bridge hat einen Katalog-Cache (get_space_objects,
+  godot_bridge.rs ~Z. 729; OnceLock-Muster wie get_module_catalog) —
+  neue Bridge-Getter liegen im selben Muster, OHNE Wire-Aenderung.
+- Snapshot traegt system_id + zone_id (messages.rs ~Z. 382-385).
+- ZIELSENSOREN-Panel: cockpit_sensors.gd (Modul von cockpit_hud.gd
+  verdrahtet, main.tscn). Neues Panel wird SCHWESTERKNOTEN links
+  oben mit gleichem Rand-Abstand wie das Sensors-Panel (Anker im
+  Fenster-Lauf pruefen), NICHT in cockpit_sensors.gd hineinbauen
+  (Dateifamilie bleibt fokussiert).
+- security_status gibt es NOCH NICHT im Katalog -> wird als Feld mit
+  serde-Default ergaenzt (Vorlagen-Muster wie space_objects,
+  templates.rs:38-43: "#[serde(default)] haelt bestehende Dateien").
+
+## Aenderungen
+
+### 1. crates/ragespace_shared/src/templates.rs (~+12 Z.)
+StarSystemTemplate += Feld:
+    #[serde(default = "default_security_status")]
+    pub security_status: f32,
+fn default_security_status() -> f32 { 1.0 }  // unbekannte/alte Vorlagen
+= High-Sec; WHY-Kommentar (Wire-Beruehrung: FELD BLEIBT AUF DEM WEG —
+Katalog ist Server-lokal, kein Snapshot-Change, PROTOCOL_ID bleibt 6).
+
+### 2. assets_data/systems/{sol_alpha,tau_ceti,sirius_prime}.ron
+security_status-Werte setzen (Balancing-Vorschlag, User kann aendern):
+  sol_alpha: 0.9 (High-Sec, Heimat) | tau_ceti: 0.4 (Low-Sec-Grenzzone) |
+  sirius_prime: -0.1 (Null-Sec, Frontier).
+
+### 3. crates/ragespace_client/src/godot_bridge.rs (~+25 Z.)
+Drei #[func]-Getter im get_module_catalog/OnceLock-Muster:
+  - get_system_name(id: String) -> String  (Katalog-Name, leer wenn unbekannt)
+  - get_zone_name(id: String) -> String    (Zonen-Name aus system.zones)
+  - get_security_status(id: String) -> f32 (Rohwert, ungerundet)
+Kein Wire, kein Server-Pfad, keine Profil-Aenderung.
+
+### 4. NEU godot/scripts/system_info_hud.gd (~140 Z., 6.8t/6.9d-Muster)
+- setup(main); baut sich per Code: VBox/Label oben links,
+  TRANSPARENT (kein Panel/Stylebox-Rahmen), Theme wie cockpit (Label
+  klein, Header cyan wie hud.sensors_header-Stil).
+- Zeilen (EVE-Hierarchie, adaptiert):
+  1. "<Katalog-Name>  <stufe farbig>"  (z. B. "Sol Alpha  0.9" — Stufe
+     als eigenes Label mit Security-Farbe, Rest Weiss/Hellgrau)
+  2. "<Klasse>"  (EVE-Label "High Sec"/"Low Sec"/"Null Sec", D/E via
+     Locale) in derselben Farbe wie die Stufe
+  3. "<Zonen-Name>" (Snapshot zone_id -> get_zone_name)
+  4. "<N> Sprungtore" (zaehlt kind == "stargate" aus get_space_objects
+     des AKTUELLEN Systems; Locale-Plural-Schluessel)
+- Sicherheitslogik ALS REINE FUNKTIONEN (testbar):
+  round_security(status: float) -> float  (EVE-Rundungsregel, exakt)
+  security_class(status: float) -> String (high/low/null)
+  security_color(status: float) -> Color  (EVE-Farbtabelle, gerundete
+  Stufe -> hoechste Schwelle; Hex-Werte 1:1 uebernehmen)
+- Refresh: bei Snapshot-Wechsel (system_id/zone_id-Diff) + 1-s-Timer
+  fuer Tor-Anzahl (existing refresh-Muster); has_method-Guards wie
+  main_hud_controller.
+- Selbsttest-Hook (env RAGESPACE_SYSINFO_SELFTEST, Muster
+  jump_screen_controller): round_security-Edge-Cases (0.0->0.0;
+  0.03->0.1; 0.04->0.1; 0.06->0.1; 0.44->0.4->lowsec; 0.45->0.5->
+  highsec; -0.04->-0.0->nullsec), security_color-Schwellen (0.95 ->
+  #4ECEF8 weil >=0.9? NEIN — 0.95 rundet 1.0? 0.95*10=9.5-> Kaufmann
+  -> 1.0? VORSICHT: Kaufmannsrundung 9.5 -> 10 -> 1.0 -> Farbe
+  #2C75E1; Assert exakt), security_class-Grenzen (0.45 highsec,
+  0.44 lowsec, 0.0 nullsec).
+
+### 5. godot/scenes/main.gd (~+10 Z.)
+Preload-Const + Member _system_info_hud; .new() -> add_child() ->
+setup(self); Refresh-Hook im Snapshot-Pfad (bei main.gd:~753, wo
+set_system_context laeuft).
+
+### 6. Locales (NUR de.json + en.json — HUD-Keys liegen in KEINE
+Fallback-Datei, Praezedenz 6.9c/6.9d):
+  "hud.system_class_high": "High Sec" / "High Sec"
+  "hud.system_class_low":  "Low Sec"  / "Low Sec"
+  "hud.system_class_null": "Null Sec" / "Null Sec"
+  "hud.system_gates":      "%d Sprungtore" / "%d stargates"
+(z. B. nach hud.system_current einsortieren.)
+
+## Bewusst KEINE Aenderungen
+- 6.9d system_name()/Locale-Keys system.*: bleiben wie sie sind.
+- Snapshot/Wire/Server-Logik: nichts; PROTOCOL_ID bleibt 6.
+- Sovereignty-/Fraktionszeile, Mond-/Koerperzaehler: out of scope.
+- ZIELSENSOREN-Panel selbst: unangetastet.
+
+## Verifikation (4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 279/279/17 Suiten haelt EXAKT).
+2. cargo build --workspace && ./scripts/check_gdextension.sh.
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: im ROHLOG (6.9c-Lehre) + RAGESPACE_SYSINFO_SELFTEST=1
+   -> "Fehler: 0".
+4. VERSION.md Top-Entry ## v0.1.6.55; ROADMAP: NEUER Unterblock unter
+   6.9 (nach 6.9d): "- [x] 6.9e System-Info-Panel (Client + Katalog-
+   Feld, Wire unveraendert) (v0.1.6.55)" + Workflow-Notiz (Z. ~311)
+   ergaenzen. Fenster-Lauf-Check (Transparenz/Position) bleibt
+   manuell offen (User), Präzedenz 6.9d.
+
+## Restriktionen
+- Kein .unwrap()/.expect() in Produktionspfaden; harte Asserts nur im
+  env-gated Selbsttest.
+- system_info_hud.gd unter 200 Z.; bridge-Wachstum minimal.
+- Abschlussbericht: Commit-Hash, Zeilenbilanz, Testzahl, Gate-Exits,
+  Fenster-Lauf-Check als offene manuelle Pruefung.
