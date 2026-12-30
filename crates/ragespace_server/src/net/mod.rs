@@ -319,8 +319,7 @@ mod tests {
     use super::approach::{
         approach_desired_rate, approach_rotation_axis, approach_step, approach_thrust_scale,
         arrival_check, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
-        APPROACH_ROT_FREEZE_DIST_M, APPROACH_STABLE_AXIS_ANGLE_DEG, APPROACH_STOP_DISTANCE_M,
-        APPROACH_THROTTLE_FRAC,
+        APPROACH_STABLE_AXIS_ANGLE_DEG, APPROACH_STOP_DISTANCE_M, APPROACH_THROTTLE_FRAC,
     };
     use super::dispatch::{handle_raw_message, world_positions, MessageContext};
     use super::snapshot::step_all_ship_physics;
@@ -1327,44 +1326,93 @@ mod tests {
         ));
     }
 
-    /// v0.1.6.64 (Prompt 6.64): Nahzone-Winkelrate-Deckel — unterhalb
-    /// [`APPROACH_ROT_FREEZE_DIST_M`] darf die Ziel-Winkelrate die
-    /// reale Kipp-Rate des Ansteuerungsvektors nicht überholen
-    /// (Vorhang-Oszillation-Fix): `desired_rate <= 2·w_dir + 1°/s`.
-    /// Oberhalb der Nahzone bleibt das Stopp-Gesetz unverändert zu
-    /// 6.60/6.62; die Totzone bleibt unangetastet.
+    /// v0.1.6.65 (Prompt 6.65): Kontinuierlicher Winkelrate-Deckel —
+    /// ersetzt den statischen 6.64-Nahzone-Deckel (< 1500 m,
+    /// `APPROACH_ROT_FREEZE_DIST_M` entfallen). Die Ziel-Winkelrate
+    /// bleibt bei BELIEBIGER Distanz <= max(Floor 8°/s, K·w_dir) und
+    /// <= 90°/s: Der Bug überholt den kippenden Ansteuerungsvektor in
+    /// jeder Distanz nicht (Vorhang-Oszillation-Fix; Video-Befund
+    /// 39–46 s: Pendeln bei Kilometer-Distanz). Test wie vom Prompt:
+    /// 500 m UND 3 km mit grosser Quer-Geschwindigkeit, rate <= K·w_dir
+    /// (+ Floor-Toleranz); w_dir = 0 => Floor deckelt; Totzone = 0.
     #[test]
-    fn nahzone_deckt_ziel_winkelrate() {
+    fn deckel_deckt_ziel_winkelrate_kontinuierlich() {
         let template = test_ship_template();
         let accel = template.angular_accel_rad_s2; // frigate_01: 1.5 rad/s²
-        let angle = 10.0_f32.to_radians(); // > Deadzone (0.02 rad)
-        let dir_rate = 0.1_f32; // Querflug 100 m/s bei 1000 m => 0.1 rad/s
-                                // Nahzone (1000 m < 1500 m): Deckel = 2·0.1 + 1°/s ≈ 0.217 rad/s.
-        let near =
-            approach_desired_rate(angle, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M - 500.0);
-        let cap = 2.0 * dir_rate + 1.0_f32.to_radians();
+        let angle = 60.0_f32.to_radians(); // > Deadzone; Stopp-Gesetz ≈ 1.77 rad/s
+        let max_rate = 90.0_f32.to_radians();
+        let floor = 8.0_f32.to_radians();
+        // 3 km mit grosser Quer-Geschwindigkeit (630 m/s, Video-Befund):
+        // w_dir = 0.21 rad/s => Cap = max(8°/s, 0.42) = 0.42 rad/s
+        // (K·w_dir bindet über dem Floor, unter MAX_RATE).
+        let w_mid = 630.0_f32 / 3000.0;
+        let mid = approach_desired_rate(angle, accel, w_mid);
+        let cap_mid = (2.0 * w_mid).max(floor).min(max_rate);
         assert!(
-            near <= cap + 1e-6,
-            "Nahzone-Deckel verletzt: {near} > {cap}"
+            mid <= cap_mid + 1e-6,
+            "Deckel verletzt (3 km): {mid} > {cap_mid}"
         );
-        // Fernzone (2000 m >= 1500 m): Stopp-Gesetz sqrt(2·1.5·0.1745)
-        // ≈ 0.724 rad/s — unverändert zu 6.60/6.62.
-        let far = approach_desired_rate(angle, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M + 500.0);
         assert!(
-            far > 0.7,
-            "Fernzone: Stopp-Gesetz muss unverändert sein: {far}"
+            (mid - 2.0 * w_mid).abs() < 1e-6,
+            "3 km: K·w_dir-Cap erwartet: {mid}"
         );
-        assert!(near < far, "Der Nahzone-Deckel muss greifen");
-        // Stillstand quer (w_dir = 0): Deckel = 1°/s — der Bug friert.
-        let quiet = approach_desired_rate(angle, accel, 0.0, APPROACH_ROT_FREEZE_DIST_M - 500.0);
+        // 500 m: w_dir = 1.26 rad/s => Cap = min(90°/s, 2.52) = 90°/s
+        // (MAX_RATE bindet) — die Obergrenze hält auch hier.
+        let w_near = 630.0_f32 / 500.0;
+        let near = approach_desired_rate(angle, accel, w_near);
         assert!(
-            quiet <= 1.0_f32.to_radians() + 1e-6,
-            "w_dir = 0 => Deckel 1°/s: {quiet}"
+            near <= (2.0 * w_near).max(floor).min(max_rate) + 1e-6,
+            "Deckel verletzt (500 m): {near}"
+        );
+        // Geradsflug (w_dir = 0): Floor deckelt auf 8°/s — der Bug
+        // friert nicht ein (6.64 hatte hier 1°/s-Marge).
+        let quiet = approach_desired_rate(angle, accel, 0.0);
+        assert!(
+            (quiet - floor).abs() < 1e-6,
+            "w_dir = 0 => Floor 8°/s: {quiet}"
         );
         // Totzone unverändert: desired_rate = 0 (nur Dämpfung bleibt).
-        assert_eq!(
-            approach_desired_rate(0.01, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M - 500.0),
-            0.0
+        assert_eq!(approach_desired_rate(0.01, accel, w_mid), 0.0);
+    }
+
+    /// v0.1.6.65 (Prompt 6.65): Der Winkelrate-Deckel skaliert mit der
+    /// Distanz — gleiche Quer-Geschwindigkeit (630 m/s) bei 500 m und
+    /// 5 km. Die Kipp-Rate des Ansteuerungsvektors ist w_dir =
+    /// v_perp/dist (Distanz im Nenner), der Deckel max(8°/s, 2·w_dir)
+    /// damit bei 5 km deutlich kleiner als bei 500 m (Formel-Test; der
+    /// 6.64-Deckel war statisch < 1500 m und griff bei Kilometer-
+    /// Distanz zu spät — Vorhang-Oszillation blieb).
+    #[test]
+    fn winkelrate_deckel_skaliert_mit_distanz() {
+        let template = test_ship_template();
+        let accel = template.angular_accel_rad_s2; // frigate_01: 1.5 rad/s²
+        let angle = 60.0_f32.to_radians(); // Stopp-Gesetz ≈ 1.77 rad/s > beide Caps
+        let v_perp = 630.0_f32; // Vollgas-Queranteil (Video-Befund 6.65)
+        let max_rate = 90.0_f32.to_radians();
+        let floor = 8.0_f32.to_radians();
+        // 500 m: w_dir = 1.26 rad/s => Cap = min(90°/s, max(8°/s,
+        // 2.52)) = 90°/s (MAX_RATE bindet) => rate = MAX_RATE.
+        let w_near = v_perp / 500.0;
+        let near = approach_desired_rate(angle, accel, w_near);
+        assert!(
+            (near - max_rate).abs() < 1e-6,
+            "500 m: MAX_RATE-Cap erwartet: {near}"
+        );
+        // 5 km: w_dir = 0.126 rad/s => Cap = max(8°/s, 0.252) =
+        // 0.252 rad/s (K·w_dir bindet über dem Floor) => rate = 0.252.
+        let w_far = v_perp / 5000.0;
+        let far = approach_desired_rate(angle, accel, w_far);
+        assert!(
+            (far - 2.0 * w_far).abs() < 1e-6,
+            "5 km: K·w_dir-Cap erwartet: {far}"
+        );
+        assert!(
+            far < near,
+            "Deckel bei 5 km muss kleiner sein als bei 500 m"
+        );
+        assert!(
+            far > floor,
+            "Fixture: K·w_dir muss über dem Floor liegen: {far}"
         );
     }
 

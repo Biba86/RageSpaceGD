@@ -19,6 +19,14 @@ extends Control
 ## PHASE_KEYS => es wird nichts gezeichnet (main.gd fuehrt JEDE Phase, kein
 ## Visible-Toggling noetig — wie tactical_overlay mit leerer Zielliste).
 ##
+## v0.1.6.65 (Prompt 6.65): HUD-Zaehler-Timeout — bleibt eine AKTIVE Phase
+## laenger als IDLE_TIMEOUT_S ohne frischen Telemetrie-Feed stehen, laeuft
+## das Panel von selbst auf idle zurueck. WHY: Der Server beendet Warps mit
+## Done-Telemetrie, ABER ein abgebrochener Warp (CancelWarpCommand) entfernt
+## die Runtime ohne End-Telemetrie — das HUD bliebe sonst mit festgefrorener
+## alter "Warping"-Zeile stehen, auch wenn danach ein reiner Anflug laeuft
+## (Video-Befund fehler2.webm, 39-46 s).
+##
 ## Ein Kind des Hud-CanvasLayers, kein `class_name` (headless-freundlich).
 ## Selbst-Test: warp_hud_selftest.gd, ausgeloest per Env-Variable
 ## RAGESPACE_WARP_SELFTEST in _ready() (Muster: tactical_overlay.gd).
@@ -70,6 +78,16 @@ const QUANTUM_DIST_NEAR_M := 50.0
 const QUANTUM_DIST_FAR_M := 5000.0
 const PROGRESS_STEPS := 100
 
+## v0.1.6.65 (Prompt 6.65): Timeout (s) fuer den HUD-Zaehler — eine aktive
+## Phase, die laenger ohne frischen Telemetrie-Feed bleibt, schliesst das
+## Panel selbst (feed "idle" + leere Ziel-Zeile). WHY: Ein abgebrochener
+## Warp (CancelWarpCommand) entfernt die Server-Runtime ohne End-
+## Telemetrie — ohne dieses Gate bliebe das Panel mit der letzten aktiven
+## Phase fest stehen. 3 s = ~15x das nominelle 5-Hz-Telemetrie-Intervall
+## (0,2 s, warp_runtime/telemetry.rs) — sicher gegen Netz-Jitter, fuer den
+## Spieler sofort als "Warp vorbei" lesbar.
+const IDLE_TIMEOUT_S := 3.0
+
 ## Aktuelle Anzeigewerte (roh von der Bridge, via feed() aktualisiert).
 var _phase := ""
 var _speed_mps := 0.0
@@ -81,6 +99,9 @@ var _target_label := ""
 ## Quantisierte Signatur des zuletzt gezeichneten Zustands — Redraw nur bei
 ## Aenderung.
 var _last_sig := ""
+## v0.1.6.65: Zeitstempel (ms) des letzten feed() mit AKTIVER Phase —
+## Basis des Timeout-Checks (_expire_if_stale_at); 0 = nie aktiv gefeedet.
+var _last_active_feed_ms := 0
 
 
 func _ready() -> void:
@@ -106,10 +127,39 @@ func feed(phase: String, speed_mps: float, remaining_m: float, progress: float) 
 	_speed_mps = speed_mps
 	_remaining_m = remaining_m
 	_progress = progress
+	# v0.1.6.65: Aktive Phasen zeitstempeln (Basis des Timeout-Checks).
+	if PHASE_KEYS.has(phase):
+		_last_active_feed_ms = Time.get_ticks_msec()
 	var sig := _signature()
 	if sig != _last_sig:
 		_last_sig = sig
 		queue_redraw()
+
+
+## v0.1.6.65 (Prompt 6.65): Timeout-Check pro Frame — eine aktive Phase
+## ohne frischen Telemetrie-Feed (z. B. abgebrochener Warp ohne End-
+## Telemetrie) schliesst das Panel nach IDLE_TIMEOUT_S von selbst.
+func _process(_delta: float) -> void:
+	_expire_if_stale()
+
+
+## Prueft den HUD-Timeout mit der aktuellen Systemzeit (See-Wrapper um die
+## pure _expire_if_stale_at, damit der Selbst-Test jetzt injizieren kann).
+func _expire_if_stale() -> void:
+	_expire_if_stale_at(Time.get_ticks_msec())
+
+
+## Pure Timeout-Pruefung (Selbst-Test): `now_ms` ist injizierbar. Laeuft
+## eine aktive Phase IDLE_TIMEOUT_S lang ohne frischen Feed, wird das
+## Panel geschlossen (feed "idle" — wie main.gd bei der Trennung) und die
+## Ziel-Zeile geleert. Inaktive Phasen (idle/done/leer) laufen nicht ab.
+func _expire_if_stale_at(now_ms: int) -> void:
+	if not PHASE_KEYS.has(_phase):
+		return
+	if now_ms - _last_active_feed_ms < int(IDLE_TIMEOUT_S * 1000.0):
+		return
+	feed("idle", 0.0, 0.0, 0.0)
+	set_target("")
 
 
 ## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel-Name setzen ("Warp zu: <Name>").

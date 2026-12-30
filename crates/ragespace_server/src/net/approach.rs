@@ -38,10 +38,11 @@
 //! Drei Kopplungen gegen das 6.10-Playtest-Taumeln („Kamera
 //! taumelt beim Doppelklick-Anflug auf das Sprungtor"):
 //!
-//! 1. **Nahzone-Winkelrate-Deckel** ([`APPROACH_ROT_FREEZE_DIST_M`]):
-//!    Unterhalb deckelt die Ziel-Winkelrate auf die reale Kipp-Rate
-//!    des Ansteuerungsvektors ([`approach_desired_rate`]) — der Bug
-//!    überholt den schwenkenden Vektor nicht mehr (Vorhang-Oszillation).
+//! 1. **Winkelrate-Deckel** ([`approach_desired_rate`]): Die Ziel-
+//!    Winkelrate darf die reale Kipp-Rate des Ansteuerungsvektors
+//!    nicht überholen — der Bug pendelt nicht hinter dem schwenkenden
+//!    Vektor (Vorhang-Oszillation). Ab v0.1.6.65 Kontinuierlich und
+//!    distanzabhängig (siehe Abschnitt unten).
 //! 2. **Bremsprofil** ([`approach_thrust_scale`]): Der Schub rampet
 //!    linear gegen die Bremsdistanz statt Vollschub bis 500 m —
 //!    sanfter Schub→Bremse-Übergang.
@@ -50,6 +51,19 @@
 //!    mitrotierenden Bug ([`approach_rotation_axis`]), und der Schub
 //!    skaliert mit der Bug-Ausrichtung (erst ausrichten, dann
 //!    beschleunigen) — deckt den Leerraum-Nachtrag (~180°-Wende) ab.
+//!
+//! # v0.1.6.65 (Prompt 6.65): Distanzabhängiger Winkelrate-Deckel
+//!
+//! Der 6.64-Deckel war statisch auf die Nahzone beschränkt (Konstante
+//! `APPROACH_ROT_FREEZE_DIST_M` = 1500 m, entfallen — hier als
+//! Historie). Video-Befund (fehler2.webm, 39–46 s): Die Vorhang-
+//! Oszillation entsteht schon bei KILOMETER-Distanz — die Kipp-Rate
+//! des Ansteuerungsvektors ist `w_dir = |v_perp|/dist` (Distanz im
+//! Nenner): 630 m/s Queranteil sind bei 3 km ~12°/s, bei 500 m ~72°/s.
+//! Ab 6.65 gilt die Deckelung deshalb KONTINUIERLICH in jeder
+//! Distanz: `rate_cap = min(90°/s, max(8°/s, 2·w_dir))` — der Bug
+//! überholt den Vektor nirgends (K = 2 wie 6.64); der Floor (8°/s)
+//! hält small w_dir nicht unnötig träge.
 //!
 //! # Abbruch (Kontrolle geht zurück an den Spieler)
 //!
@@ -113,23 +127,17 @@ const APPROACH_ROTATION_RATE_DEG_S: f64 = 90.0;
 /// damit Bedingung 2 von [`arrival_check`] überhaupt feuern kann.
 const APPROACH_ANGLE_DEADZONE_RAD: f32 = 0.02;
 
-/// Nahzone-Distanz (m): Unterhalb dieser Distanz zum Ziel deckelt
-/// [`approach_desired_rate`] die Ziel-Winkelrate auf die reale Kipp-
-/// Rate des Ansteuerungsvektors. WHY: In Objekt-Nähe kippt der
-/// Ansteuerungsvektor `dir` mit Winkelrate ~ v_perp / dist immer
-/// schneller (flyby-artige Geometrie); folgt der Bug bedingungslos
-/// dem Stopp-Gesetz, pendelt er hinter dem schwenkenden Vektor her
-/// und die Chase-Cam folgt dem Pendel (Vorhang-Oszillation, 6.10-
-/// Befund „Kamera taumelt beim Tor-Anflug"). 1500 m = Balancing-
-/// Punkt: vor der Bremszone (~200 m Bremsdistanz bei Voll-
-/// geschwindigkeit), aber innerhalb der letzten Anflugsekunden.
-pub(super) const APPROACH_ROT_FREEZE_DIST_M: f64 = 1_500.0;
+/// Winkelrate-Deckel-Faktor K (v0.1.6.65): Cap = max(Floor, K·w_dir).
+/// WHY: Wie der 6.64-Deckel — der Bug darf dem kippenden
+/// Ansteuerungsvektor mit Reserve folgen (2×), ohne ihn zu überholen;
+/// Überholen ist die Pendel-Quelle der Vorhang-Oszillation.
+const APPROACH_ROT_CAP_FACTOR: f32 = 2.0;
 
-/// Winkelrate-Marge (Grad/s) des Nahzone-Deckels: Cap = 2·w_dir +
-/// diese Margin. WHY: Der Bug darf dem kippenden Vektor mit kleiner
-/// Reserve folgen, ohne ihn zu überholen — Überholen ist die
-/// Pendel-Quelle.
-const APPROACH_ROT_FREEZE_MARGIN_DEG_S: f64 = 1.0;
+/// Winkelrate-Deckel-Floor (Grad/s, v0.1.6.65). WHY: Bei small w_dir
+/// (Geradsflug auf das Ziel) würde der Deckel sonst gegen 0 streben
+/// und der Anflug für den Menschen unnötig träge — der Floor hält die
+/// Nachführ-Rate lesbar; Balancing-Punkt (6.65-Prompt-Vorschlag).
+const APPROACH_ROT_CAP_FLOOR_DEG_S: f64 = 8.0;
 
 /// Großwinkel-Schwelle (Grad): Ab hier leitet [`approach_rotation_axis`]
 /// die Drehachse aus einer festen Welt-Referenz ab statt aus
@@ -176,7 +184,7 @@ pub(super) fn arrival_check(distance_m: f64, rel_speed_mps: f32, angle_rad: f32)
 }
 
 /// Ein Autopilot-Tick: Rotationsregelung (Stopp-Gesetz <= 90°/s,
-/// v0.1.6.64: Nahzone-Deckel gegen die Ziel-Winkelrate) + Schub in
+/// v0.1.6.65: distanzabhängiger Winkelrate-Deckel) + Schub in
 /// Zielrichtung skaliert nach Bremsprofil und Bug-Ausrichtung
 /// (v0.1.6.64, [`approach_thrust_scale`]); danach Ankunftsprüfung.
 ///
@@ -206,14 +214,15 @@ pub(super) fn approach_step(
         return ApproachStep::Arrived;
     }
 
-    // v0.1.6.64: Kipp-Rate des Ansteuerungsvektors (Nahzone-Deckel,
-    // siehe [`approach_desired_rate`]): v_perp ist der
-    // Geschwindigkeitsanteil SENKRECHT zu dir; Winkelrate = |v_perp|
-    // / Distanz. Die Distanz ist hier strikt > [`APPROACH_STOP_DISTANCE_M`]
-    // (sonst wäre oben bereits `Arrived` zurückgegeben worden).
+    // v0.1.6.64/6.65: Kipp-Rate des Ansteuerungsvektors
+    // (distanzabhängiger Deckel, siehe [`approach_desired_rate`]):
+    // v_perp ist der Geschwindigkeitsanteil SENKRECHT zu dir;
+    // Winkelrate = |v_perp| / Distanz. Die Distanz ist hier strikt >
+    // [`APPROACH_STOP_DISTANCE_M`] (sonst wäre oben bereits
+    // `Arrived` zurückgegeben worden).
     let v_perp = state.velocity - dir * state.velocity.dot(dir);
     let dir_rate_rad_s = v_perp.length() / (distance_m as f32);
-    let rotation = approach_rotation_input(state, dir, template, dt, distance_m, dir_rate_rad_s);
+    let rotation = approach_rotation_input(state, dir, template, dt, dir_rate_rad_s);
     // Schub (v0.1.6.64): [`approach_thrust_scale`] (Bremsprofil ×
     // Schub-Gating × [`APPROACH_THROTTLE_FRAC`]) in WELTRAUM-Richtung
     // Ziel. Die Physik rechnet `rotation * (thrust * max_thrust)`
@@ -231,9 +240,9 @@ pub(super) fn approach_step(
 }
 
 /// Rotationsregelung: Ziel-Winkelrate aus [`approach_desired_rate`]
-/// (Stopp-Gesetz <= 90°/s, v0.1.6.64 Nahzone-Deckel) über die
-/// Drehachse aus [`approach_rotation_axis`], mit Feedforward gegen
-/// die aktuelle Winkelgeschwindigkeit. WHY Feedforward: Der Input
+/// (Stopp-Gesetz <= 90°/s, v0.1.6.65 distanzabhängiger Deckel) über
+/// die Drehachse aus [`approach_rotation_axis`], mit Feedforward
+/// gegen die aktuelle Winkelgeschwindigkeit. WHY Feedforward: Der Input
 /// gleicht den Winkelgeschwindigkeits-Fehler innerhalb eines Ticks
 /// aus (omega_err / (A·dt)); der Bug beschleunigt in Zielrichtung
 /// und bremst exakt auf Ziel aus (kein Überschwinger); in der
@@ -244,14 +253,13 @@ fn approach_rotation_input(
     dir: Vec3,
     template: &ShipTemplate,
     dt: f32,
-    distance_m: f64,
     dir_rate_rad_s: f32,
 ) -> Vec3 {
     let forward = state.rotation * Vec3::NEG_Z;
     let angle = forward.dot(dir).clamp(-1.0, 1.0).acos();
     let accel = template.angular_accel_rad_s2;
 
-    let desired_rate = approach_desired_rate(angle, accel, dir_rate_rad_s, distance_m);
+    let desired_rate = approach_desired_rate(angle, accel, dir_rate_rad_s);
     let desired_w = if desired_rate <= 0.0 {
         Vec3::ZERO
     } else {
@@ -265,34 +273,31 @@ fn approach_rotation_input(
     (err / (accel * dt)).min(Vec3::ONE).max(Vec3::NEG_ONE)
 }
 
-/// v0.1.6.64 (Prompt 6.64): Ziel-Winkelrate des Autopiloten (rad/s).
+/// v0.1.6.65 (Prompt 6.65): Ziel-Winkelrate des Autopiloten (rad/s).
 ///
-/// Unverändert zu 6.60/6.62: 0 in der Totzone
+/// Unverändert zu 6.60/6.62/6.64: 0 in der Totzone
 /// ([`APPROACH_ANGLE_DEADZONE_RAD`]), sonst Stopp-Gesetz
-/// `sqrt(2·A·angle)` gedeckelt auf 90°/s. **Zusätzlich** greift in
-/// der Nahzone (Distanz < [`APPROACH_ROT_FREEZE_DIST_M`]) der Deckel
-/// `2·w_dir + 1°/s` (mit `w_dir = dir_rate_rad_s`): Unterhalb der
-/// Nahzone darf der Bug NICHT länger kippen als der Ansteuerungs-
-/// vektor selbst — Überholen ist die Pendel-Quelle der Vorhang-
-/// Oszillation (6.10-Befund); die Margin lässt den Bug dem Vektor
-/// mit Reserve folgen.
-pub(super) fn approach_desired_rate(
-    angle_rad: f32,
-    accel_rad_s2: f32,
-    dir_rate_rad_s: f32,
-    distance_m: f64,
-) -> f32 {
+/// `sqrt(2·A·angle)` gedeckelt auf 90°/s. **Zusätzlich** (ersetzt den
+/// statischen 6.64-Nahzone-Deckel) greift der kontinuierliche,
+/// distanzabhängige Deckel `min(90°/s, max(8°/s, 2·w_dir))` (mit
+/// `w_dir = dir_rate_rad_s = |v_perp|/dist`): Der Bug darf den
+/// kippenden Ansteuerungsvektor in jeder Distanz nicht überholen —
+/// Überholen ist die Pendel-Quelle der Vorhang-Oszillation (Video-
+/// Befund 6.65: Pendeln schon bei Kilometer-Distanz). Der Deckel
+/// wirkt NUR als Obergrenze; Stopp-Gesetz/Deadzone unverändert.
+pub(super) fn approach_desired_rate(angle_rad: f32, accel_rad_s2: f32, dir_rate_rad_s: f32) -> f32 {
     if angle_rad <= APPROACH_ANGLE_DEADZONE_RAD {
         return 0.0;
     }
     let max_rate = (APPROACH_ROTATION_RATE_DEG_S as f32).to_radians();
     let stop_law = (2.0 * accel_rad_s2 * angle_rad).sqrt().min(max_rate);
-    if distance_m < APPROACH_ROT_FREEZE_DIST_M {
-        let cap = dir_rate_rad_s * 2.0 + (APPROACH_ROT_FREEZE_MARGIN_DEG_S as f32).to_radians();
-        stop_law.min(cap)
-    } else {
-        stop_law
-    }
+    // v0.1.6.65: Die Distanzabhängigkeit steckt in w_dir (der Caller
+    // rechnet |v_perp|/dist); der Floor hält small w_dir lesbar,
+    // MAX_RATE bleibt die absolute Obergrenze.
+    let cap = (dir_rate_rad_s * APPROACH_ROT_CAP_FACTOR)
+        .max((APPROACH_ROT_CAP_FLOOR_DEG_S as f32).to_radians())
+        .min(max_rate);
+    stop_law.min(cap)
 }
 
 /// v0.1.6.64 (Prompt 6.64): Drehachse (Einheitsvektor) für die

@@ -19,6 +19,11 @@ extends RefCounted
 ## (6) Warp-Ziel (v0.1.6.47, 6.8s): set_target() merkt sich den Namen, die
 ## Signatur reagiert darauf, und der Locale-Schluessel hud.warp.target
 ## loest auf und formatiert den Namen.
+## (7) HUD-Zaehler-Timeout (v0.1.6.65, Prompt 6.65): eine aktive Phase
+## ohne frischen Feed schliesst das Panel nach IDLE_TIMEOUT_S selbst
+## (idle + leere Ziel-Zeile); unter dem Timeout und bei inaktiver Phase
+## passiert nichts (Deckung fuer abgebrochene Warps — CancelWarpCommand
+## sendet keine End-Telemetrie).
 ##
 ## Kein `class_name` (headless-freundlich).
 
@@ -82,6 +87,21 @@ func run() -> int:
 	var target_key := "hud.warp.target"
 	errors += _check(_hud.LOCALES.t(target_key) != target_key, "WARP: Locale-Schluessel %s loest auf" % target_key)
 	errors += _check(_hud.LOCALES.t(target_key, ["Sol Alpha"]).contains("Sol Alpha"), "WARP: Ziel-Zeile formatiert den Namen")
+	# (7) HUD-Zaehler-Timeout (v0.1.6.65, Prompt 6.65): aktive Phase ohne
+	# frischen Feed schliesst das Panel nach IDLE_TIMEOUT_S selbst — pure
+	# Funktion _expire_if_stale_at(now_ms), jetzt injizierbar.
+	_hud.feed("cruising", 12000.0, 50000.0, 0.4)
+	_hud.set_target("Sol Alpha")
+	# Unter dem Timeout: keine Aenderung (Panel bleibt offen).
+	_hud._expire_if_stale_at(_hud._last_active_feed_ms + 1000)
+	errors += _check(_hud._phase == "cruising", "WARP: Timeout unter IDLE_TIMEOUT_S laesst die Phase")
+	# Nach Ablauf: Panel schliesst selbst (idle) + Ziel-Zeile leer.
+	_hud._expire_if_stale_at(_hud._last_active_feed_ms + int(_hud.IDLE_TIMEOUT_S * 1000.0) + 1)
+	errors += _check(_hud._phase == "idle", "WARP: Timeout schliesst das Panel (idle)")
+	errors += _check(_hud._target_label == "", "WARP: Timeout leert die Ziel-Zeile")
+	# Inaktive Phase ("idle") laeuft nicht ab (kein Reset-Spam pro Frame).
+	_hud._expire_if_stale_at(_hud._last_active_feed_ms + 999999)
+	errors += _check(_hud._phase == "idle", "WARP: idle-Phase laeuft nicht ab")
 	print("[WARP-SELFTEST] Fehler: %d" % errors)
 	return errors
 
