@@ -1,0 +1,142 @@
+# Prompt v0.1.6.53 — Roadmap 6.9d: System-Wechsel-Feedback + Sprung-Sequenz (Sprungbildschirm-Platzhalter)
+
+## Kontext
+6.9a/b/c sind abgeschlossen (v0.1.6.50–.52). 6.9d ist das letzte Inkrement
+der Sprungtor-Kette: HUD nennt das aktuelle System, der Snapshot-Diff
+erzeugt eine Wechsel-Statuszeile, UND (neuer User-Wunsch, Spec-Erweiterung)
+läuft beim Sprung eine **Schwarzblende-Sequenz als Platzhalter** für die
+spätere Jump-Animation: Blendung aus → 5 s Gesamt → einblenden. Der
+Schiffstransport selbst passiert server-seitig SOFORT bei
+ActivateStargate (6.9a) — die Schwarzblende deckt den Snapshot-Switch
+visuell ab, sie verschiebt nichts.
+
+**Scope: client-only.** Wire bleibt byte-identisch, PROTOCOL_ID bleibt 6.
+Keine Server-Änderung, keine Message-Änderung, kein Bridge-Feld.
+
+## Verifizierte Fakten (Ist-Stand, vor Umsetzung gegenchecken)
+- HUD liest system_id bereits: main_hud_controller.gd:210
+  (_main._last_snapshot.get("system_id")).
+- Snapshot-Übergabe: main.gd:753–761 (celestial_renderer /
+  space_structure_renderer.set_system_context(...) bei neuem Snapshot).
+- Sprung-Einstieg: overview_panel.jump_requested →
+  _stargate_jump_controller.request_jump (main.gd:438); Quittung asynchron
+  per _on_warp_result (main.gd:1048, Controller konsumiert _pending).
+- **System-Anzeilenamen existieren NICHT**: Katalog hat nur IDs
+  (assets_data/systems/{sol_alpha,tau_ceti,sirius_prime}.ron), keine
+  Locale-Keys, kein Bridge-Feld. → Name via Locale-Key "system.<id>",
+  Fallback = rohe ID.
+- Overlay/Fade-Muster existiert noch NICHT (nur modulate-Effekte in
+  cockpit_hud/fitting_slot) → neues fokussiertes Controller-Modul nach
+  6.8t/6.9c-Muster.
+- Overview-Filter "nur Ziel-System" existiert seit 5.1 (overview_model.feed:
+  system_id != system_id → continue, Zeile ~119) — SPEC sagt "nur testen,
+  nicht neu bauen".
+
+## Änderungen pro Datei
+
+### 1. NEU godot/scripts/jump_screen_controller.gd (~130 Z.)
+Vollbild-Schwarzblende-Platzhalter für Sprungtor-Sprünge (EVE-Jump-
+Animation-Platzhalter):
+- CanvasLayer (Layer 100, über allem) + ColorRect (Full-Rect, schwarz,
+  mouse_filter = MOUSE_FILTER_IGNORE — blockiert NICHT die UI) werden in
+  setup(main) per Code erzeugt (main.tscn bleibt unangetastet).
+- const JUMP_SEQUENCE_TOTAL_MS := 5000 (User-Vorgabe: 5 s Gesamt),
+  const FADE_MS := 600.
+- begin(): Kein Restart wenn bereits aktiv; sonst Tween Alpha 0→1 über
+  FADE_MS, dann halten bis start_ms + 5000, dann Tween Alpha 1→0 über
+  FADE_MS. Nach Ende: unsichtbar + _active = false.
+- abort(): hart — Tween stoppen, Overlay sofort aus, _active = false
+  (Server-Ablehnung/Trennung).
+- is_active() -> bool.
+- WHY-Start-bei-Klick (nicht bei WarpResult): Der Server teleportiert
+  sofort bei Aktivierung; der Snapshot-Switch wäre vor dem Ergebnis-Eingang
+  sichtbar — die Blendung muss FRÜHER laufen als die Quittung.
+- Tween-Handle-Disziplin: alte Tweens killen bevor neue gestartet werden
+  (Tween.kill); abort in den reset-Pfaden von main.gd.
+
+### 2. godot/scenes/main.gd (~+20 Z.)
+- Preload-Const + Member _jump_screen_controller; Verdrahtung in _ready
+  (Node-zuerst-Regel: .new() → add_child() → setup(self)).
+- Umverdrahtung: overview_panel.jump_requested geht jetzt an einen neuen
+  Handler _on_jump_requested(gate_id) statt direkt an den
+  Stargate-Controller:
+      if _jump_screen_controller != null and _jump_screen_controller.is_active():
+          return  # Sequenz läuft — kein Doppel-Sprung
+      _stargate_jump_controller.request_jump(gate_id)
+      _jump_screen_controller.begin()
+- In _on_warp_result: wenn der Stargate-Controller die Quittung konsumiert
+  hat UND success == false → _jump_screen_controller.abort()
+  (Ablehnung => Schwarzblende sofort beenden, sonst bliebe der Screen 5 s
+  dunkel ohne Sprung).
+- Trennungs-Reset-Block (bei ~Zeile 865): _jump_screen_controller.abort().
+
+### 3. godot/scripts/main_hud_controller.gd (~+35 Z.)
+- **System-Zeile** im Statusblock: Helper system_name(id):
+  LOCALES.t("system." + id); da t() bei fehlendem Key den Key zurückgibt
+  (locale.gd:113–117), Fallback-Erkennung:
+  if text == "system." + id: text = id  (rohe ID anzeigen, nie den Key).
+  Zeile: LOCALES.t("hud.system_current", [system_name(system_id)]).
+- **Systemwechsel-Statuszeile**: main.gd merkt sich beim Snapshot-Diff die
+  alte system_id (Vorher/Nachher-Vergleich im Snapshot-Handler bei :753)
+  und setzt main._system_change_status = LOCALES.t("hud.warp.system_change",
+  [system_name(NEU)]) + 4-s-_until_ms (exaktes Muster von _warp_status,
+  main.gd:1028–1031 + HUD-Lesung bei main_hud_controller.gd:130). Nur beim
+  ERSTEN echten Wechsel auslösen, nicht beim Connect-Snapshot (Initial-
+  Snapshot mit _prev_system_id == "" überspringen, WHY-Kommentar).
+- Reihenfolge im lines-Block: Ablehnungen (6.9c) > Systemwechsel > Proxi-
+  mität (6.9c) > System-Zeile.
+
+### 4. Locales
+- **hud.system_current, system.sol_alpha, system.tau_ceti,
+  system.sirius_prime: NUR assets_data/locales/{de,en}.json**
+  (Präzedenz 6.9c: Main-HUD-Statuszeilen-Keys liegen in KEINE Fallback-
+  Datei; cockpit_locale_fallback.gd für diese Keys nicht anfassen).
+  - de: "hud.system_current": "System: %s", "system.sol_alpha": "Sol",
+    "system.tau_ceti": "Tau Ceti", "system.sirius_prime": "Sirius Prime"
+  - en: "hud.system_current": "System: %s", gleiche Namen (eigenständig)
+- **hud.warp.system_change: JSON + cockpit_locale_fallback.gd**
+  (Family-Präzedenz: hud.warp.* liegt in BEIDEN — wie 6.9c für
+  hud.warp.gate_*):
+  - de: "hud.warp.system_change": "Systemwechsel: %s"
+  - en: "hud.warp.system_change": "System change: %s"
+
+### 5. Selbst-Tests (env-gated, Muster cockpit_hud.gd:110)
+- NEU RAGESPACE_JUMPScreen_SELFTEST-Hook in jump_screen_controller.gd:
+  begin() setzt _active; abort() resets; begin() bei bereits aktivem →
+  No-op; Zeitsemantik testbar OHNE Tween (State-Felder als Autorität,
+  Tween ist nur der Renderer).
+- RAGESPACE_OVERVIEW_SELFTEST erweitern: overview_model.feed mit Objekten
+  aus ZWEI Systemen → nur Zeilen des Ziel-Systems (Filter-Präzedenz 5.1,
+  SPEC "nur testen"); system_name-Fallback:
+  system_name("sol_alpha") == "Sol", system_name("unbekannt_x") ==
+  "unbekannt_x" (Key-Echo-Fallback).
+
+## Bewusst KEINE Änderungen
+- Server/combat/net/shared: nichts. Wire byte-identisch, PROTOCOL_ID 6.
+- Keine echte Jump-Animation/Sound (Platzhalter-Schwarzblende ist das
+  Gewollte; eine spätere Animation ersetzt nur den Tween-Körper).
+- overview_panel.gd / overview_row_list.gd: unverändert (Trigger sitzt).
+- Physik-Sperre während der Sequenz: KEINE (Platzhalter; die 6.9a-Landung
+  ist zur Zeit der Blendung bereits erfolgt).
+
+## Verifikation (4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets && cargo test --workspace (Leerlauf — Rust
+   unverändert; Präzedenz v0.1.6.44/6.9c).
+2. cargo build --workspace && ./scripts/check_gdextension.sh.
+3. godot --headless --path godot --quit-after 300 → 0 ERROR:/SCRIPT ERROR:
+   im ROHLOG greppen (6.9c-Lehre: Selftest-Zähler kann "Fehler: 0" melden,
+   obwohl ein SCRIPT ERROR durchging). Zusätzlich RAGESPACE_RMB_SELFTEST=1,
+   RAGESPACE_OVERVIEW_SELFTEST=1, RAGESPACE_JUMPScreen_SELFTEST=1 — alle
+   "Fehler: 0".
+4. VERSION.md neue Top-Entry "## v0.1.6.53 — 30.12.2026 (Roadmap 6.9d: …)"
+   im 6.9c-Stil; ROADMAP.md: 6.9d → [x] UND **Eltern 6.9 → [x]** (damit ist
+   die Sprungtor-Kette vollständig; WHY im Commit-Body), Prompt-Artefakt-
+   Notiz (Z. 311): 6.9d → "✅ abgeschlossen, v0.1.6.53".
+
+## Restriktionen
+- Kein .unwrap()/.expect() in Produktionspfaden (Godot-Client: harte
+  Asserts nur in den env-gated Selbsttests).
+- jump_screen_controller.gd unter 200 Z.; main.gd-Wachstum minimal.
+- Abschlussbericht: echte Zeilenzahlen, Testzahl vor/nach, Bestätigung
+  Wire-Identität + Commit-Hash.
