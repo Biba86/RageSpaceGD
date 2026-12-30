@@ -239,7 +239,17 @@ func _on_row_input(event: InputEvent, row_id: String) -> void:
 			_model.select_row(row_id)
 			_panel._refresh_selected()
 			if button.double_click:
-				print("RageSpace: Doppelklick — Standardaktion folgt mit einem spaeteren Prompt.")
+				# v0.1.6.58 (6.10-Spieltest-Fix): Doppelklick = Direktanflug zum Ziel
+				# (User-Wunsch); 0 m = direkt am Ziel (Semantik wie MENU_WARP_ZERO).
+				# Der Server-Autopilot (seit v0.1.6.33) uebernimmt Ausrichten + Schub.
+				# Auswahl (select_row + _refresh_selected) bleibt davor unveraendert
+				# (Highlight/Sichtbarkeit erhalten). Zeile live nachschlagen
+				# (v0.1.6.10-Muster, expliziter Typ weil _model ungetypt ist); leere
+				# Zeile = kein Ziel. Kein Doppel-Warp: double_click ist in Godot nur
+				# beim 2. Klick des Paares true.
+				var row: Dictionary = _model.row_by_id(row_id)
+				if not row.is_empty():
+					_panel._request_warp(row, 0.0)
 			accept_event()
 		MOUSE_BUTTON_RIGHT:
 			# Zeile live nachschlagen (v0.1.6.10): kein veraltetes Dictionary
