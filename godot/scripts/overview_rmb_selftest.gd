@@ -55,6 +55,7 @@ func run(host, panel) -> void:
 		_finish()
 		return
 	await _rmb_press_and_assert()
+	await _gate_jump_menu_assert()
 	_finish()
 
 
@@ -123,6 +124,66 @@ func _rmb_press_and_assert() -> void:
 		await _host.get_tree().process_frame
 	_check(not _model.menu_open, "menu_open nach hide() zurueckgesetzt")
 	_check(not _host._overview_menu_open(), "main._overview_menu_open() == false (Orbit-Gate frei)")
+
+
+## v0.1.6.52 (Roadmap 6.9c): "Springen" auf Stargate-Zeilen ist LIVE.
+## Das Spawn-System garantiert kein Stargate in der aktuellen Zone —
+## daher wird das Menue mit einer SYNTHETISCHEN Stargate-Zeile (2000 m =
+## im 2,5-km-Jump-Gate) direkt angesteuert (kein Snapshot-Feed-Rennen;
+## gleiches "direkte Member-Ansteuern"-Muster wie uebrigens). Asserts:
+## * Menuehoehe "Springen" ohne "bald"-Suffix, aktiv, mit MENU_JUMP-Id,
+## * Druck emittiert stargate_jump_requested mit der Katalog-ID
+##   (row_id ohne "obj:"-Praefix),
+## * Negativtest: eine Stations-Zeile bietet KEINEN "Springen"-Eintrag.
+func _gate_jump_menu_assert() -> void:
+	print("[RMB-SELFTEST] 6.9c: Sprungtor-Menue-Test (synthetische Zeile) ...")
+	var gate_row := {
+		"row_id": "obj:selftest_gate_rmb", "category": "space", "kind": "stargate",
+		"name": "Selftest Gate", "type_key": "type_stargate", "dist_m": 2000.0,
+		"pos_f64": PackedFloat64Array([2000.0, 0.0, 0.0]),
+		"speed_mps": -1.0, "entity_id": -1, "lockable": false,
+	}
+	_row_list._open_context_menu(gate_row)
+	var popup: PopupMenu = _row_list._popup
+	if popup == null or not popup.visible:
+		_errors += 1
+		print("[RMB-SELFTEST] FAIL: 6.9c: Popup fuer Stargate-Zeile nicht offen")
+		return
+	var jump_index := -1
+	for i in popup.item_count:
+		if popup.get_item_id(i) == _row_list.MENU_JUMP:
+			jump_index = i
+	_check(jump_index >= 0, "6.9c: Menue hat 'Springen'-Eintrag (MENU_JUMP)")
+	if jump_index >= 0:
+		_check(not popup.get_item_text(jump_index).contains("bald"), "6.9c: 'Springen' ohne 'bald'-Suffix")
+		# Godot 4.8: PopupMenu hat kein is_item_enabled() — nur
+		# is_item_disabled() (aktiv == nicht deaktiviert).
+		_check(not popup.is_item_disabled(jump_index), "6.9c: 'Springen'-Eintrag aktiv (kein Platzhalter)")
+	# Druck: Signal mit der Katalog-ID emittieren (row_id ohne "obj:").
+	# Die Emission ist synchron — Connect/Dispatch/Disconnect im Frame.
+	var captured: Array = []
+	var capture := func(gate_id: String) -> void: captured.append(gate_id)
+	_row_list.stargate_jump_requested.connect(capture)
+	_row_list._on_menu_action(_row_list.MENU_JUMP)
+	_row_list.stargate_jump_requested.disconnect(capture)
+	_check(captured.size() == 1 and str(captured[0]) == "selftest_gate_rmb", "6.9c: stargate_jump_requested('selftest_gate_rmb') emittiert")
+	popup.hide()
+	# Negativtest: Stations-Zeile im Grid (2000 m) bietet Dock, kein
+	# "Springen" (das Jump-Gate gilt nur fuer kind == "stargate").
+	_row_list._open_context_menu({
+		"row_id": "obj:selftest_station_rmb", "category": "space", "kind": "station",
+		"name": "Selftest Station", "type_key": "type_station", "dist_m": 2000.0,
+		"pos_f64": PackedFloat64Array([2000.0, 0.0, 0.0]),
+		"speed_mps": -1.0, "entity_id": -1, "lockable": false,
+	})
+	var station_popup: PopupMenu = _row_list._popup
+	var has_jump := false
+	if station_popup != null:
+		for i in station_popup.item_count:
+			if station_popup.get_item_id(i) == _row_list.MENU_JUMP:
+				has_jump = true
+		station_popup.hide()
+	_check(not has_jump, "6.9c: Stations-Zeile ohne 'Springen'-Eintrag")
 
 
 ## Ein Assert: stabile PASS/FAIL-Zeile + Fehlerzaehler.

@@ -39,6 +39,12 @@ const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
 ## "Warp zu: <Name>"). Ergibt sich aus _request_warp (Erfolgspfade).
 signal warp_requested(target_name: String)
 
+## v0.1.6.52 (Roadmap 6.9c): "Springen" auf einer Stargate-Zeile wurde im
+## Kontextmenue geklickt — main.gd reicht die Katalog-ID an den
+## Sprungtor-Jump-Controller (activate_stargate). Forwarding aus dem
+## Signal der Zeilenliste (overview_row_list.gd).
+signal jump_requested(gate_id: String)
+
 ## Rahmen (v0.1.6.22): SVG-Asset verworfen — der Look kommt jetzt vom
 ## prozeduralen Builder im ZIELENSENSOREN-Stil (dunkelblau + 1-px-Akzentrand).
 const PANEL_W := 760.0
@@ -324,6 +330,9 @@ func _build_ui() -> void:
 	_row_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_row_list.setup(self, _model)
 	_row_list.columns_resized.connect(_on_row_list_columns_resized)
+	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Sprung an main.gd forwarden
+	# (dort verdrahtet der Jump-Controller das Signal mit request_jump).
+	_row_list.stargate_jump_requested.connect(jump_requested.emit)
 	scroll.add_child(_row_list)
 	_empty_label = Label.new()
 	_empty_label.text = LOCALES.t("overview.empty")

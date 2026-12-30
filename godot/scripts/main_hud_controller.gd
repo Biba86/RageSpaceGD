@@ -24,6 +24,15 @@ const LOCALES := preload("res://scripts/locales.gd")
 ## Feuerbefehl (_main._last_fire_ticks_ms); Autoritaet bleibt der Server.
 const WEAPON_TIMER_MS := 60000
 
+## v0.1.6.52 (Roadmap 6.9c): Sprungtor-Proximitaet — Grid-Radius, in dem
+## die HUD-Proximitaets-Zeile das naechste Sprungtor zeigt, und
+## Sprung-Reichweite, in der das Tor "bereit" ist (Spiegel des
+## Server-Werts STARGATE_JUMP_PROXIMITY_M, combat.rs; Das RMB-Menue
+## "Springen" gibt es bereits innerhalb der Sprung-Reichweite —
+## overview_row_list.gd / DOCK_JUMP_GATE_M).
+const GATE_GRID_RADIUS_M := 5000.0
+const GATE_JUMP_RANGE_M := 2500.0
+
 ## Main-Szene (Context) — ungetypt (main.gd hat keinen class_name;
 ## Muster wie overview_rmb_selftest.gd, das main ebenfalls ueber eine
 ## Instanz-Reference ansteuert).
@@ -132,6 +141,18 @@ func _update_hud() -> void:
 		var fire_elapsed: int = Time.get_ticks_msec() - last_fire
 		if fire_elapsed < WEAPON_TIMER_MS:
 			lines.append(LOCALES.t("hud.weapon_timer", [int(ceil((WEAPON_TIMER_MS - fire_elapsed) / 1000.0))]))
+	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Statuszeile — eine Server-
+	# Ablehnung (4 s, vom Jump-Controller) hat Vorrang vor dem
+	# Proximitaets-Hinweis; sonst das naechste Tor im 5-km-Grid.
+	var gate_status: String = ""
+	if _main._stargate_jump_controller != null:
+		gate_status = _main._stargate_jump_controller.status_line()
+	if gate_status != "":
+		lines.append(gate_status)
+	else:
+		var gate_hint := _stargate_proximity_text()
+		if gate_hint != "":
+			lines.append(gate_hint)
 	lines.append(LOCALES.t("hud.keys_flight"))
 	lines.append(LOCALES.t("hud.keys_camera"))
 	lines.append(LOCALES.t("hud.keys_actions"))
@@ -168,6 +189,78 @@ func _cruise_status_text() -> String:
 		3:
 			phase_key = "hud.cruise_discharging"
 	return LOCALES.t("hud.cruise", [LOCALES.t(phase_key)])
+
+
+## v0.1.6.52 (Roadmap 6.9c): Sprungtor-Proximitaets-Zeile fuer das HUD —
+## das naechste Katalog-Sprungtor innerhalb des 5-km-Grids
+## (GATE_GRID_RADIUS_M): innerhalb der Sprung-Reichweite (<= 2,5 km)
+## "bereit" (RMB "Springen" in der Uebersicht ist dann live), darueber
+## "naeher rankommen"-Hinweis mit Distanz in km. Leerer String = kein Tor
+## im Grid / keine Daten (keine Zeile). Datenquelle:
+## `get_space_objects()` (has_method-Guard wie celestial_renderer.gd /
+## space_structure_renderer.gd); Positionen absolut f64 (Zwei-Ebenen-
+## Regel), eigene Position ueber `_absolute_position_f64(own_entity_id)`
+## — gleicher Koordinatenrahmen wie `position_m_f64`.
+func _stargate_proximity_text() -> String:
+	if _main.network == null or not _main.network.has_method("get_space_objects"):
+		return ""
+	var objects: Array = _main.network.get_space_objects()
+	if objects.is_empty():
+		return ""
+	var system_id := str(_main._last_snapshot.get("system_id", ""))
+	var own_pos: PackedFloat64Array = _absolute_position_f64(_main.own_entity_id)
+	var nearest_m := -1.0
+	for obj in objects:
+		if str(obj.get("kind", "")) != "stargate":
+			continue
+		if str(obj.get("system_id", "")) != system_id:
+			continue
+		var pos: Variant = obj.get("position_m_f64", null)
+		if pos == null:
+			pos = obj.get("grid_center_m_f64", null)
+		if pos == null:
+			continue
+		# Euklidische f64-Distanz manuell (PackedFloat64Array hat KEINE
+		# distance_to-Methode — gleiches Muster wie overview_model.
+		# _distance_m; Godot-4.8-Parse-Fehler sonst hart).
+		var gate_pos := _to_f64_array(pos)
+		var dx := own_pos[0] - gate_pos[0]
+		var dy := own_pos[1] - gate_pos[1]
+		var dz := own_pos[2] - gate_pos[2]
+		var dist := sqrt(dx * dx + dy * dy + dz * dz)
+		if dist <= GATE_GRID_RADIUS_M and (nearest_m < 0.0 or dist < nearest_m):
+			nearest_m = dist
+	if nearest_m < 0.0:
+		return ""
+	if nearest_m <= GATE_JUMP_RANGE_M:
+		return LOCALES.t("hud.gate_ready")
+	return LOCALES.t("hud.gate_far", [_gate_km_text(nearest_m), LOCALES.t("overview.range_2_5km")])
+
+
+## Distanz in km mit lokaler Dezimal-Trennzeichen (DE: Komma wie die
+## Locale-Tabellen; EN: Punkt). format_utils.format_distance rendert
+## 2,5-5 km als METER (KM_THRESHOLD_M = 10 km) — die Proximitaets-Zeile
+## braucht km auch darunter.
+func _gate_km_text(meters: float) -> String:
+	var km := meters / 1000.0
+	var sep := "," if LOCALES.language == LOCALES.DEFAULT_LANGUAGE else "."
+	return ("%.1f" % km).replace(".", sep)
+
+
+## Vector3/PackedFloat64Array/Array -> PackedFloat64Array (f64, Zwei-
+## Ebenen-Regel) — Spiegel von overview_model._to_f64 fuer die
+## Space-Objekt-Positionen.
+func _to_f64_array(v: Variant) -> PackedFloat64Array:
+	if v is Vector3:
+		var vec: Vector3 = v
+		return PackedFloat64Array([vec.x, vec.y, vec.z])
+	if v is PackedFloat64Array:
+		return v
+	if v is Array:
+		var arr: Array = v
+		if arr.size() == 3:
+			return PackedFloat64Array([float(arr[0]), float(arr[1]), float(arr[2])])
+	return PackedFloat64Array([0.0, 0.0, 0.0])
 
 
 ## v0.4.2: Statusbalken Schild/Panzerung/Rumpf aus dem letzten

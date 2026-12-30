@@ -22,6 +22,10 @@ const MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 ## v0.1.6.16 (Prompt 6.6d): Die Zeilenliste teilt ihre Live-Breite der
 ## Panel-Kopfzeile mit (Spalten bleiben beim Fenster-Resize deckungsgleich).
 signal columns_resized(avail: float)
+## v0.1.6.52 (Roadmap 6.9c): "Springen" auf einer Stargate-Zeile — die
+## Uebergabe geht ans Panel (Signal-Forwarding) und von dort an den
+## Sprungtor-Jump-Controller (main.gd), der activate_stargate aufruft.
+signal stargate_jump_requested(gate_id: String)
 
 ## Spaltenbreiten als Anteile der Listenbreite: proportional statt fixer
 ## px — die Zeilen skalieren mit der Fensterbreite (Chrome-Clamp 400-900),
@@ -78,6 +82,9 @@ const MENU_BM_REMOVE := 102
 const MENU_WARP_ZERO := 105
 const MENU_WARP_BASE := 110
 const MENU_ALIGN := 104
+## v0.1.6.52 (Roadmap 6.9c): Sprungtor-Sprung live (nur Stargate-Zeilen
+## unter dem 2,5-km-Jump-Gate; Id-Decode in _on_menu_action).
+const MENU_JUMP := 103
 
 ## Kontextmenue-Reichweiten (m) + Locale-Schluessel je Position.
 const ORBIT_RANGES := [500.0, 1000.0, 2500.0, 5000.0, 10_000.0, 20_000.0]
@@ -281,7 +288,9 @@ func _open_context_menu(row: Dictionary) -> void:
 	var kind := str(row.get("kind", ""))
 	if dist <= MODEL_SCRIPT.DOCK_JUMP_GATE_M:
 		if kind == "stargate":
-			_popup.add_item(LOCALES.t("overview.menu_jump") + soon)
+			# v0.1.6.52 (Roadmap 6.9c): live statt Platzhalter — Klick
+			# emittiert stargate_jump_requested mit der Katalog-ID.
+			_popup.add_item(LOCALES.t("overview.menu_jump"), MENU_JUMP)
 		elif kind == "station":
 			_popup.add_item(LOCALES.t("overview.menu_dock") + soon)
 	if bool(row.get("lockable", false)):
@@ -350,6 +359,12 @@ func _on_menu_action(id: int) -> void:
 		_panel._request_warp(_menu_row, 0.0)
 	elif id >= MENU_WARP_BASE and id < MENU_WARP_BASE + WARP_RANGES.size():
 		_panel._request_warp(_menu_row, WARP_RANGES[id - MENU_WARP_BASE])
+	elif id == MENU_JUMP:
+		# v0.1.6.52 (Roadmap 6.9c): Katalog-ID aus der Zeilen-ID
+		# ("obj:<katalog_id>" — baugt overview_model.feed; dasselbe
+		# trim_prefix-Muster wie _request_warp fuer Warp-Ziele).
+		var row_id := str(_menu_row.get("row_id", ""))
+		stargate_jump_requested.emit(row_id.trim_prefix("obj:"))
 	else:
 		match id:
 			MENU_LOCK:

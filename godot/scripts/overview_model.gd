@@ -525,6 +525,36 @@ func self_test() -> int:
 	errors += _check(
 		legacy_origin[0] == 10.0 and legacy_origin[1] == 0.0 and legacy_origin[2] == 0.0,
 		"6.8i: Fallback-Ursprung ohne origin_m")
+	# 6.9c (Roadmap): Stargate-Zeile — row_id "obj:<katalog_id>" (das
+	# trim_prefix-Parsing des Sprung-Triggers in overview_row_list.gd),
+	# kind "stargate" (Glyph + Jump-Gate im Kontextmenue) und Distanz im
+	# 5-km-Grid. Die Locale-Keys der HUD-Proximitaets-/Ablehnungs-Zeilen
+	# werden direkt in _tables geprueft: t() faellt pro Schluessel auf DE
+	# zurueck, die EN-Paritaet darf also nicht ueber t() laufen.
+	var gate_snapshot := {
+		"system_id": "selftest",
+		"origin_m": PackedFloat64Array([0.0, 0.0, 0.0]),
+		"ships": [{"entity_id": 1, "ship_template_id": "own", "position": Vector3.ZERO, "velocity": Vector3.ZERO}],
+	}
+	var gate_objects := [
+		{"id": "selftest_gate", "name": "Test Gate", "system_id": "selftest", "kind": "stargate", "position_m_f64": PackedFloat64Array([2_000.0, 0.0, 0.0])},
+	]
+	feed("selftest", gate_snapshot, gate_objects, 1)
+	var gate_row: Dictionary = {}
+	for row in rows:
+		if str(row.get("row_id", "")) == "obj:selftest_gate":
+			gate_row = row
+	errors += _check(not gate_row.is_empty(), "6.9c: Stargate-Zeile gebaut (obj:<id>)")
+	errors += _check(str(gate_row.get("kind", "")) == "stargate", "6.9c: Stargate-Zeile kind == stargate")
+	errors += _check(
+		float(gate_row.get("dist_m", -1.0)) == 2_000.0,
+		"6.9c: Stargate-Distanz 2000 m (im 5-km-Grid)")
+	var gate_id := str(gate_row.get("row_id", "")).trim_prefix("obj:")
+	errors += _check(gate_id == "selftest_gate", "6.9c: row_id-Parsing -> Katalog-ID")
+	for lang in ["de", "en"]:
+		var table: Dictionary = LOCALES._tables.get(lang, {})
+		for key in ["hud.gate_ready", "hud.gate_far", "hud.warp.gate_out_of_range", "hud.warp.gate_weapon_timer"]:
+			errors += _check(table.has(key), "6.9c: Locale-Key %s (%s)" % [key, lang])
 	print("[OVERVIEW-SELFTEST] Fehler: %d" % errors)
 	return errors
 

@@ -112,6 +112,10 @@ const CAMERA_ORBIT_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/camera_o
 ## Strahl, Ziel-Overlay, Targeting, Asteroiden-/Wrack-Sync) —
 ## Verbatim-Extrakt.
 const SPACE_OBJECTS_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/space_objects_controller.gd")
+## v0.1.6.52 (Roadmap 6.9c): Sprungtor-Jump-Controller (Kontextmenue
+## "Springen" -> activate_stargate, Ablehnungs-Klassifizierung,
+## Statuszeile) — eigenes Modul wg. 450-Z.-Limit (Muster 6.8t).
+const STARGATE_JUMP_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/stargate_jump_controller.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -245,6 +249,10 @@ var camera_orbit_controller = null
 ## v0.1.6.49 (Roadmap 6.8t Phase 3b): Space-Objects-Controller
 ## (Bergbau-/Ziel-/Spawn-Sync) — wird in _ready erzeugt.
 var space_objects_controller = null
+## v0.1.6.52 (Roadmap 6.9c): Sprungtor-Jump-Controller (RMB "Springen" ->
+## activate_stargate + klassifizierte Ablehnungs-Statuszeile) — wird in
+## _ready erzeugt (nach dem Uebersichts-Panel, dessen Signal er nutzt).
+var _stargate_jump_controller = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -420,6 +428,14 @@ func _ready() -> void:
 	# v0.1.6.47 (Roadmap 6.8s): Warp-Ziel der Uebersicht an das zentrierte
 	# Warp-HUD reichen (Zeile "Warp zu: <Name>").
 	overview_panel.warp_requested.connect(_on_warp_requested)
+	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Jump-Controller — das Panel
+	# forwarded die Kontextmenue-Aktion "Springen" (Stargate-Zeilen im
+	# 2,5-km-Jump-Gate) an den Controller, der activate_stargate auf der
+	# Bridge aufruft und die Server-Quittung klassifiziert.
+	_stargate_jump_controller = STARGATE_JUMP_CONTROLLER_SCRIPT.new()
+	add_child(_stargate_jump_controller)
+	_stargate_jump_controller.setup(self)
+	overview_panel.jump_requested.connect(_stargate_jump_controller.request_jump)
 	# v0.1.6.25 (Roadmap 6.7): Tactical-Radar-Overlay — bewusst VOR den
 	# Brackets eingehaengt, damit die Ringe unter den Klammern liegen;
 	# Default AN (Toggle per "N"-Aktion hud_tactical, rebindingfaehig).
@@ -844,6 +860,10 @@ func _clear_ships() -> void:
 	_combat_status = ""
 	# v0.1.6.51 (Roadmap 6.9b): Weapon-Timer-Spiegel zuruecksetzen.
 	_last_fire_ticks_ms = 0
+	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Jump-Zustaende verwerfen
+	# (pending-Sprung + Ablehnungs-Statuszeile).
+	if _stargate_jump_controller != null:
+		_stargate_jump_controller.reset()
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
 	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
 	# v0.1.6.47 (6.8s): Warp-Zielzeile mitgeloescht.
@@ -1022,6 +1042,11 @@ func _on_warp_requested(target_name: String) -> void:
 ## Ein Abbruch (Ctrl+Space) endet dagegen ueber Idle-Telemetrie, nicht hier.
 func _on_warp_result(success: bool, message: String) -> void:
 	print("RageSpace: WarpResult ok=%s (%s)." % [success, message])
+	# v0.1.6.52 (Roadmap 6.9c): pending-Sprungtor-Sprung? Der Controller
+	# konsumiert die Quittung (klassifizierte Ablehnungs-Statuszeile);
+	# true = verbraucht, die generischen Warp-Zeilen unten ueberspringen.
+	if _stargate_jump_controller != null and _stargate_jump_controller.handle_warp_result(success, message):
+		return
 	# v0.1.5.5 (Prompt 5.6): nur der sichtbare Prefix kommt aus der
 	# Locale-Tabelle; `message` selbst ist ein Server-Text (Deutsch).
 	if success:
