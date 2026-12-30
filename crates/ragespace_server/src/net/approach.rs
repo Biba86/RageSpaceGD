@@ -33,6 +33,24 @@
 //! nahe am Ziel fast still“ (z. B. langsamer Drift-Start), damit der
 //! Autopilot nicht wieder wegbeschleunigt.
 //!
+//! # v0.1.6.64 (Prompt 6.64): Taumeln-Fix bei der Annäherung
+//!
+//! Drei Kopplungen gegen das 6.10-Playtest-Taumeln („Kamera
+//! taumelt beim Doppelklick-Anflug auf das Sprungtor"):
+//!
+//! 1. **Nahzone-Winkelrate-Deckel** ([`APPROACH_ROT_FREEZE_DIST_M`]):
+//!    Unterhalb deckelt die Ziel-Winkelrate auf die reale Kipp-Rate
+//!    des Ansteuerungsvektors ([`approach_desired_rate`]) — der Bug
+//!    überholt den schwenkenden Vektor nicht mehr (Vorhang-Oszillation).
+//! 2. **Bremsprofil** ([`approach_thrust_scale`]): Der Schub rampet
+//!    linear gegen die Bremsdistanz statt Vollschub bis 500 m —
+//!    sanfter Schub→Bremse-Übergang.
+//! 3. **Stabile Drehachse + Schub-Gating** bei Großwinkel: Die Achse
+//!    kommt aus einer festen Welt-Referenz statt aus dem
+//!    mitrotierenden Bug ([`approach_rotation_axis`]), und der Schub
+//!    skaliert mit der Bug-Ausrichtung (erst ausrichten, dann
+//!    beschleunigen) — deckt den Leerraum-Nachtrag (~180°-Wende) ab.
+//!
 //! # Abbruch (Kontrolle geht zurück an den Spieler)
 //!
 //! - Manuelles `FlightInput` mit `thrust != 0` ODER `rotation != 0`
@@ -46,7 +64,8 @@ use glam::{DVec3, Vec3};
 use tracing::debug;
 
 use ragespace_shared::{
-    EntityId, FlightInput, ServerMessage, ShipPhysicsState, ShipTemplate, TargetRef,
+    physics::BRAKE_STOP_SECONDS, EntityId, FlightInput, ServerMessage, ShipPhysicsState,
+    ShipTemplate, TargetRef,
 };
 
 use super::dispatch::MessageContext;
@@ -94,6 +113,32 @@ const APPROACH_ROTATION_RATE_DEG_S: f64 = 90.0;
 /// damit Bedingung 2 von [`arrival_check`] überhaupt feuern kann.
 const APPROACH_ANGLE_DEADZONE_RAD: f32 = 0.02;
 
+/// Nahzone-Distanz (m): Unterhalb dieser Distanz zum Ziel deckelt
+/// [`approach_desired_rate`] die Ziel-Winkelrate auf die reale Kipp-
+/// Rate des Ansteuerungsvektors. WHY: In Objekt-Nähe kippt der
+/// Ansteuerungsvektor `dir` mit Winkelrate ~ v_perp / dist immer
+/// schneller (flyby-artige Geometrie); folgt der Bug bedingungslos
+/// dem Stopp-Gesetz, pendelt er hinter dem schwenkenden Vektor her
+/// und die Chase-Cam folgt dem Pendel (Vorhang-Oszillation, 6.10-
+/// Befund „Kamera taumelt beim Tor-Anflug"). 1500 m = Balancing-
+/// Punkt: vor der Bremszone (~200 m Bremsdistanz bei Voll-
+/// geschwindigkeit), aber innerhalb der letzten Anflugsekunden.
+pub(super) const APPROACH_ROT_FREEZE_DIST_M: f64 = 1_500.0;
+
+/// Winkelrate-Marge (Grad/s) des Nahzone-Deckels: Cap = 2·w_dir +
+/// diese Margin. WHY: Der Bug darf dem kippenden Vektor mit kleiner
+/// Reserve folgen, ohne ihn zu überholen — Überholen ist die
+/// Pendel-Quelle.
+const APPROACH_ROT_FREEZE_MARGIN_DEG_S: f64 = 1.0;
+
+/// Großwinkel-Schwelle (Grad): Ab hier leitet [`approach_rotation_axis`]
+/// die Drehachse aus einer festen Welt-Referenz ab statt aus
+/// `forward × dir`. WHY: ~150° ist der Bereich, in dem `forward × dir`
+/// fast entartet und die bisherige Hilfsachsen-Wahl (Y/X je
+/// `forward.y`) während der Wende diskontinuierlich springt (6.10-
+/// Nachtrag: Leerraum-Taumeln bei ~180°-Wende).
+pub(super) const APPROACH_STABLE_AXIS_ANGLE_DEG: f32 = 150.0;
+
 /// Zustand des Anflug-Autopiloten pro Client: die (feste) Zielposition
 /// in f64-Metern. WHY fest: Der Anflug nutzt [`resolve_warp_aim`] —
 /// dieselbe Ziel-Auflösung wie der Warp (Entity-Position zum
@@ -130,9 +175,10 @@ pub(super) fn arrival_check(distance_m: f64, rel_speed_mps: f32, angle_rad: f32)
         && angle_rad <= APPROACH_ARRIVAL_ANGLE_DEG.to_radians()
 }
 
-/// Ein Autopilot-Tick: Rotationsregelung (Stopp-Gesetz <= 90°/s) +
-/// Schub [`APPROACH_THROTTLE_FRAC`] in Zielrichtung; danach
-/// Ankunftsprüfung.
+/// Ein Autopilot-Tick: Rotationsregelung (Stopp-Gesetz <= 90°/s,
+/// v0.1.6.64: Nahzone-Deckel gegen die Ziel-Winkelrate) + Schub in
+/// Zielrichtung skaliert nach Bremsprofil und Bug-Ausrichtung
+/// (v0.1.6.64, [`approach_thrust_scale`]); danach Ankunftsprüfung.
 ///
 /// `state.velocity.length()` ist hier die „Relativgeschwindigkeit“:
 /// Das Ziel ist ein fester Zielpunkt (siehe [`Approach`]), die
@@ -160,60 +206,56 @@ pub(super) fn approach_step(
         return ApproachStep::Arrived;
     }
 
-    let rotation = approach_rotation_input(state, dir, template, dt);
-    // Schub: 75 % des Bereichs in WELTRAUM-Richtung Ziel. Die Physik
-    // rechnet `rotation * (thrust * max_thrust)` (siehe
-    // `step_ship_physics`), daher muss der Input in Schiffs-LOKAL
-    // vorliegen: `conjugate * dir` (bei Einheits-Quaternionen:
+    // v0.1.6.64: Kipp-Rate des Ansteuerungsvektors (Nahzone-Deckel,
+    // siehe [`approach_desired_rate`]): v_perp ist der
+    // Geschwindigkeitsanteil SENKRECHT zu dir; Winkelrate = |v_perp|
+    // / Distanz. Die Distanz ist hier strikt > [`APPROACH_STOP_DISTANCE_M`]
+    // (sonst wäre oben bereits `Arrived` zurückgegeben worden).
+    let v_perp = state.velocity - dir * state.velocity.dot(dir);
+    let dir_rate_rad_s = v_perp.length() / (distance_m as f32);
+    let rotation = approach_rotation_input(state, dir, template, dt, distance_m, dir_rate_rad_s);
+    // Schub (v0.1.6.64): [`approach_thrust_scale`] (Bremsprofil ×
+    // Schub-Gating × [`APPROACH_THROTTLE_FRAC`]) in WELTRAUM-Richtung
+    // Ziel. Die Physik rechnet `rotation * (thrust * max_thrust)`
+    // (siehe `step_ship_physics`), daher muss der Input in Schiffs-
+    // LOKAL vorliegen: `conjugate * dir` (bei Einheits-Quaternionen:
     // conjugate = inverse). Die per-Achse-Clamp der Physik (±1) ist
-    // hier ein No-op (Komponenten <= 0.75).
-    let local_thrust = state.rotation.conjugate() * dir * APPROACH_THROTTLE_FRAC;
+    // hier ein No-op (Skalar <= 0.75).
+    let thrust_scale =
+        approach_thrust_scale(distance_m, state.velocity.length(), angle_rad, template);
+    let local_thrust = state.rotation.conjugate() * dir * thrust_scale;
     ApproachStep::Flying(FlightInput {
         thrust: local_thrust,
         rotation,
     })
 }
 
-/// Rotationsregelung: Stopp-Gesetz `omega_des = min(sqrt(2·A·angle),
-/// 90°/s)` mit Feedforward gegen die aktuelle Winkelgeschwindigkeit.
-/// WHY: Der Bug beschleunigt in Zielrichtung und bremst exakt auf Ziel
-/// aus (kein Überschwinger); der Feedforward-Term dämpft Rest-
-/// Winkelgeschwindigkeit, sobald die Totzone erreicht ist.
+/// Rotationsregelung: Ziel-Winkelrate aus [`approach_desired_rate`]
+/// (Stopp-Gesetz <= 90°/s, v0.1.6.64 Nahzone-Deckel) über die
+/// Drehachse aus [`approach_rotation_axis`], mit Feedforward gegen
+/// die aktuelle Winkelgeschwindigkeit. WHY Feedforward: Der Input
+/// gleicht den Winkelgeschwindigkeits-Fehler innerhalb eines Ticks
+/// aus (omega_err / (A·dt)); der Bug beschleunigt in Zielrichtung
+/// und bremst exakt auf Ziel aus (kein Überschwinger); in der
+/// Totzone dampft nur der Feedforward-Term die Rest-Winkel-
+/// geschwindigkeit.
 fn approach_rotation_input(
     state: &ShipPhysicsState,
     dir: Vec3,
     template: &ShipTemplate,
     dt: f32,
+    distance_m: f64,
+    dir_rate_rad_s: f32,
 ) -> Vec3 {
     let forward = state.rotation * Vec3::NEG_Z;
     let angle = forward.dot(dir).clamp(-1.0, 1.0).acos();
     let accel = template.angular_accel_rad_s2;
-    let max_rate = (APPROACH_ROTATION_RATE_DEG_S as f32).to_radians();
 
-    // Ziel-Winkelgeschwindigkeit: 0 in der Totzone (nur Dämpfung
-    // bleibt übrig), sonst Stopp-Gesetz gedeckelt auf 90°/s.
-    let desired_rate = if angle <= APPROACH_ANGLE_DEADZONE_RAD {
-        0.0
-    } else {
-        (2.0 * accel * angle).sqrt().min(max_rate)
-    };
-
+    let desired_rate = approach_desired_rate(angle, accel, dir_rate_rad_s, distance_m);
     let desired_w = if desired_rate <= 0.0 {
         Vec3::ZERO
     } else {
-        let mut axis = forward.cross(dir);
-        if axis.length_squared() < 1e-8 {
-            // Ziel fast direkt hinter dem Bug (Winkel ≈ π): Die Drehachse
-            // ist nicht definiert — eine beliebige lotrechte Hilfsachse
-            // wählen (deterministisch, wie im Warp-Align).
-            let helper = if forward.y.abs() < 0.9 {
-                Vec3::Y
-            } else {
-                Vec3::X
-            };
-            axis = forward.cross(helper);
-        }
-        axis.normalize() * desired_rate
+        approach_rotation_axis(forward, dir, angle) * desired_rate
     };
 
     // Feedforward: Der Input gleicht den Winkelgeschwindigkeits-Fehler
@@ -221,6 +263,106 @@ fn approach_rotation_input(
     // Drehmoment.
     let err = desired_w - state.angular_velocity;
     (err / (accel * dt)).min(Vec3::ONE).max(Vec3::NEG_ONE)
+}
+
+/// v0.1.6.64 (Prompt 6.64): Ziel-Winkelrate des Autopiloten (rad/s).
+///
+/// Unverändert zu 6.60/6.62: 0 in der Totzone
+/// ([`APPROACH_ANGLE_DEADZONE_RAD`]), sonst Stopp-Gesetz
+/// `sqrt(2·A·angle)` gedeckelt auf 90°/s. **Zusätzlich** greift in
+/// der Nahzone (Distanz < [`APPROACH_ROT_FREEZE_DIST_M`]) der Deckel
+/// `2·w_dir + 1°/s` (mit `w_dir = dir_rate_rad_s`): Unterhalb der
+/// Nahzone darf der Bug NICHT länger kippen als der Ansteuerungs-
+/// vektor selbst — Überholen ist die Pendel-Quelle der Vorhang-
+/// Oszillation (6.10-Befund); die Margin lässt den Bug dem Vektor
+/// mit Reserve folgen.
+pub(super) fn approach_desired_rate(
+    angle_rad: f32,
+    accel_rad_s2: f32,
+    dir_rate_rad_s: f32,
+    distance_m: f64,
+) -> f32 {
+    if angle_rad <= APPROACH_ANGLE_DEADZONE_RAD {
+        return 0.0;
+    }
+    let max_rate = (APPROACH_ROTATION_RATE_DEG_S as f32).to_radians();
+    let stop_law = (2.0 * accel_rad_s2 * angle_rad).sqrt().min(max_rate);
+    if distance_m < APPROACH_ROT_FREEZE_DIST_M {
+        let cap = dir_rate_rad_s * 2.0 + (APPROACH_ROT_FREEZE_MARGIN_DEG_S as f32).to_radians();
+        stop_law.min(cap)
+    } else {
+        stop_law
+    }
+}
+
+/// v0.1.6.64 (Prompt 6.64): Drehachse (Einheitsvektor) für die
+/// Bug-Ausrichtung zum Ziel.
+///
+/// Normalwinkel (<= [`APPROACH_STABLE_AXIS_ANGLE_DEG`]) und nicht-
+/// degeneriert: `forward × dir` (unverändert zu 6.60/6.62 — der Bug
+/// folgt dem kürzesten Weg).
+///
+/// Degeneriert (Winkel ≈ π) ODER Großwinkel: Die Achse wird aus
+/// `dir` + FESTER Welt-Referenz abgeleitet — `dir × UP` (Y),
+/// Fallback `dir × X` wenn `dir` fast vertikal ist (`|dir.y| > 0.99`).
+/// WHY: `forward` rotiert während der Wende mit; die bisherige
+/// Hilfsachsen-Wahl (Y/X je `forward.y < 0.9`) sprang beim
+/// Überschreiten der Schwelle diskontinuierlich, das Feedforward
+/// sättigte auf ±1 → das Schiff stolperte bei der Wende (6.10-
+/// Nachtrag: Leerraum-Klick ~180°). Da das Ziel ein Fixpunkt ist,
+/// bleibt `dir` (und damit die Achse) konstant. WHY Vorzeichen: Bei
+/// ≈ π sind beide Drehsinne gleichwertig; die feste Regel wechselt
+/// NIE pro Tick (kein Oszillieren der Wendrichtung).
+pub(super) fn approach_rotation_axis(forward: Vec3, dir: Vec3, angle_rad: f32) -> Vec3 {
+    let cross = forward.cross(dir);
+    let degenerate = cross.length_squared() < 1e-8;
+    if !degenerate && angle_rad <= APPROACH_STABLE_AXIS_ANGLE_DEG.to_radians() {
+        return cross.normalize();
+    }
+    if dir.y.abs() > 0.99 {
+        dir.cross(Vec3::X).normalize()
+    } else {
+        dir.cross(Vec3::Y).normalize()
+    }
+}
+
+/// v0.1.6.64 (Prompt 6.64): Schub-Skalierung (Faktor, multiplikativ
+/// mit [`APPROACH_THROTTLE_FRAC`]) aus **Bremsprofil** und **Schub-
+/// Gating**.
+///
+/// Bremsprofil: Bremsdistanz `brake_dist = v² / (2·a_brake)` mit
+/// `a_brake = inertia_damping · max_speed / BRAKE_STOP_SECONDS` —
+/// dieselbe Formel wie der explizite Physik-Bremszustand (siehe
+/// `step_ship_physics` Schritt 4; [`BRAKE_STOP_SECONDS`] ist der
+/// exportierte Physik-Konstanten-Bezug, physics.rs bleibt
+/// unverändert). Der Schub rampet linear mit `dist / brake_dist` auf
+/// 0, sobald die Bremsdistanz erreicht ist (vorher: Vollschub bis
+/// 500 m, dann harte Schub→Bremse-Umstellung in
+/// Vollgeschwindigkeit — das Taumeln-Moment, 6.10-Befund).
+///
+/// Schub-Gating: `(1 − angle/π)` skaliert den Schub nach der Bug-
+/// ausrichtung — das Schiff richtet sich ERST aus und beschleu-
+/// nigert dann (Original-Wunsch „align then throttle"); verhindert
+/// das Wegfegen der velocity-ausgerichteten Chase-Cam bei
+/// Großdrehungen (6.10-Nachtrag).
+pub(super) fn approach_thrust_scale(
+    distance_m: f64,
+    speed_mps: f32,
+    angle_rad: f32,
+    template: &ShipTemplate,
+) -> f32 {
+    let brake_decel = template.inertia_damping * template.max_speed_m_s / BRAKE_STOP_SECONDS;
+    let brake_dist_m = f64::from(speed_mps * speed_mps) / (2.0 * f64::from(brake_decel));
+    // v ≈ 0 => brake_dist ≈ 0 => kein Bremsbedarf, voller Schub.
+    let brake_scale = if brake_dist_m <= f64::EPSILON {
+        1.0
+    } else {
+        // Dimensionsloses Verhältnis: f64→f32 wandelt safe (clamp
+        // auf [0, 1] schließt Inf/NaN aus).
+        ((distance_m / brake_dist_m).clamp(0.0, 1.0)) as f32
+    };
+    let align_scale = (1.0 - angle_rad / std::f32::consts::PI).clamp(0.0, 1.0);
+    brake_scale * align_scale * APPROACH_THROTTLE_FRAC
 }
 
 /// v0.1.6.60 (Prompt 6.60): `AlignToCommand { approach: true }` —

@@ -317,8 +317,10 @@ mod tests {
     // v0.1.6.60 (Prompt 6.60): Anflug-Autopilot (net/approach.rs) —
     // explizite Importe; die Namen stehen nicht in `mod.rs`-Scope.
     use super::approach::{
-        approach_step, arrival_check, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
-        APPROACH_STOP_DISTANCE_M, APPROACH_THROTTLE_FRAC,
+        approach_desired_rate, approach_rotation_axis, approach_step, approach_thrust_scale,
+        arrival_check, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
+        APPROACH_ROT_FREEZE_DIST_M, APPROACH_STABLE_AXIS_ANGLE_DEG, APPROACH_STOP_DISTANCE_M,
+        APPROACH_THROTTLE_FRAC,
     };
     use super::dispatch::{handle_raw_message, world_positions, MessageContext};
     use super::snapshot::step_all_ship_physics;
@@ -329,12 +331,15 @@ mod tests {
     use super::*;
     // Welt-Koordinaten (Vec3) für den Effective-Masse-Physik-Test (4.1)
     // und die Sprungtor-Determinismus-Tests (6.9a, DVec3).
-    use glam::{DVec3, Vec3};
+    use glam::{DVec3, Quat, Vec3};
     // v0.1.6.57 (net/-Zerlegung): Explizite Importe für Namen, die nach
     // der Zerlegung nicht mehr in `mod.rs`-Scope stehen (vorher via
     // `use super::*` aus `net.rs` sichtbar) — gleiches Muster wie die
     // `combat/mod.rs`-Tests.
-    use ragespace_shared::{encode, ClientMessage, FlightInput, ShipPhysicsState, TargetRef};
+    use ragespace_shared::{
+        encode, physics::BRAKE_STOP_SECONDS, ClientMessage, FlightInput, ShipPhysicsState,
+        TargetRef,
+    };
     use renet::RenetServer;
     use std::net::UdpSocket;
     // v0.1.6.50 (Roadmap 6.9a): Sprungtor-Ziel-Auflösungs-Helfer aus
@@ -1041,7 +1046,9 @@ mod tests {
 
     /// Der Autopilot-Schub zeigt in WELTRAUM-Richtung Ziel und beträgt
     /// genau `APPROACH_THROTTLE_FRAC` des Schub-Bereichs (die Physik
-    /// rechnet `rotation * (thrust * max_thrust)`).
+    /// rechnet `rotation * (thrust * max_thrust)`) — gedämpft nach
+    /// Bremsprofil (No-op bei stehendem Schiff) und Schub-Gating
+    /// (180°-Fall: Faktor 0, v0.1.6.64).
     #[test]
     fn approach_step_schub_zeigt_zum_ziel_mit_throttle_frac() {
         let template = test_ship_template();
@@ -1064,20 +1071,26 @@ mod tests {
         );
 
         // 180°-Fall (Ziel direkt hinter dem Bug): Die Drehachse ist
-        // nicht definiert -> lotrechte Hilfsachse; volles Drehmoment
+        // nicht definiert -> v0.1.6.64: stabile Welt-Referenzachse
+        // (dir × UP, NICHT mehr aus `forward`); volles Drehmoment
         // (frigate_01: A = 1.5 rad/s² -> Stopp-Gesetz 1.57 rad/s,
-        // Feedforward-Clamp greift), Schub weiter zum Ziel (+Z).
+        // Feedforward-Clamp greift). Der Schub ist gegated
+        // (v0.1.6.64: Gating-Faktor 1 − angle/π = 0 bei ~180°) —
+        // das Schiff richtet sich erst aus, dann beschleunigt es.
         let ApproachStep::Flying(input) =
             approach_step(&state, DVec3::new(0.0, 0.0, 10_000.0), &template, dt)
         else {
-            panic!("180°-Fall muss rotieren + schubsen");
+            panic!("180°-Fall muss rotieren (Schub ist wg. Gating 0)");
         };
         assert!(
             input.rotation.length() > 0.9,
             "180°-Fall: volles Drehmoment erwartet"
         );
-        let expected = Vec3::new(0.0, 0.0, APPROACH_THROTTLE_FRAC);
-        assert!((input.thrust - expected).length() < 1e-6);
+        assert!(
+            input.thrust.length() < 1e-6,
+            "180°-Fall: Schub-Gating => kein Schub: {:?}",
+            input.thrust
+        );
     }
 
     /// `AlignToCommand { approach: true }` registriert den Autopiloten —
@@ -1312,6 +1325,152 @@ mod tests {
             approach_step(&state, DVec3::new(0.0, 0.0, -900.0), &template, 1.0 / 30.0),
             ApproachStep::Arrived
         ));
+    }
+
+    /// v0.1.6.64 (Prompt 6.64): Nahzone-Winkelrate-Deckel — unterhalb
+    /// [`APPROACH_ROT_FREEZE_DIST_M`] darf die Ziel-Winkelrate die
+    /// reale Kipp-Rate des Ansteuerungsvektors nicht überholen
+    /// (Vorhang-Oszillation-Fix): `desired_rate <= 2·w_dir + 1°/s`.
+    /// Oberhalb der Nahzone bleibt das Stopp-Gesetz unverändert zu
+    /// 6.60/6.62; die Totzone bleibt unangetastet.
+    #[test]
+    fn nahzone_deckt_ziel_winkelrate() {
+        let template = test_ship_template();
+        let accel = template.angular_accel_rad_s2; // frigate_01: 1.5 rad/s²
+        let angle = 10.0_f32.to_radians(); // > Deadzone (0.02 rad)
+        let dir_rate = 0.1_f32; // Querflug 100 m/s bei 1000 m => 0.1 rad/s
+                                // Nahzone (1000 m < 1500 m): Deckel = 2·0.1 + 1°/s ≈ 0.217 rad/s.
+        let near =
+            approach_desired_rate(angle, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M - 500.0);
+        let cap = 2.0 * dir_rate + 1.0_f32.to_radians();
+        assert!(
+            near <= cap + 1e-6,
+            "Nahzone-Deckel verletzt: {near} > {cap}"
+        );
+        // Fernzone (2000 m >= 1500 m): Stopp-Gesetz sqrt(2·1.5·0.1745)
+        // ≈ 0.724 rad/s — unverändert zu 6.60/6.62.
+        let far = approach_desired_rate(angle, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M + 500.0);
+        assert!(
+            far > 0.7,
+            "Fernzone: Stopp-Gesetz muss unverändert sein: {far}"
+        );
+        assert!(near < far, "Der Nahzone-Deckel muss greifen");
+        // Stillstand quer (w_dir = 0): Deckel = 1°/s — der Bug friert.
+        let quiet = approach_desired_rate(angle, accel, 0.0, APPROACH_ROT_FREEZE_DIST_M - 500.0);
+        assert!(
+            quiet <= 1.0_f32.to_radians() + 1e-6,
+            "w_dir = 0 => Deckel 1°/s: {quiet}"
+        );
+        // Totzone unverändert: desired_rate = 0 (nur Dämpfung bleibt).
+        assert_eq!(
+            approach_desired_rate(0.01, accel, dir_rate, APPROACH_ROT_FREEZE_DIST_M - 500.0),
+            0.0
+        );
+    }
+
+    /// v0.1.6.64 (Prompt 6.64): Bremsprofil — der Schub rampet linear
+    /// gegen die Bremsdistanz `v² / (2·a_brake)` (a_brake wie der
+    /// Physik-Bremszustand), statt bis 500 m Vollschub zu geben:
+    /// dist gross -> volle FRAC; dist = brake_dist/2 -> halbe FRAC;
+    /// dist >= 2·brake_dist -> volle FRAC.
+    #[test]
+    fn bremsprofil_rampet_schub_gegen_bremsdistanz() {
+        let template = test_ship_template();
+        let speed = 170.0_f32;
+        // a_brake = 0.85 · 250 / 2.5 = 85 m/s² (physics.rs-Formel);
+        // brake_dist = 170² / (2·85) = 170 m.
+        let a_brake =
+            f64::from(template.inertia_damping * template.max_speed_m_s / BRAKE_STOP_SECONDS);
+        let brake_dist = f64::from(speed * speed) / (2.0 * a_brake);
+        assert!((brake_dist - 170.0).abs() < 0.01, "Fixture: {brake_dist}");
+        // Angleichung isoliert: angle = 0 => Gating-Faktor 1.
+        let full = approach_thrust_scale(10_000.0, speed, 0.0, &template);
+        assert!(
+            (full - APPROACH_THROTTLE_FRAC).abs() < 1e-6,
+            "dist gross -> volle FRAC: {full}"
+        );
+        let half = approach_thrust_scale(brake_dist / 2.0, speed, 0.0, &template);
+        assert!(
+            (half - APPROACH_THROTTLE_FRAC / 2.0).abs() < 1e-3,
+            "dist = brake_dist/2 -> halbe FRAC: {half}"
+        );
+        let double = approach_thrust_scale(brake_dist * 2.0, speed, 0.0, &template);
+        assert!(
+            (double - APPROACH_THROTTLE_FRAC).abs() < 1e-6,
+            "dist >= 2·brake_dist -> volle FRAC: {double}"
+        );
+        // Stillstand: brake_dist = 0 => kein Bremsbedarf, volle FRAC.
+        let stopped = approach_thrust_scale(10_000.0, 0.0, 0.0, &template);
+        assert!((stopped - APPROACH_THROTTLE_FRAC).abs() < 1e-6);
+    }
+
+    /// v0.1.6.64 (Prompt 6.64): Stabile Drehachse bei der
+    /// Großwinkel-Wende (6.10-Nachtrag: Leerraum-Klick aus der auf-
+    /// das-Tor-ausgerichteten Position, Ziel ~180° HINTER dem
+    /// Schiff). Während `forward` die Wende rotiert, leitet die
+    /// Achse aus der festen Welt-Referenz `dir × UP` ab — sie darf
+    /// NICHT diskontinuierlich springen (alter Code:
+    /// Hilfsachsen-Y/X-Sprung beim Überschreiten der `forward.y`-
+    /// Schwelle 0.9). Normalwinkel bleiben unverändert `forward × dir`.
+    #[test]
+    fn drehabse_stabil_bei_grosswender_wende() {
+        // Ziel in +Z; Bug startet exakt entgegen (Winkel π,
+        // Anflugwinkel ~180°).
+        let dir = Vec3::Z;
+        let forward0 = Vec3::NEG_Z;
+        let first = approach_rotation_axis(forward0, dir, std::f32::consts::PI);
+        assert!(
+            (first.length() - 1.0).abs() < 1e-6,
+            "Achse muss normiert sein"
+        );
+        // Wende in kleinen Schritten um Y: forward rotiert auf die
+        // Zielrichtung zu; der Winkel bleibt > 150° (stabiler Zweig).
+        for step in 1..=5 {
+            let t = step as f32 * 5.0_f32.to_radians();
+            let forward = Quat::from_axis_angle(Vec3::Y, t) * forward0;
+            let angle = forward.dot(dir).clamp(-1.0, 1.0).acos();
+            assert!(
+                angle > APPROACH_STABLE_AXIS_ANGLE_DEG.to_radians(),
+                "Fixture muss im Großwinkel-Bereich bleiben (Schritt {step})"
+            );
+            let axis = approach_rotation_axis(forward, dir, angle);
+            assert!(
+                axis.dot(first) > 0.999,
+                "Drehachse darf bei der Wende nicht springen (Schritt {step}): {axis} vs {first}"
+            );
+        }
+        // Normalwinkel (30°): unverändert `forward × dir` (kürzester Weg).
+        let forward30 = Vec3::new(0.5, 0.0, 0.866_025_4).normalize();
+        let axis30 = approach_rotation_axis(forward30, dir, 30.0_f32.to_radians());
+        let expected30 = forward30.cross(dir).normalize();
+        assert!(
+            (axis30 - expected30).length() < 1e-6,
+            "Normalwinkel: Achse muss forward × dir bleiben: {axis30}"
+        );
+    }
+
+    /// v0.1.6.64 (Prompt 6.64): Schub-Gating skaliert den Schub mit
+    /// der Bug-Ausrichtung (erst ausrichten, dann beschleunigen):
+    /// angle ~0 -> ~volle FRAC; angle ~π/2 -> ~halbe FRAC; angle ~π
+    /// -> ~0 — das Schiff beschleunigt nicht mehr während der Wende
+    /// (die velocity-ausgerichtete Chase-Cam pendelt nicht mehr mit).
+    #[test]
+    fn schub_gating_skaliert_mit_winkel() {
+        let template = test_ship_template();
+        // Bremsprofil isoliert: speed = 0 => brake_dist = 0 => Faktor 1.
+        let dist = 10_000.0;
+        let aligned = approach_thrust_scale(dist, 0.0, 0.0, &template);
+        assert!(
+            (aligned - APPROACH_THROTTLE_FRAC).abs() < 1e-6,
+            "angle ~0 -> volle FRAC: {aligned}"
+        );
+        let quarter = approach_thrust_scale(dist, 0.0, std::f32::consts::FRAC_PI_2, &template);
+        assert!(
+            (quarter - APPROACH_THROTTLE_FRAC / 2.0).abs() < 1e-6,
+            "angle ~π/2 -> halbe FRAC: {quarter}"
+        );
+        let behind = approach_thrust_scale(dist, 0.0, std::f32::consts::PI, &template);
+        assert!(behind.abs() < 1e-6, "angle ~π -> kein Schub: {behind}");
     }
 
     /// v0.1.6.59 (Prompt 6.59): Das per-Kommando-Flag `instant` springt
