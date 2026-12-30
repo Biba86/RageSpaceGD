@@ -1,0 +1,54 @@
+# Prompt v0.1.6.56 — 6.9e-Fix: HUD-Stacking links oben (Info OBEN, Sensoren DARUNTER)
+
+## Kontext
+6.9e (v0.1.6.55, Commit 74edd66) hat die Ueberlappung bewusst als
+manuelle Pruefungoffen gelassen: System-Info-Panel (system_info_hud.gd,
+CanvasLayer 12) und ZIELSENSOREN-Panel (cockpit_sensors.gd) teilen
+denselben Top-Left-Anker (24/24 px) — Info-Box Hoehe 120 px
+(offset_bottom = 24 + 120, Zeile ~117), Sensors-Panel 24–268 (Zeilen
+~50–53). User-Entscheidung: **Option (a)** — EVE-Layout: System-Info
+ganz oben, ZIELSENSOREN darunter gestapelt.
+
+## Auftrag (client-only, mini — ein Commit)
+1. godot/scripts/system_info_hud.gd: Anker UNVERAENDERT lassen
+   (offset_top = MARGIN_PX = 24, oben bleibt wie).
+2. godot/scripts/cockpit_sensors.gd: Das Sensors-Panel unter die
+   System-Info schieben. Nicht hart 24+120=144 hardcoden, sondern
+   DYNAMISCH: Neue oeffentliche Methode (z. B.
+   `info_panel_bottom_y() -> float`) in system_info_hud.gd, die die
+   TATSAECHLICHEUnterseite der Info-Box liefert (offset_bottom nach
+   Layout, plus kleiner GAP ~8 px); cockpit_sensors.gd setzt
+   panel.offset_top/offset_bottom = info_bottom + GAP bzw.
+   + (268 - 24) Hoehte erhalten.
+   Fallback wenn kein Info-Context vorhanden (altes .so / Panel nicht
+   verdrahtet): bisheriger 24-px-Anker (has_method-Guard, wie 6.9e).
+3. CanvasLayer-Reihenfolge: Info liegt auf Layer 12 ueber den
+   Sensors — nach dem Stacking ueberlappen sie nicht mehr; Layer
+   unveraendert lassen, es sei denn der Stacking-Test zeigt einen
+   Graben-Fall (dann minimal nachziehen und im Bericht begruenden).
+4. Selbsttest (RAGESPACE_SYSINFO_SELFTEST erweitern, falls im
+   Selbsttest-Kontext): Assert dass sensors.offset_top >
+   info_box.offset_bottom (Stacking-Ordnung) — wo die Harness-Zeit
+   das Panel Baut; sonst weglassen und Begruenden im Bericht.
+
+## Bewusst KEINE Aenderungen
+- Kein Wire/Server/Protokoll (PROTOCOL_ID bleibt 6), keine Logik in
+  system_info_hud (nur Layout-Methode), keine Locale-Aenderung,
+  cockpit_sensors-Feed/Rendering unveraendert.
+
+## Verifikation (4-Takt, vollstaendig)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 279/279/17 Suiten haelt exakt).
+2. cargo build --workspace && ./scripts/check_gdextension.sh.
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: im Rohlog + RAGESPACE_SYSINFO_SELFTEST=1 -> Fehler: 0.
+4. VERSION.md Top-Entry ## v0.1.6.56; ROADMAP 6.9e-Zeile um
+   "(Stacking-Fix v0.1.6.56)" ergaenzen (6.9e bleibt [x]); Workflow-
+   Notiz (Z. ~311) ergaenzen.
+
+## Restriktionen
+- system_info_hud.gd bleibt < 200 Z.; cockpit_sensors.gd < 300 Z.
+- Kein .unwrap()/.expect() in Produktionspfaden.
+- Abschlussbericht: Commit-Hash, Zeilenbilanz, Testzahl, Gate-Exits,
+  Fenster-Lauf-Check (Stacking optisch) als offene manuelle Pruefung.
