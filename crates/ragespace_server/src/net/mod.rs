@@ -113,7 +113,12 @@
 //! Verhaltenswechsel; alle öffentlichen Pfade (`crate::net::…`)
 //! bleiben über Re-Exports unverändert. Die Warp-Runtime liegt in
 //! `crate::warp_runtime` und ist von der Zerlegung nicht berührt.
+//!
+//! v0.1.6.60 (Prompt 6.60): NEU `approach` — serverautoritativer
+//! Anflug-Autopilot hinter `AlignToCommand { approach: true }`
+//! (Doppelklick im Übersichts-Panel: sichtbarer Anflug statt Sprung).
 
+mod approach;
 mod dispatch;
 mod hangar;
 mod runner;
@@ -309,6 +314,12 @@ mod tests {
     // persistence — verteilte Test-Blöcke würden geteilte Helfer
     // (`test_catalog` & Co.) zu Test-Reexporten zwingen (wie
     // `combat::test_support`), ohne Cohesions-Gewinn.
+    // v0.1.6.60 (Prompt 6.60): Anflug-Autopilot (net/approach.rs) —
+    // explizite Importe; die Namen stehen nicht in `mod.rs`-Scope.
+    use super::approach::{
+        approach_step, arrival_check, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
+        APPROACH_STOP_DISTANCE_M, APPROACH_THROTTLE_FRAC,
+    };
     use super::dispatch::{handle_raw_message, world_positions, MessageContext};
     use super::snapshot::step_all_ship_physics;
     use super::stargate::STARGATE_DROPOUT_DISTANCE_M;
@@ -584,6 +595,8 @@ mod tests {
         world_store: SharedStore,
         /// v0.1.6.27 (Prompt 6.8b): Warp-Runtime-Registry (pro Client).
         warp_runtimes: HashMap<u64, WarpRuntime>,
+        /// v0.1.6.60 (Prompt 6.60): Anflug-Autopilot-Registry (pro Client).
+        approaches: HashMap<u64, Approach>,
         /// v0.1.6.27 (Prompt 6.8b): Aktiver Warp-Modus des Harness.
         warp_mode: WarpMode,
         /// v0.1.6.50 (Roadmap 6.9a): Server-Tick-Zähler des Harness —
@@ -615,6 +628,8 @@ mod tests {
                 // v0.1.6.27 (Prompt 6.8b): Leere Runtime-Registry; Modus
                 // Default `Timed` (Produktions-Default seit v0.1.6.27).
                 warp_runtimes: HashMap::new(),
+                // v0.1.6.60 (Prompt 6.60): Leere Anflug-Registry.
+                approaches: HashMap::new(),
                 warp_mode: WarpMode::Timed,
                 // v0.1.6.50: fester Tick-Zähler (Drop-out-Seed-Basis).
                 tick: 0,
@@ -650,6 +665,8 @@ mod tests {
                 ship_states: &mut self.ship_states,
                 // v0.1.6.27 (Prompt 6.8b): Warp-Runtime-Registry + Modus.
                 warp_runtimes: &mut self.warp_runtimes,
+                // v0.1.6.60 (Prompt 6.60): Anflug-Autopilot-Registry.
+                approaches: &mut self.approaches,
                 warp_mode: self.warp_mode,
                 // v0.1.6.50: Tick-Zähler (Drop-out-Seed-Basis).
                 tick: self.tick,
@@ -925,6 +942,7 @@ mod tests {
         let mut rig = WarpRig::new();
         rig.send(&ClientMessage::AlignToCommand {
             target: TargetRef::Object("sol_alpha_p1".into()),
+            approach: false,
         });
         assert_eq!(
             rig.warp_runtimes.get(&7).map(WarpRuntime::phase),
@@ -988,9 +1006,208 @@ mod tests {
         // AlignToCommand im Instant-Modus: Ablehnung, Position bleibt.
         rig.send(&ClientMessage::AlignToCommand {
             target: TargetRef::Entity(8),
+            approach: false,
         });
         assert!(rig.warp_runtimes.is_empty());
         assert_eq!(rig.ship_states[&7].position, position);
+    }
+
+    /// v0.1.6.60 (Prompt 6.60): `arrival_check` ist die pure
+    /// Ankunfts-Funktion — Bedingung 1 (Distanz <= 500 m) zählt allein;
+    /// Bedingung 2 (<= 2500 m UND <= 0.5 m/s UND <= 5°) ist die
+    /// konkave Alternative.
+    #[test]
+    fn arrival_check_pure_arrivalsbedingungen() {
+        // Bedingung 1: Distanz <= 500 m — unabhängig von Speed/Winkel.
+        assert!(arrival_check(
+            APPROACH_STOP_DISTANCE_M,
+            0.0,
+            std::f32::consts::PI
+        ));
+        assert!(arrival_check(APPROACH_STOP_DISTANCE_M - 0.1, 99.0, 3.0));
+        // Bedingung 2: genau an den Schwellen — noch Ankunfts-Form.
+        let max_angle = APPROACH_ARRIVAL_ANGLE_DEG.to_radians();
+        assert!(arrival_check(2500.0, 0.5, max_angle));
+        // Jede Bedingung verletzt -> keine Ankunft.
+        assert!(!arrival_check(2500.1, 0.0, 0.0));
+        assert!(!arrival_check(1000.0, 0.51, 0.0));
+        assert!(!arrival_check(1000.0, 0.0, max_angle + 0.01));
+        // Jenseits von 2500 m zählt nur Bedingung 1.
+        assert!(!arrival_check(2501.0, 0.0, 0.0));
+    }
+
+    /// Der Autopilot-Schub zeigt in WELTRAUM-Richtung Ziel und beträgt
+    /// genau 50 % des Schub-Bereichs (die Physik rechnet
+    /// `rotation * (thrust * max_thrust)`).
+    #[test]
+    fn approach_step_schub_zeigt_zum_ziel_mit_50_prozent() {
+        let template = test_ship_template();
+        let dt = 1.0 / 30.0;
+        // Schiff im Urspung (Identität: Bug zeigt nach -Z), Ziel 10 km
+        // entfernt in -Z-Richtung — der Bug zeigt bereits zum Ziel.
+        let mut state = ShipPhysicsState::new();
+        state.position = DVec3::ZERO;
+        let ApproachStep::Flying(input) =
+            approach_step(&state, DVec3::new(0.0, 0.0, -10_000.0), &template, dt)
+        else {
+            panic!("Ziel 10 km entfernt — der Anflug muss laufen");
+        };
+        // Identitäts-Rotation: lokal == welt. Schub = 50 % nach -Z.
+        let expected = Vec3::new(0.0, 0.0, -APPROACH_THROTTLE_FRAC);
+        assert!(
+            (input.thrust - expected).length() < 1e-6,
+            "Schub muss 50 % in Zielrichtung sein: {:?}",
+            input.thrust
+        );
+
+        // 180°-Fall (Ziel direkt hinter dem Bug): Die Drehachse ist
+        // nicht definiert -> lotrechte Hilfsachse; volles Drehmoment
+        // (frigate_01: A = 1.5 rad/s² -> Stopp-Gesetz 1.57 rad/s,
+        // Feedforward-Clamp greift), Schub weiter zum Ziel (+Z).
+        let ApproachStep::Flying(input) =
+            approach_step(&state, DVec3::new(0.0, 0.0, 10_000.0), &template, dt)
+        else {
+            panic!("180°-Fall muss rotieren + schubsen");
+        };
+        assert!(
+            input.rotation.length() > 0.9,
+            "180°-Fall: volles Drehmoment erwartet"
+        );
+        let expected = Vec3::new(0.0, 0.0, APPROACH_THROTTLE_FRAC);
+        assert!((input.thrust - expected).length() < 1e-6);
+    }
+
+    /// `AlignToCommand { approach: true }` registriert den Autopiloten —
+    /// OHNE Warp-Runtime (reiner Anflug, kein Warp-Gate).
+    #[test]
+    fn approach_command_startet_autopilot_ohne_warp_runtime() {
+        let mut rig = WarpRig::new();
+        // Ziel-Schiff 8 weit entfernt (> 500 m Anflug-Radius).
+        let mut other = ShipPhysicsState::new();
+        other.position = DVec3::new(0.0, 0.0, -50_000.0);
+        rig.ship_states.insert(8, other);
+
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+            approach: true,
+        });
+        assert!(
+            rig.approaches.contains_key(&7),
+            "Anflug muss registriert sein"
+        );
+        assert!(
+            rig.warp_runtimes.is_empty(),
+            "Anflug startet KEINE Warp-Runtime"
+        );
+    }
+
+    /// Manuelles `FlightInput` (Schub ODER Rotation != 0) bricht den
+    /// Anflug ab — die Kontrolle geht zurück an den Spieler. Null-Input
+    /// (Schweben) lässt den Anflug unberührt.
+    #[test]
+    fn manuelles_flight_input_bricht_anflug_ab() {
+        let mut rig = WarpRig::new();
+        let mut other = ShipPhysicsState::new();
+        other.position = DVec3::new(0.0, 0.0, -50_000.0);
+        rig.ship_states.insert(8, other);
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+            approach: true,
+        });
+        assert!(rig.approaches.contains_key(&7));
+
+        // Manuelle Steuer-Entscheidung bricht ab ...
+        rig.send(&ClientMessage::FlightInput {
+            thrust: Vec3::new(1.0, 0.0, 0.0),
+            rotation: Vec3::ZERO,
+        });
+        assert!(
+            rig.approaches.is_empty(),
+            "FlightInput muss den Anflug brechen"
+        );
+
+        // ... Null-Input (Schweben) nicht.
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+            approach: true,
+        });
+        assert!(rig.approaches.contains_key(&7));
+        rig.send(&ClientMessage::FlightInput {
+            thrust: Vec3::ZERO,
+            rotation: Vec3::ZERO,
+        });
+        assert!(
+            rig.approaches.contains_key(&7),
+            "Null-Input darf den Anflug nicht brechen"
+        );
+    }
+
+    /// `CancelWarpCommand` (Ctrl+Space) bricht auch einen laufenden
+    /// Anflug ab — idempotent wie beim Warp.
+    #[test]
+    fn cancel_warp_command_bricht_anflug_ab() {
+        let mut rig = WarpRig::new();
+        let mut other = ShipPhysicsState::new();
+        other.position = DVec3::new(0.0, 0.0, -50_000.0);
+        rig.ship_states.insert(8, other);
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+            approach: true,
+        });
+        assert!(rig.approaches.contains_key(&7));
+
+        rig.send(&ClientMessage::CancelWarpCommand);
+        assert!(
+            rig.approaches.is_empty(),
+            "CancelWarpCommand muss den Anflug brechen"
+        );
+        // Zweites Cancel: No-op (idempotent).
+        rig.send(&ClientMessage::CancelWarpCommand);
+        assert!(rig.approaches.is_empty());
+    }
+
+    /// Ein akzeptierter Warp hat Vorrang: Der Timed-Warp-Start verwirft
+    /// einen laufenden Anflug (der Runtime-Tick überschreibt den Flug
+    /// deterministisch — beide Autopiloten würden kollidieren).
+    #[test]
+    fn warp_start_verwirft_laufenden_anflug() {
+        let mut rig = WarpRig::new();
+        // Ziel weit genug für den Timed-Warp (> 150 km Mindest-
+        // reichweite), aber > 500 m — der Anflug läuft zuerst.
+        let mut other = ShipPhysicsState::new();
+        other.position = DVec3::new(0.0, 0.0, -1_000_000.0);
+        rig.ship_states.insert(8, other);
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Entity(8),
+            approach: true,
+        });
+        assert!(rig.approaches.contains_key(&7));
+
+        rig.send(&ClientMessage::WarpToCommand {
+            target: TargetRef::Entity(8),
+            range_m: 0.0,
+            instant: false,
+        });
+        assert!(rig.approaches.is_empty(), "Timed-Warp hat Vorrang");
+        assert!(rig.warp_runtimes.contains_key(&7), "Runtime muss starten");
+    }
+
+    /// Ankunft endet den Autopiloten: Bei Distanz <= 500 m liefert der
+    /// nächste Autopilot-Tick `Arrived` (Grenzfall `<=`) — auch bei
+    /// hoher Annäherungsgeschwindigkeit zählt Bedingung 1 allein; das
+    /// Schiff bremst danach per Trägheitsdämpfer aus.
+    #[test]
+    fn approach_step_ankunft_mendet_den_autopiloten() {
+        let template = test_ship_template();
+        let mut state = ShipPhysicsState::new();
+        // 400 m vor dem Ziel bei -900 m: Distanz genau 500 m (Grenzfall
+        // `<=`) — auch mit 500 m/s Annäherung gilt Bedingung 1 allein.
+        state.position = DVec3::new(0.0, 0.0, -400.0);
+        state.velocity = Vec3::new(0.0, 0.0, -500.0);
+        assert!(matches!(
+            approach_step(&state, DVec3::new(0.0, 0.0, -900.0), &template, 1.0 / 30.0),
+            ApproachStep::Arrived
+        ));
     }
 
     /// v0.1.6.59 (Prompt 6.59): Das per-Kommando-Flag `instant` springt

@@ -458,15 +458,23 @@ impl NetClient {
     }
 
     /// v0.1.6.28 (Prompt 6.8c): Reiht `ClientMessage::AlignToCommand
-    /// { target }` auf den **zuverlässig sortierten** Channel ein.
-    /// Eigenständiges Align-Manöver ohne Warp-Auslösung (das Schiff
+    /// { target, approach }` auf den **zuverlässig sortierten** Channel
+    /// ein. Eigenständiges Align-Manöver ohne Warp-Auslösung (das Schiff
     /// fliegt die Zielpeilung an); Antwort likewise via
     /// [`ServerMessage::WarpResult`].
+    ///
+    /// v0.1.6.60 (Prompt 6.60): `approach = true` startet den
+    /// serverautoritativen Anflug-Autopiloten (sichtbarer Anflug:
+    /// Ausrichten + 50 % Schub, Ankunft bei ~500 m, Abbruch per
+    /// manuellem `FlightInput`/`CancelWarpCommand`) — der Doppelklick
+    /// im Übersichts-Panel nutzt diesen Pfad; `false` bleibt das reine
+    /// Menü-Align (Warp-Runtime, `auto_warp = false`).
     pub fn send_align_to_target(
         &mut self,
         target: TargetRef,
+        approach: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = encode(&ClientMessage::AlignToCommand { target })?;
+        let bytes = encode(&ClientMessage::AlignToCommand { target, approach })?;
         self.client
             .send_message(DefaultChannel::ReliableOrdered, bytes);
         Ok(())

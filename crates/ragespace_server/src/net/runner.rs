@@ -27,6 +27,7 @@ use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_I
 use crate::grid_state::GridState;
 use crate::warp_runtime::{WarpRuntime, WarpShipState};
 
+use super::approach::{approach_step, Approach, ApproachStep};
 use super::dispatch::{handle_client_messages, world_positions, MessageContext};
 use super::sending::{broadcast_admin_message, send_warp_telemetry};
 use super::snapshot::{broadcast_world_snapshot, step_all_ship_physics};
@@ -187,6 +188,12 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
     // `WarpMode::Timed`), pro Tick geticktet (Schritt 4b-bis) und bei
     // Disconnect/Zerstörung/Abschluss wieder entfernt.
     let mut warp_runtimes: HashMap<u64, WarpRuntime> = HashMap::new();
+    // v0.1.6.60 (Prompt 6.60): Anflug-Autopiloten pro Client (Registry
+    // der `AlignToCommand { approach: true }`-Zustände). Befüllt vom
+    // Command-Handler, pro Tick geticktet (Schritt 4a-beta, VOR der
+    // Physik) und bei Ankunft/Cancel/Warp-Start/Disconnect/Zerstörung
+    // wieder entfernt.
+    let mut approaches: HashMap<u64, Approach> = HashMap::new();
     // v0.4.1 (Prompt 4.2): Serverautoritative Kampfschaden-Welt —
     // HP-Kaskade (Schild -> Panzerung -> Rumpf) und Wrack-/Loot-
     // Container. Die Damage-Autorität ist ausschließlich `apply_damage`
@@ -311,6 +318,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     pending_flight_inputs.remove(&client_id);
                     // v0.1.6.27 (Prompt 6.8b): Laufende Warps verwerfen.
                     warp_runtimes.remove(&client_id);
+                    // v0.1.6.60 (Prompt 6.60): Laufende Anflüge verwerfen.
+                    approaches.remove(&client_id);
                     // v0.4.1: Kampfschaden-Zustand mitsamt Lock/Bergbau
                     // verwerfen (Wracks bleiben als Welt-Objekte stehen).
                     combat.remove_ship(client_id);
@@ -340,11 +349,50 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                 world_store: &world_store,
                 ship_states: &mut ship_states,
                 warp_runtimes: &mut warp_runtimes,
+                // v0.1.6.60 (Prompt 6.60): Anflug-Autopilot-Registry.
+                approaches: &mut approaches,
                 warp_mode: cfg.warp_mode,
                 // v0.1.6.50: Tick-Zähler (Drop-out-Seed-Basis).
                 tick,
             };
             handle_client_messages(&mut server, &positions, &mut ctx);
+        }
+
+        // 4a-beta) v0.1.6.60 (Prompt 6.60): Anflug-Autopiloten ticken —
+        //         der Autopilot synthetisiert den FlightInput für diesen
+        //         Tick und injiziert ihn VOR dem Physik-Schritt (4b),
+        //         damit das Schiff mit der regulären 6-DOF-Physik zum
+        //         Ziel fliegt (Trägheitsdämpfer + max. Geschwindigkeit
+        //         wirken automatisch mit). Ankunft entfernt den Eintrag;
+        //         das Schiff bremst danach per Trägheitsdämpfer aus.
+        //         Mutually exclusive zur Warp-Runtime (Command-Handler
+        //         lehnt ab / Warp-Start verwirft).
+        let approach_dt = TICK_DURATION.as_secs_f32();
+        let mut arrived_approaches: Vec<u64> = Vec::new();
+        for (client_id, approach) in approaches.iter_mut() {
+            // Physik-Zustand fehlt (Schiff zerstört/getrennt): Eintrag
+            // defensiv verwerfen.
+            let Some(state) = ship_states.get(client_id) else {
+                arrived_approaches.push(*client_id);
+                continue;
+            };
+            let template = ship_templates.get(client_id).unwrap_or(&cfg.initial_ship);
+            match approach_step(state, approach.target_position_m, template, approach_dt) {
+                ApproachStep::Flying(input) => {
+                    pending_flight_inputs.insert(*client_id, input);
+                }
+                ApproachStep::Arrived => {
+                    info!(
+                        client_id,
+                        distance_m = (approach.target_position_m - state.position).length(),
+                        "Anflug beendet (Ankunft) — manuelle Flugkontrolle"
+                    );
+                    arrived_approaches.push(*client_id);
+                }
+            }
+        }
+        for client_id in arrived_approaches {
+            approaches.remove(&client_id);
         }
 
         // 4b) v0.2.1: 6-DOF-Physik für alle aktiven Schiffe — fester Tick-
@@ -554,6 +602,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
             pending_flight_inputs.remove(&destroyed_id);
             // v0.1.6.27 (Prompt 6.8b): Laufende Warps verwerfen.
             warp_runtimes.remove(&destroyed_id);
+            // v0.1.6.60 (Prompt 6.60): Laufende Anflüge verwerfen.
+            approaches.remove(&destroyed_id);
             info!(
                 entity_id = destroyed_id,
                 "Schiff zerstört – Wrack als Welt-Objekt stehen lassen"

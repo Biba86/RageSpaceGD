@@ -172,9 +172,20 @@ pub enum ClientMessage {
         instant: bool,
     },
     /// v0.1.6.26 (Prompt 6.8): Align-Kommando (Peilung vor Warp-Start).
+    ///
+    /// v0.1.6.60 (Prompt 6.60): `approach = true` wechselt vom reinen
+    /// Peilungs-Manöver (Timed-Warp-Vorbereitung) zum **sichtbaren
+    /// Anflug** — serverseitiger Autopilot (Rotation zum Ziel + 50 %
+    /// Schub, Ankunft ~500 m vor dem Ziel, Abbruch bei manuellem
+    /// Steuer-Input oder `CancelWarpCommand`; kein Energie-Abzug, keine
+    /// Warp-Runtime). Doppelklick auf eine Zeile + RMB „Anfliegen"
+    /// (Grid-Lage oder Objekt-/Entitäts-Zeile).
     AlignToCommand {
         /// Ziel-Referenz für das Align-Manöver.
         target: TargetRef,
+        /// Sichtbarer Anflug statt reiner Peilung (v0.1.6.60;
+        /// ANGEHÄNGT hinter `target` — Wire-Bump 7→8).
+        approach: bool,
     },
     /// v0.1.6.26 (Prompt 6.8): Aktiven Warp abbrechen.
     CancelWarpCommand,
@@ -1105,11 +1116,33 @@ mod tests {
     fn align_to_command_wire_format_index_zwoelf() {
         let msg = ClientMessage::AlignToCommand {
             target: crate::space::TargetRef::Entity(42),
+            approach: false,
         };
         let bytes = bincode::serialize(&msg).unwrap();
         assert_eq!(&bytes[0..4], &12u32.to_le_bytes());
         let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
         assert_eq!(msg, decoded);
+    }
+
+    /// v0.1.6.60 (Prompt 6.60): wire-Bump 7→8 — `approach` ist ein
+    /// ANHÄNGEFELD (bincode-Bool, 1 Byte ohne Längenpräfix), der
+    /// Varianten-Index bleibt 12.
+    #[test]
+    fn align_to_command_approach_flag_wire_format() {
+        for approach in [false, true] {
+            let msg = ClientMessage::AlignToCommand {
+                target: crate::space::TargetRef::Entity(42),
+                approach,
+            };
+            let bytes = bincode::serialize(&msg).unwrap();
+            // 4 Bytes Varianten-Index + 4 Bytes TargetRef-Diskriminante
+            // + 8 Bytes Entity-Wert (u64!) + 1 Byte `approach`.
+            assert_eq!(bytes.len(), 17);
+            assert_eq!(&bytes[0..4], &12u32.to_le_bytes());
+            assert_eq!(&bytes[16..17], &[approach as u8]);
+            let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(msg, decoded);
+        }
     }
 
     #[test]

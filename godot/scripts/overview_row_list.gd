@@ -239,18 +239,19 @@ func _on_row_input(event: InputEvent, row_id: String) -> void:
 			_model.select_row(row_id)
 			_panel._refresh_selected()
 			if button.double_click:
-				# v0.1.6.59 (Prompt 6.59): Doppelklick = Sofort-Sprung (instant=true)
-				# statt Timed-Flug — der Server zweigt per Kommando-Flag auf den
-				# Instant-Pfad um (auch im Produktions-Modus `Timed`). Das RMB-
-				# Kontextmenue bleibt bewusst beim Timed-Warp. Auswahl
-				# (select_row + _refresh_selected) bleibt unveraendert erhalten.
-				# Zeile live nachschlagen (v0.1.6.10-Muster, expliziter Typ weil
-				# _model ungetypt ist); leere Zeile = kein Ziel. Kein Doppel-Warp:
-				# double_click ist in Godot nur beim 2. Klick des Paares true.
-				# (v0.1.6.58: hier lief zuerst der Timed-Direktanflug.)
+				# v0.1.6.60 (Prompt 6.60): Doppelklick = sichtbarer Anflug-
+				# autopilot (_request_approach) statt Sofort-Sprung — der Server
+				# fliegt zum Ziel (50 % Schub, Ankunft bei ~500 m; Abbruch per
+				# manuellem FlightInput oder Ctrl+Space). User-Wunsch: "NICHT
+				# SPRINGEN!". Das RMB-Kontextmenue bleibt bewusst beim Timed-
+				# Warp; Auswahl (select_row + _refresh_selected) bleibt
+				# unveraendert erhalten. Zeile live nachschlagen
+				# (v0.1.6.10-Muster, expliziter Typ weil _model ungetypt ist);
+				# leere Zeile = kein Ziel. double_click ist in Godot nur beim
+				# 2. Klick des Paares true (kein Doppel-Anflug).
 				var row: Dictionary = _model.row_by_id(row_id)
 				if not row.is_empty():
-					_panel._request_warp(row, 0.0, true)
+					_panel._request_approach(row)
 			accept_event()
 		MOUSE_BUTTON_RIGHT:
 			# Zeile live nachschlagen (v0.1.6.10): kein veraltetes Dictionary

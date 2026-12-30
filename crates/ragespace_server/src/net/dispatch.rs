@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use renet::{DefaultChannel, RenetServer};
 use tracing::{debug, error, warn};
 
@@ -22,6 +22,7 @@ use crate::persistence::SharedStore;
 use crate::warp_mode::WarpMode;
 use crate::warp_runtime::WarpRuntime;
 
+use super::approach::{handle_approach_command, Approach};
 use super::hangar::handle_hangar_transfer;
 use super::sending::{send_combat_result, send_hangar_result, send_warp_result};
 use super::stargate::stargate_spawn_state;
@@ -64,6 +65,12 @@ pub(super) struct MessageContext<'a> {
     /// 4-Phasen-State-Maschine); `WarpToCommand`/`AlignToCommand`
     /// starten, `CancelWarpCommand` bricht ab (nur im `Timed`-Modus).
     pub(super) warp_runtimes: &'a mut HashMap<u64, WarpRuntime>,
+    /// v0.1.6.60 (Prompt 6.60): Laufende Anflug-Autopiloten pro Client
+    /// (`AlignToCommand { approach: true }`, siehe `net/approach.rs`);
+    /// der Runner tickt sie pro Schritt VOR der Physik und entfernt sie
+    /// bei Ankunft, manuellem `FlightInput`, `CancelWarpCommand` oder
+    /// Warp-Start.
+    pub(super) approaches: &'a mut HashMap<u64, Approach>,
     /// v0.1.6.27 (Prompt 6.8b): Aktiver Warp-Modus (Kopie — [`WarpMode`]
     /// ist `Copy`); der Kommando-Handler verzweigt danach zwischen der
     /// 4-Phasen-Runtime und dem Sofort-Sprung (Bestandsverhalten).
@@ -182,6 +189,14 @@ pub(super) fn handle_raw_message(
             // v0.2.1: Letzter Wert gewinnt für den nächsten Physik-Schritt
             // (auf dem unzuverlässigen Channel sind Duplikate und
             // Reihenvertauschungen möglich).
+            // v0.1.6.60 (Prompt 6.60): Manuelle Steuer-Entscheidung
+            // (Schub ODER Rotation != 0) bricht einen laufenden Anflug
+            // ab — die Kontrolle geht zurück an den Spieler; derselbe
+            // Tick fliegt ab dem Physik-Schritt manuell weiter.
+            // Null-Input (Schweben) lässt den Anflug unberührt.
+            if thrust != Vec3::ZERO || rotation != Vec3::ZERO {
+                ctx.approaches.remove(&client_id);
+            }
             ctx.pending_flight_inputs
                 .insert(client_id, FlightInput { thrust, rotation });
             debug!(client_id, "FlightInput angenommen");
@@ -364,6 +379,9 @@ pub(super) fn handle_raw_message(
                     // Deep-Space-Warp — eine laufende Warp-Runtime wird
                     // verworfen (Physik steht im Ruhezustand).
                     ctx.warp_runtimes.remove(&client_id);
+                    // v0.1.6.60 (Prompt 6.60): Zonen-Sprung bricht jeden
+                    // laufenden Anflug ab (Physik steht im Ruhezustand).
+                    ctx.approaches.remove(&client_id);
                     debug!(
                         client_id,
                         zone_id,
@@ -411,6 +429,9 @@ pub(super) fn handle_raw_message(
                     // v0.1.6.27 (Prompt 6.8b): Systemwechsel bricht eine
                     // laufende Warp-Runtime ab (Physik steht im Ruhezustand).
                     ctx.warp_runtimes.remove(&client_id);
+                    // v0.1.6.60 (Prompt 6.60): Systemwechsel bricht jeden
+                    // laufenden Anflug ab (Physik steht im Ruhezustand).
+                    ctx.approaches.remove(&client_id);
                     debug!(
                         client_id,
                         gate_id,
@@ -463,14 +484,23 @@ pub(super) fn handle_raw_message(
             let result = handle_warp_command(ctx, client_id, target, true, range_m, instant);
             send_warp_result(server, client_id, &result);
         }
-        Ok(ClientMessage::AlignToCommand { target }) => {
+        Ok(ClientMessage::AlignToCommand { target, approach }) => {
             // v0.1.6.27 (Prompt 6.8b): Align-Manöver ohne Auto-Warp — die
             // Runtime peilt das Ziel an, warpt aber nicht automatisch.
             // v0.1.6.29 (Prompt 6.8d): Align-Manöver haben keine
             // Reichweite (0.0 = Ankunft am Standoff-Clamp). Align ist per
             // Definition ein Flug-Manöver — `instant` ist hier immer
             // `false` (v0.1.6.59).
-            let result = handle_warp_command(ctx, client_id, target, false, 0.0, false);
+            // v0.1.6.60 (Prompt 6.60): `approach = true` startet den
+            // sichtbaren Anflug-Autopiloten (`net/approach.rs`) statt der
+            // Warp-Runtime — der Doppelklick im Übersichts-Panel fliegt
+            // zum Ziel („NICHT SPRINGEN!“); `false` bleibt das Menü-
+            // Verhalten der 6.8b/6.8d unverändert.
+            let result = if approach {
+                handle_approach_command(ctx, client_id, target)
+            } else {
+                handle_warp_command(ctx, client_id, target, false, 0.0, false)
+            };
             send_warp_result(server, client_id, &result);
         }
         Ok(ClientMessage::WarpToPositionCommand {
@@ -492,6 +522,9 @@ pub(super) fn handle_raw_message(
             // auch ohne aktive Runtime eine bejahende Antwort, wie beim
             // Bergbau-Stopp).
             ctx.warp_runtimes.remove(&client_id);
+            // v0.1.6.60 (Prompt 6.60): Ctrl+Space bricht auch einen
+            // laufenden Anflug ab (Anflug-Ende = manuelle Flugkontrolle).
+            ctx.approaches.remove(&client_id);
             debug!(client_id, "Warp abgebrochen (CancelWarpCommand)");
             send_warp_result(
                 server,

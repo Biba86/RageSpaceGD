@@ -43,6 +43,15 @@
 //! erhalten das Feld `instant` (Sofort-Sprung statt Timed-Flug, per
 //! Kommando — Doppelklick im Übersichtspanel) — das Wire-Format ändert
 //! sich, `PROTOCOL_ID` steigt von 6 auf 7.
+//!
+//! v0.1.6.60 (Prompt 6.60): `AlignToCommand` erhält das Feld `approach`
+//! (sichtbarer Anflug zum Ziel statt reiner Peilung — Doppelklick +
+//! RMB „Anfliegen") — das Wire-Format ändert sich, `PROTOCOL_ID`
+//! steigt von 7 auf 8. Warum ein Bump nötig ist, obwohl nur ein
+//! ANHÄNGEFELD an einer BESTEHENDEN Variante hängt: bincode liest die
+//! Payload von Variante 12 ohne Längen-/Default-Angabe sequenziell —
+//! ein alter Peer würde beim fehlenden `approach`-Byte die folgenden
+//! Nachrichten VERSCHLEBT (stiller Defekt statt Handshake-Fehler).
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -51,7 +60,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 7;
+pub const PROTOCOL_ID: u64 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -77,6 +86,6 @@ mod tests {
         // v0.1.6.59 (Prompt 6.59): 6 -> 7, weil `WarpToCommand` und
         // `WarpToPositionCommand` das Feld `instant` erhalten
         // (Sofort-Sprung per Kommando).
-        assert_eq!(PROTOCOL_ID, 7);
+        assert_eq!(PROTOCOL_ID, 8);
     }
 }

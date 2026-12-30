@@ -453,8 +453,10 @@ func _request_lock(row: Dictionary) -> void:
 ## main.gd reicht ihn an das zentrierte Warp-HUD weiter ("Warp zu: <Name>").
 ## v0.1.6.59 (Prompt 6.59): `instant` (Default false) erzwingt den
 ## Sofort-Sprung per Kommando — der Server zweigt auch im Produktions-
-## Modus `Timed` auf den Instant-Pfad um (Doppelklick im Zeilen-List);
-## das RMB-Kontextmenue bleibt bewusst beim Timed-Warp (`false`).
+## Modus `Timed` auf den Instant-Pfad um. v0.1.6.60 (Prompt 6.60):
+## der Doppelklick nutzt nicht mehr diesen Pfad, sondern
+## _request_approach; das RMB-Kontextmenue bleibt beim Timed-Warp
+## (`false`).
 func _request_warp(row: Dictionary, range_m: float, instant: bool = false) -> void:
 	var entity_id := int(row.get("entity_id", -1))
 	var row_id := str(row.get("row_id", ""))
@@ -499,18 +501,45 @@ func _request_align(row: Dictionary) -> void:
 		print("RageSpace: Align nicht moeglich (kein Netzwerk).")
 		return
 	if entity_id >= 0:
-		if _network.align_to_target(entity_id):
+		if _network.align_to_target(entity_id, false):
 			print("RageSpace: Align angefordert: entity_id=%d." % entity_id)
 		else:
 			push_warning("RageSpace: Align fehlgeschlagen (entity_id=%d)." % entity_id)
 	elif row_id.begins_with("obj:"):
 		var object_id := row_id.substr(4)
-		if _network.align_to_object(object_id):
+		if _network.align_to_object(object_id, false):
 			print("RageSpace: Align angefordert: object_id=%s." % object_id)
 		else:
 			push_warning("RageSpace: Align fehlgeschlagen (object_id=%s)." % object_id)
 	else:
 		print("RageSpace: Align nicht moeglich (kein Ziel).")
+
+
+## v0.1.6.60 (Prompt 6.60): sichtbarer Anflug-Autopilot zu einer Zeile
+## (Doppelklick im Zeilen-List; User-Wunsch: "NICHT SPRINGEN!"). Der
+## Server fliegt mit 50 % Schub zum Ziel (Ankunft bei ~500 m,
+## Drehrate <= 90 Grad/s); Abbruch per manuellem FlightInput oder
+## Ctrl+Space (_request_cancel_warp bricht auch den Anflug). Antwort
+## via warp_result_received, Fehler ebenfalls.
+func _request_approach(row: Dictionary) -> void:
+	var entity_id := int(row.get("entity_id", -1))
+	var row_id := str(row.get("row_id", ""))
+	if _network == null:
+		print("RageSpace: Anflug nicht moeglich (kein Netzwerk).")
+		return
+	if entity_id >= 0:
+		if _network.align_to_target(entity_id, true):
+			print("RageSpace: Anflug angefordert: entity_id=%d." % entity_id)
+		else:
+			push_warning("RageSpace: Anflug fehlgeschlagen (entity_id=%d)." % entity_id)
+	elif row_id.begins_with("obj:"):
+		var object_id := row_id.substr(4)
+		if _network.align_to_object(object_id, true):
+			print("RageSpace: Anflug angefordert: object_id=%s." % object_id)
+		else:
+			push_warning("RageSpace: Anflug fehlgeschlagen (object_id=%s)." % object_id)
+	else:
+		print("RageSpace: Anflug nicht moeglich (kein Ziel).")
 
 
 ## v0.1.6.28 (Prompt 6.8c): laufenden Warp abbrechen (Ctrl+Space, von main.gd

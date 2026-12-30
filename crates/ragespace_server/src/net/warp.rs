@@ -128,7 +128,9 @@ pub(super) fn handle_warp_to_position(
 
 /// v0.1.6.29 (Prompt 6.8d): Einheits-Helfer für eine abgelehnte
 /// `WarpResult`-Antwort (vermeidet wiederholtes Inline-Konstruieren).
-fn warp_result_err(error: String) -> ServerMessage {
+/// v0.1.6.60: `pub(super)` — auch der Anflug-Autopilot
+/// (`net/approach.rs`) lehnt damit ab.
+pub(super) fn warp_result_err(error: String) -> ServerMessage {
     ServerMessage::WarpResult {
         ok: false,
         error: Some(error),
@@ -189,6 +191,9 @@ fn handle_resolved_warp(
         // sofort wieder überschreiben. Im reinen `Instant`-Modus ist die
         // Registry leer (No-op).
         ctx.warp_runtimes.remove(&client_id);
+        // v0.1.6.60 (Prompt 6.60): Sofort-Sprung bricht einen laufenden
+        // Anflug ab — das Schiff steht am Sprung-Ziel im Ruhezustand.
+        ctx.approaches.remove(&client_id);
         // v0.1.6.29: Reichweiten-Offset — Ankunft in
         // [range_m, range_m + DROPOUT_SCATTER_RADIUS_M] um das Ziel.
         let scatter_m =
@@ -260,6 +265,10 @@ fn handle_resolved_warp(
         );
         return warp_result_err(err.message());
     }
+    // v0.1.6.60 (Prompt 6.60): Ein akzeptierter Warp hat Vorrang — ein
+    // laufender Anflug wird verworfen (der Runtime-Tick überschreibt
+    // den Flug deterministisch; beide Autopiloten würden kollidieren).
+    ctx.approaches.remove(&client_id);
     debug!(
         client_id,
         %label,
@@ -275,8 +284,9 @@ fn handle_resolved_warp(
 
 /// v0.1.6.27 (Prompt 6.8b): Einheitliche Ablehnung, wenn ein Warp-Ziel
 /// nicht aufgelöst werden kann (Objekt außerhalb des aktuellen Systems
-/// bzw. Entity nicht in der Physik-Registry).
-fn warp_target_missing(target: &TargetRef) -> ServerMessage {
+/// bzw. Entity nicht in der Physik-Registry). v0.1.6.60: `pub(super)` —
+/// auch der Anflug-Autopilot (`net/approach.rs`) lehnt damit ab.
+pub(super) fn warp_target_missing(target: &TargetRef) -> ServerMessage {
     ServerMessage::WarpResult {
         ok: false,
         error: Some(format!("Warp-Ziel '{target:?}' nicht gefunden")),
@@ -289,7 +299,10 @@ fn warp_target_missing(target: &TargetRef) -> ServerMessage {
 /// steht (authoritative Zone via [`CombatWorld::ship_zone`], Fallback
 /// Startzone). [`TargetRef::Entity`]: Position aus den Physik-States,
 /// Exklusionsradius `0.0` (Schiffe haben keinen Standoff-Radius).
-fn resolve_warp_aim(
+///
+/// v0.1.6.60 (Prompt 6.60): `pub(super)` — der Anflug-Autopilot
+/// (`net/approach.rs`) nutzt dieselbe Ziel-Auflösung.
+pub(super) fn resolve_warp_aim(
     ctx: &MessageContext<'_>,
     client_id: EntityId,
     target: &TargetRef,

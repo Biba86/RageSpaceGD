@@ -183,7 +183,8 @@ mod tests {
         );
         assert_eq!(
             respond(&ClientMessage::AlignToCommand {
-                target: TargetRef::Entity(7)
+                target: TargetRef::Entity(7),
+                approach: false,
             }),
             None
         );

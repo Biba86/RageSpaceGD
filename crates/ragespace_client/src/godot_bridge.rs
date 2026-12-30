@@ -54,6 +54,9 @@
 //!   v0.1.6.59 (Prompt 6.59): `warp_to_target`/`warp_to_object`/
 //!   `warp_to_position` erhalten den dritten Parameter `instant`
 //!   (Sofort-Sprung per Kommando, auch im serverseitigen `Timed`-Modus).
+//!   v0.1.6.60 (Prompt 6.60): `align_to_target`/`align_to_object`
+//!   erhalten den Parameter `approach` (serverautoritativer Anflug-
+//!   autopilot statt Warp-Runtime — sichtbarer Anflug zum Ziel).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -551,26 +554,35 @@ impl NetworkNode {
     /// Entität (`ClientMessage::AlignToCommand`, zuverlässiger Channel) —
     /// ohne Warp-Auslösung; der Server fliegt die Zielpeilung an.
     /// Siehe [`NetworkNode::warp_to_target`].
+    ///
+    /// v0.1.6.60 (Prompt 6.60): `approach = true` startet den
+    /// serverautoritativen Anflug-Autopiloten (sichtbarer Anflug zum
+    /// Ziel statt Warp-Runtime; Doppelklick im Übersichts-Panel,
+    /// User-Wunsch „NICHT SPRINGEN!“); `false` bleibt das Menü-Align.
     #[func]
-    pub fn align_to_target(&mut self, entity_id: i64) -> bool {
+    pub fn align_to_target(&mut self, entity_id: i64, approach: bool) -> bool {
         let Some(client) = &mut self.client else {
             return false;
         };
         client
-            .send_align_to_target(TargetRef::Entity(entity_id as u64))
+            .send_align_to_target(TargetRef::Entity(entity_id as u64), approach)
             .is_ok()
     }
 
     /// v0.1.6.28 (Prompt 6.8c): Eigenständiges Align-Manöver zu einem
     /// Space-Object (`ClientMessage::AlignToCommand`, zuverlässiger
     /// Channel). Siehe [`NetworkNode::warp_to_object`].
+    ///
+    /// v0.1.6.60 (Prompt 6.60): `approach = true` startet den
+    /// serverautoritativen Anflug-Autopiloten (siehe
+    /// [`NetworkNode::align_to_target`]).
     #[func]
-    pub fn align_to_object(&mut self, object_id: String) -> bool {
+    pub fn align_to_object(&mut self, object_id: String, approach: bool) -> bool {
         let Some(client) = &mut self.client else {
             return false;
         };
         client
-            .send_align_to_target(TargetRef::Object(object_id))
+            .send_align_to_target(TargetRef::Object(object_id), approach)
             .is_ok()
     }
 
