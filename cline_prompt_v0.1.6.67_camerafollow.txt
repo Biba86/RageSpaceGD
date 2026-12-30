@@ -1,0 +1,90 @@
+# Prompt v0.1.6.67 — Verfolgekamera: adaptives Tracking bei
+#ANflug/Manoevern (Kamera darf Schiff nicht aus dem Bild verlieren)
+
+## Symptom (User, Video fehler3.webm, aktueller Stand nach 6.66)
+Doppelklick-Anflug: Das Schiff beschleunigt/manoevriert, die
+Verfolgekamera hinkt hinterher — das Schiff rutscht bei t≈4-6 s aus
+dem Bildrand und ist ab t≈9 s komplett weg; die Kamera fliegt allein
+am Planeten vorbei ("die Kamera driftet weg").
+
+## URSACHE (verifiziert, camera_orbit_controller.gd::_update_chase_camera)
+Fixe Tracking-Raten ohne Lag-Schutz:
+- CAMERA_POSITION_RATE = 6.0 (main.gd:137) -> stationarer Rueckstand
+  v/rate; bei 250 m/s ca. 42 m hinter dem Schiff (Orbit-Distanz nur
+  14 m).
+- CAMERA_ROTATION_RATE = 5.0 (main.gd:138) -> beim Ausrichten/
+  Drehmanöver slerpt die Kamera-Orientierung hinterher, das Schiff
+  gleitet aus dem Bild.
+WICHTIG (6.8o-Präzedenz, NICHT backen): Der Geschwindigkeits-LAG
+(Richtung = Flugvektor) bleibt ENTFERNT. Dieser Fix macht nur das
+TRACKING adaptiv — keine Richtungsänderung der Kamera.
+
+## FIX (GDScript-only: camera_orbit_controller.gd + main.gd-Konstanten;
+## KEIN Rust, KEIN Wire-Change, PROTOCOL_ID bleibt 9)
+
+### 1. Adaptiver Positions-Rate (Hauptfix)
+In _update_chase_camera: Effektive Rate erhoehen, wenn der
+Rueckstand gross wird oder das Schiff schnell ist:
+- `lag = (desired_position - camera.global_position).length()`
+- `speed = _main.followed_ship`aktuelle Geschwindigkeit aus dem
+  letzten Snapshot holen, falls am Node verfuegbar (property prüfen;
+  falls nicht exponiert: Velocity am Schiffs-Node wird pro Snapshot
+  gesetzt — IM REPORT die tatsaechliche Quelle notieren; sonst
+  Fallback: nur lag-basierte Rate).
+- `eff_rate = max(CAMERA_POSITION_RATE, speed / max(_orbit_distance, 1.0) * LAG_SAFETY)`
+  mit `LAG_SAFETY := 2.0` (Konstante in camera_orbit_controller.gd,
+  WHY-Kommentar: Rueckstand <= halbe Orbit-Distanz bei Volllast).
+- Zusaetzlicher HARTE SNAP-SCHWELLWERT: wenn `lag > _orbit_distance *
+  SNAP_FACTOR` (Vorschlag SNAP_FACTOR := 6.0, d. h. > 84 m), Position
+  pro Frame hart auf `desired_position` setzen (kein Lerp) — WHY:
+  better snap als Schiff verloren (nach Warp-Dropout/Standoff-Wechsel
+  garantiert sichtbares Schiff).
+
+### 2. Adaptiver Rotations-Rate (Nebefix)
+Analog: `eff_rot_rate = max(CAMERA_ROTATION_RATE,
+  _main.followed_ship.angular_velocity.length() * ROT_SAFETY)` mit
+  `ROT_SAFETY := 1.5` (Property-Verfuegbarkeit pruefen, gleicher
+  Fallback wie bei 1 — falls nicht verfuegbar, nur Positions-Fix und
+  im Bericht vermerken).
+
+### 3. Kein Verhaltens-Change im Ruhezustand
+Bei stehendem/langsamem Schiff (speed < ~20 m/s UND lag klein)
+muss das Tracking EXAKT wie bisher sein (eff_rate == alter Fixwert) —
+Anti-Flicker/Aesthetik unveraendert.
+
+## Pruef-Nebenaufgabe (im Bericht beantworten)
+Ist die Schiffsgeschwindigkeit/Winkelgeschwindigkeit am Node
+verfuegbar (Snapshot-Handler setzt velocity/angular_velocity)? Falls
+nein: minimalste Exponierung am Schiffs-Node (reine Client-Seite,
+keine Physik), IM BERICHT dokumentieren.
+
+## Tests (GDScript-seitig)
+- camera_orbit_controller hat (vermutlich) keinen Selftest-Harness —
+  pruefen. Falls vorhanden: 2 Faelle (grosser Lag -> Rate skaliert /
+  Snap; Ruhezustand -> unveraenderte Rate). Falls nicht: im Bericht
+  vermerken, Headless-Gate covers Syntax; manuell open bleibt.
+
+## Verifikation (4-Takt, GDScript-BERUEHRT)
+1. Rust-Gates trotzdem fahren (fmt/check/clippy/test, Baseline 301) —
+   keine .rs-Datei erwartet; falls doch eine angefasst wird:
+   BUILD-FRISCHE-REGEL (.clinerules) anwenden + im Bericht vermerken.
+2. ./scripts/check_gdextension.sh -> "ok".
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog).
+4. VERSION.md Top-Entry ## v0.1.6.67 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.67_camerafollow.txt + 6.10-Notiz (Video-Befund
+   fehler3.webm: Kamera verliert Schiff beim Anflug).
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. Doppelklick-Anflug (All + Objekt): Schiff BLEIBT waehrend des
+   ganzen Flugs im Bild (Mitte), kein Hinerwegrutschen.
+2. Nach Warp-Dropout/Standoff: Schiff sofort sichtbar (Snap),
+   Kamera nicht verlorener.
+3. Langsames Fliegen/Hovern: Kameragefuehl unveraendert ruhig.
+
+## Restriktionen
+- 6.8o-Respekt: KEINE Geschwindigkeits-Vektor-Richtung backen.
+- Nur camera_orbit_controller.gd (+ main.gd falls Konstanten dorthin
+  muessen) + ggf. minimale Velocity-Exponierung am Schiffs-Node.
+- Kein Wire/Physik-Change. Abschlussbericht: Commit-Hash, Diff-Stat,
+  Gates, Antwort auf Pruef-Nebenaufgabe.
