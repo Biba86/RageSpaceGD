@@ -14,6 +14,9 @@
     id: "sirius_prime",
     // Anzeigename für UI und Logging.
     name: "Sirius Prime",
+    // Sicherheitsstatus (EVE-Stil, Prompt 6.9e): -0.1 = Null-Sec-Frontier
+    // (f32 in [-1.0, 1.0]; steuert das clientseitige System-Info-Panel).
+    security_status: -0.1,
     // Zonen nach ID (BTreeMap => deterministische Iteration; der Schlüssel
     // muss der jeweiligen Zonen-id entsprechen).
     zones: {

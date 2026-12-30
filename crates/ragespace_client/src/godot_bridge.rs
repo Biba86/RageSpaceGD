@@ -732,6 +732,46 @@ impl NetworkNode {
     pub fn get_space_objects(&self) -> VarArray {
         crate::space_bridge::space_objects_to_var_array(&module_catalog().all_space_objects())
     }
+
+    /// v0.1.6.55 (Prompt 6.9e): Anzeigename eines Sternsystems aus dem
+    /// Katalog (`StarSystemTemplate.name`) — Datenquelle für das System-
+    /// Info-Panel. Unbekannte IDs: leerer String (Client fällt auf die
+    /// rohe ID zurück). Derselbe `OnceLock`-Cache wie
+    /// [`Self::get_module_catalog`]; kein Wire-Change.
+    #[func]
+    pub fn get_system_name(&self, system_id: String) -> String {
+        module_catalog()
+            .systems
+            .get(&system_id)
+            .map(|system| system.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// v0.1.6.55 (Prompt 6.9e): Name einer Zone aus dem Katalog (Zonen-
+    /// IDs sind katalogweit eindeutig — Suche über alle Systeme).
+    /// Unbekannte IDs: leerer String. Kein Wire-Change.
+    #[func]
+    pub fn get_zone_name(&self, zone_id: String) -> String {
+        for system in module_catalog().systems.values() {
+            if let Some(zone) = system.zones.get(&zone_id) {
+                return zone.name.clone();
+            }
+        }
+        String::new()
+    }
+
+    /// v0.1.6.55 (Prompt 6.9e): Sicherheitsstatus eines Sternsystems
+    /// (Rohwert, ungerundet — die EVE-Anzeige rundet clientseitig auf
+    /// eine Stelle). Unbekannte IDs: Template-Default 1.0 (High-Sec).
+    /// Kein Wire-Change.
+    #[func]
+    pub fn get_security_status(&self, system_id: String) -> f32 {
+        module_catalog()
+            .systems
+            .get(&system_id)
+            .map(|system| system.security_status)
+            .unwrap_or(1.0)
+    }
 }
 
 #[godot_api]

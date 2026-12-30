@@ -121,6 +121,10 @@ const STARGATE_JUMP_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/stargat
 ## Animation; client-only, Wire byte-identisch). Muster wie
 ## stargate_jump_controller (6.9c).
 const JUMP_SCREEN_CONTROLLER_SCRIPT: GDScript = preload("res://scripts/jump_screen_controller.gd")
+## v0.1.6.55 (Roadmap 6.9e): System-Info-Panel — EVE-Stil-Anzeige oben
+## links (Katalog-Name + Security-Stufe/Klasse farbig, Zone, Sprungtor-
+## Anzahl); client-only, Katalog-Feld via Bridge-Getter, Wire unveraendert.
+const SYSTEM_INFO_HUD_SCRIPT: GDScript = preload("res://scripts/system_info_hud.gd")
 
 const CONNECT_INITIAL_DELAY_S: float = 0.25
 const CONNECT_RETRY_INTERVAL_S: float = 1.0
@@ -268,6 +272,10 @@ var _jump_screen_controller = null
 var _prev_system_id: String = ""
 var _system_change_status: String = ""
 var _system_change_status_until_ms: int = 0
+## v0.1.6.55 (Roadmap 6.9e): System-Info-Panel (EVE-Stil: Katalog-Name +
+## Security-Stufe/Klasse farbig, Zone, Sprungtor-Anzahl) — oben links,
+## transparent; wird in _ready erzeugt und pro Snapshot gespeist.
+var _system_info_hud = null
 
 ## entity_id -> Schiffsknoten (Instanz von scenes/ship.tscn mit
 ## scripts/ship.gd).
@@ -458,6 +466,12 @@ func _ready() -> void:
 	_jump_screen_controller = JUMP_SCREEN_CONTROLLER_SCRIPT.new()
 	add_child(_jump_screen_controller)
 	_jump_screen_controller.setup(self)
+	# v0.1.6.55 (Roadmap 6.9e): System-Info-Panel (EVE-Stil, oben links,
+	# transparent) — add_child VOR setup (Node-zuerst-Regel); Snapshot-
+	# Speisung in _on_world_snapshot, Tor-Anzahl per 1-s-Timer.
+	_system_info_hud = SYSTEM_INFO_HUD_SCRIPT.new()
+	add_child(_system_info_hud)
+	_system_info_hud.setup(self)
 	overview_panel.jump_requested.connect(_on_jump_requested)
 	# v0.1.6.25 (Roadmap 6.7): Tactical-Radar-Overlay — bewusst VOR den
 	# Brackets eingehaengt, damit die Ringe unter den Klammern liegen;
@@ -792,6 +806,10 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		_system_change_status = LOCALES.t("hud.warp.system_change", [main_hud_controller.system_name(new_system_id)])
 		_system_change_status_until_ms = Time.get_ticks_msec() + 4000
 	_prev_system_id = new_system_id
+	# v0.1.6.55 (Roadmap 6.9e): System-Info-Panel aus dem Snapshot speisen
+	# (system_id/zone_id-Diff -> Zeilen-Refresh; Tor-Anzahl per 1-s-Timer).
+	if _system_info_hud != null:
+		_system_info_hud.feed_snapshot(snapshot)
 	# v0.1.6.46 (Roadmap 6.8r): absolute Schiffsweltposition (f64) als
 	# Beobachter-Ursprung fuer die massstabsgetreuen Himmelskoerper UND
 	# die beobachter-relative Platzierung der Strukturen (Floating
@@ -905,6 +923,9 @@ func _clear_ships() -> void:
 		_jump_screen_controller.abort()
 	_prev_system_id = ""
 	_system_change_status = ""
+	# v0.1.6.55 (Roadmap 6.9e): System-Info-Panel verbergen (Trennung).
+	if _system_info_hud != null:
+		_system_info_hud.clear()
 	# v0.1.6.28 (Roadmap 6.8c): Warp-Zustaende zuruecksetzen (Trennung):
 	# FX aus (FOV restore) + HUD-Panel schliessen (idle = kein Zeichenlauf).
 	# v0.1.6.47 (6.8s): Warp-Zielzeile mitgeloescht.

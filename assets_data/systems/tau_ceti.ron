@@ -11,6 +11,9 @@
     id: "tau_ceti",
     // Anzeigename für UI und Logging.
     name: "Tau Ceti",
+    // Sicherheitsstatus (EVE-Stil, Prompt 6.9e): 0.4 = Low-Sec-Grenzzone
+    // (knapp unter der High-Sec-Schwelle 0.45; f32 in [-1.0, 1.0]).
+    security_status: 0.4,
     // Zonen nach ID (BTreeMap => deterministische Iteration; der Schlüssel
     // muss der jeweiligen Zonen-id entsprechen).
     zones: {

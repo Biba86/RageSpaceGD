@@ -530,6 +530,23 @@ pub struct StarSystemTemplate {
     /// Sicht-Kontext der Snapshots.
     #[serde(default)]
     pub space_objects: Vec<SpaceObject>,
+    /// Sicherheitsstatus (EVE-Stil, Prompt 6.9e, v0.1.6.55): `f32` in
+    /// [-1.0, 1.0] — steuert das clientseitige System-Info-Panel
+    /// (Security-Stufe, High/Low/Null-Sec-Klasse, Farbcodierung).
+    /// Default 1.0 (High-Sec) für unbekannte/alte Vorlagen und Mod-
+    /// Overlays (`#[serde(default)]` — Vorlagen-Muster wie
+    /// `space_objects`). Das Feld bleibt Katalog-lokal: keine
+    /// Wire-Berührung (Katalog ist server-/client-lokal, kein
+    /// Snapshot-Change, `PROTOCOL_ID` bleibt 6).
+    #[serde(default = "default_security_status")]
+    pub security_status: f32,
+}
+
+/// Default-Sicherheitsstatus für unbekannte/alte Vorlagen (Prompt
+/// 6.9e): 1.0 = High-Sec (EVE-Konvention; siehe
+/// [`StarSystemTemplate::security_status`]).
+fn default_security_status() -> f32 {
+    1.0
 }
 
 impl StarSystemTemplate {
@@ -1293,6 +1310,19 @@ mod tests {
             .system("sol_alpha")
             .expect("System sol_alpha muss im Katalog sein");
         assert_eq!(sol.name, "Sol Alpha");
+        // v0.1.6.55 (Prompt 6.9e): Sicherheitsstatus aus den Vorlagen-
+        // dateien (steuert das clientseitige System-Info-Panel;
+        // Balancing-Vorschlag — ohne das Feldergänzung würde der
+        // serde-Default 1.0 greifen).
+        assert_eq!(sol.security_status, 0.9f32);
+        let tau = catalog
+            .system("tau_ceti")
+            .expect("System tau_ceti muss im Katalog sein");
+        assert_eq!(tau.security_status, 0.4f32);
+        let sirius = catalog
+            .system("sirius_prime")
+            .expect("System sirius_prime muss im Katalog sein");
+        assert_eq!(sirius.security_status, -0.1f32);
 
         let belt = catalog
             .zone("sol_alpha_belt")
@@ -1356,6 +1386,7 @@ mod tests {
                 zones: zones.into_iter().map(|z| (z.id.clone(), z)).collect(),
                 stargates: gates.into_iter().map(|g| (g.id.clone(), g)).collect(),
                 space_objects: Vec::new(),
+                security_status: 1.0,
             }
         }
 

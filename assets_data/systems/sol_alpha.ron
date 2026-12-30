@@ -12,6 +12,9 @@
     id: "sol_alpha",
     // Anzeigename für UI und Logging.
     name: "Sol Alpha",
+    // Sicherheitsstatus (EVE-Stil, Prompt 6.9e): 0.9 = High-Sec-Heimat
+    // (f32 in [-1.0, 1.0]; steuert das clientseitige System-Info-Panel).
+    security_status: 0.9,
     // Zonen nach ID (BTreeMap => deterministische Iteration; der Schlüssel
     // muss der jeweiligen Zonen-id entsprechen).
     zones: {
