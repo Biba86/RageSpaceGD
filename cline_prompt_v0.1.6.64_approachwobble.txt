@@ -1,0 +1,130 @@
+# Prompt v0.1.6.64 — Kamera-Taumeln bei Annaeherung an grosse Objekte
+# (Sprungtor) per Doppelklick-Anflug: Vorhang-Oszillation des
+# Ansteuerungsvektors + Vollschub bis 500 m; Fix: Ziel-Winkelrate-
+# Deckelung in der Naehe + Bremsprofil + Standoff-bewusste Ankunft
+
+## Symptom (User, Wortlaut sinngemaess)
+"Wenn man sich einem Objekt naehert per Doppelklick, in dem Fall das
+Sprungtor, taumelt die Kamera. Bei weiteren Distanzen oder beim Klick
+ins All ist das nicht."
+
+## Eingegrenzte Ursache (verifiziert am Ist-Stand, vor Umsetzung
+## gegenchecken)
+AUSGESCHLOSSEN:
+- Kollision: `resolve_ship_collisions` ueberspringt Stargates explizit
+  (collision.rs:87-91 `SpaceObjectKind::Stargate => continue`) — kein
+  Push-out/Pendeln ueber Kollision.
+- Sprungtor-Jump-Controller: passiv (request-basiert, kein Kamera-/
+  FOV-/Screen-Effekt bei Annaeherung; nur Statuszeile).
+- Kamera-Glaettung selbst: Chase-Cam ist reiner Lock mit
+  frame-ratenunabhaengiger Glattung (camera_orbit_controller
+  `_update_chase_camera`, Speed-Lag seit 6.8o bewusst entfernt) —
+  sie kann nicht eigenes Taumeln erzeugen, folgt aber jedwedem
+  Bug-Pendel des Schiffs 1:1.
+
+VERDACHT (reihenfolge = Fix-Prioritaet):
+1. VORHANG-OSZILLATION: Der Ansteuerungsvektor `dir` (Ziel minus
+   Position) kippt in ObjektNAEhe immer schneller (flyby-artige
+   Geometrie, Winkelrate ~ v_perp / dist). Der Autopilot
+   (`approach.rs::approach_rotation_input`, 90°/s-Cap + Stopp-Gesetz
+   + Deadzone) pendelt den Bug hinter diesem schnell schwenkenden
+   Vektor her — die Chase-Cam folgt dem Bug -> sichtbares Taumeln in
+   den letzten Sekunden. Bei grosser Distanz / Leerraum-Ziel (50 km
+   voraus) kippt `dir` kaum -> kein Taumeln. Deckt sich exakt mit
+   User-Beobachtung.
+2. VOLLSCHUB BIS 500 m: `approach_step` gibt 75 % Schub bis zur
+   Ankunft (<= 500 m), dann endet der Autopilot und die Physik
+   bremst mit KONSTANTER Verzögerung (Trägheitsdämpfer-Pfad,
+   physics.rs:175-182). Der harte Schub->Bremse-Übergang in
+   Vollgeschwindigkeit (~187 m/s) ist der Moment, in dem das
+   Taumeln am staerksten sichtbar ist; bei grossen Meshes (Tor)
+   koennte zusaetzlich die Near-Plane des Kamera-Mesh mitten im
+   Objekt-Geometrie-Clipping landen (Flicker-Taumeln).
+
+## FIX (server-only + ggf. minimal Client, Wire byte-identisch —
+## KEIN PROTOCOL_ID-Bump)
+
+### 1. Winkelrate-Duekelung in der Nahzone (Hauptfix, approach.rs)
+Neue Konstante `APPROACH_ROT_FREEZE_DIST_M: f64` (Vorschlag 1_500 m —
+Balancing-Punkt, WHY im Kommentar): Unterhalb dieser Distanz zum
+Ziel wird die ZIEL-Winkelrate des Autopiloten auf die reale
+Kipp-Rate des Ansteuerungsvektors gedeckelt PLUS Margin, damit der
+Bug dem Vektor folgen kann ohne Vorhang:
+- Winkelrate von dir: `w_dir = |v_perp| / dist` mit
+  `v_perp = state.velocity - dir * (state.velocity.dot(dir))`
+  (state.velocity ist in WELTRAUM — so wie in approach_step
+  verfuegbar; Einheiten/Typen an den Ist-Stand anpassen, Zwei-
+  Ebenen-Regel beachten).
+- `desired_rate = min(stop_gesetz_rate, max(APPROACH_ROTATION_
+  RATE_DEG_S, w_dir * 1.5)  ... KAPPT NICHT NACH OBEN — sondern:
+  desired_rate = min(stop_gesetz, 90°/s) UNVERAENDERT; ZUSAETZLICH
+  in der Nahzone (< FREEZE_DIST) greift: desired_rate = min(
+  desired_rate, w_dir * 2.0 + 1°/s)` — WHY: unterhalb der Nahzone
+  darf der Bug NICHT laenger als der Vektor kippt; Ueberholen ist
+  die Pendel-Quelle.
+- Unterhalb FREEZE_DIST zusätzlich: wenn `angle <= DEADZONE`,
+  Rotationseingabe = 0 (bestehendes Verhalten) — unveraendert.
+
+### 2. Bremsprofil (Nebefix, approach.rs::approach_step)
+Statt Vollschub bis 500 m: Schub-Skalierung nach Bremsdistanz.
+- `brake_dist_m = |v|^2 / (2 * a_brake)` mit
+  `a_brake = inertia_damping * max_speed / BRAKE_STOP_SECONDS`
+  (dieselbe Formel wie der Physik-Bremszustand — Konstante/Formel
+  aus physics.rs referenzieren, nicht duplizieren, wenn exportierbar;
+  sonst benannte Kopie mit WHY + Querverweis).
+- `thrust_scale = (dist / brake_dist_m).clamp(0.0, 1.0)` — Schub
+  rampet linear auf 0, wenn die Bremsdistanz erreicht/naher ist.
+- Ankunftsschwellen (500 m / 2500 m / 0,5 m/s / 5°) UNVERAENDERT —
+  das Schiff bremst jetzt SANFT auf die Ankunft zu statt Vollgas.
+- APPROACH_THROTTLE_FRAC bleibt 0.75 (75 % ist Start-Schub, nicht
+  End-Schub).
+
+### 3. (Nur falls nach 1+2 noch Flicker) — NICHT jetzt bauen
+Near-Plane-Mesh-Clipping beim Tor: erst nach User-Abnahme von 1+2
+ansprechen (Kamera-Near-Plane oder Ankunfts-Standoff an Objekt-
+Ausdehnung). Im Abschlussbericht als "offen, falls persistierend"
+vermerken.
+
+## Tests (Baseline 294 waechst)
+- NEU `nahzone_deckt_ziel_winkelrate`: State mit Velocity quer zum
+  Ziel in < FREEZE_DIST -> desired rotation input <= w_dir-Skalierung
+  (reine Funktion extrahieren, damit testbar — z. B.
+  `approach_desired_rate(dir_rate_rad_s, dist, angle, dt)`).
+- NEU `bremsprofil_rampet_schub_gegen_bremsdistanz`: dist gross ->
+  volle 0.75; dist = brake_dist/2 -> ~0.375 (Toleranz); dist >=
+  brake_dist*2 -> 0.75.
+- Bestehende Anflug-Tests (6.60/6.62) muessen gruendig bleiben —
+  falls sie `Flying`-Input mit exakt 0.75 bei grosser Distanz
+  pruefen: Distanz im Fixture gross waehlen (bremsprofil ist dort
+  no-op).
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 294 + neue; handshake_binary braucht freien UDP 5000).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   (Debug-.so-Mtime-Fallstrick 6.57/6.59 beachten).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog; Selftests getrennt, Gate-Protokoll 6.53).
+4. VERSION.md Top-Entry ## v0.1.6.64 (server-only, Wire
+   byte-identisch, PROTOCOL_ID bleibt 9; "Offen (manuell)":
+   Fenster-Lauf). ROADMAP: Workflow-Notiz
+   cline_prompt_v0.1.6.64_approachwobble.txt + 6.10-Notiz (Playtest-
+   Befund Kamera-Taumeln bei Tor-Anflug -> Vorhang-Oszillation +
+   Vollschub-Ankunft).
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. Doppelklick auf Sprungtor aus grosser Distanz: Anflug LAEUFT
+   RUHIG — kein Taumeln in den letzten ~2 s; Schiff bremst sichtbar
+   sanft vor dem Tor.
+2. Doppelklick Asteroid/Wrack/Schiff: analog ruhig.
+3. Leerraum-Klick: unveraendert ruhig.
+4. Falls ein Rest-Flicker IM Tor-Mesh bleibt: melden (dann Near-
+   Plane-Followup, Abschnitt 3).
+
+## Restriktionen
+- Kein .unwrap()/.expect(); approach.rs < 450 Z. (aktuell ~285).
+- Physics.rs NICHT anfassen (Formel referenzieren/kommentieren).
+- Wire/Telemetrie unveraendert.
+- Abschlussbericht: Commit-Hash, Diff-Stat, neue/extrapolierte Tests,
+  Gate-Exits, Rest-Flicker-Einschaetzung.
