@@ -1,0 +1,91 @@
+# Prompt v0.1.6.65 — Anflug-Wackeln frueh abfedern (Vorhang-Deckel
+# DISTAENZABHAENGIG) + HUD-Zaehler zur Idle-Zeit leeren
+
+## Symptom (User, Video fehler2.webm, FRISCHER 6.64-Build, 23:31)
+Doppelklick-Anflug auf das Sprungtor aus NAEHE (~1-2 km, 630 m/s
+Vollgas): Das Tor kippt waehrend des Anflugs sichtbar durchs Bild
+(Frame-Analyse t=39-46 s: Anflug startet im Vollgas-Flug mit grossem
+Winkel, der Bug pendelt hinter dem schnell schwenkenden
+Ansteuerungsvektor). Der 6.64-Nahzone-Deckel (APPROACH_ROT_FREEZE_
+DIST_M = 1500 m) greift damit ZU SPAET: Die Vorhang-Oszillation
+entsteht schon bei KILOMETER-Distanz.
+
+## ROOT CAUSE (Mathematik, vor Umsetzung gegenchecken)
+Die Winkelrate des Ansteuerungsvektors ist w_dir = |v_perp| / dist —
+die Distanz steht im Nenner. Bei 630 m/s Queranteil und 3 km Distanz
+sind das ~12°/s, bei 500 m ~72°/s: Der 90°/s-Bug kann dem Vektor
+erst nahe am Ziel folgen und pendelt dort. Der fix-statische Deckel
+greift nur < 1500 m.
+
+## FIX (server-only, approach.rs, Wire byte-identisch — PROTOCOL_ID
+## bleibt 9)
+
+### 1. Distanzabhaengiger Winkelrate-Deckel (Hauptfix)
+approach_desired_rate (aus 6.64): Deckel NICHT mehr statisch,
+sondern kontinuierlich:
+- rate_cap = min(MAX_RATE (90°/s), max(FLOOR_DEG_S, K * w_dir))
+  mit K = 2.0 (wie 6.64) und neuem FLOOR_DEG_S (Vorschlag 8°/s —
+  WHY-Kommentar: unterhalb der Floor-Rate waere der Anflug fuer den
+  Menschen unuesentlich traeg; Balancing-Punkt).
+- Der 1500-m-Deckel aus 6.64 wird DURCH die kontinuierliche Formel
+  ERSETZT (nicht doppelt anwenden) — APPROACH_ROT_FREEZE_DIST_M kann
+  entfallen oder bleibt nur als Kommentar-Historie.
+- Bestands-Test nahzone_deckt_ziel_winkelrate anpassen: Testet jetzt
+  die kontinuierliche Deckelung bei BELIEBIGER Distanz (z. B. 3 km
+  mit grosser Quervelocity -> rate <= 2*w_dir + small).
+- Stopp-Gesetz/Deadzone/Feedforward-Pfade unveraendert; der Deckel
+  wirkt NUR als Obergrenze.
+
+### 2. HUD-Zaehler bei idle-Anflug leeren (Nebenbefund aus Video)
+Während des 6.60-Anflugs (KEIN Warp) zeigte das Warp-HUD noch
+"Warping 629 m/s" (alte Warp-Telemetrie steht fest, waehrend der
+Autopilot laeuft). Pruefe zuerst: Liegt es am Client (warp_hud.gd
+wird nach Anflug-Beginn nicht neu gefeed) oder an der Server-
+Telemetrie? Fix minimal:
+- Wenn der Anflug (AlignToCommand approach=true) startet, sende
+  einmalig ein Idle-Telemetrie-Update (bestehender Pfad!
+  warp_hud.feed("idle", ...) existiert in main.gd) oder lasse den
+  HUD-Zaehler nach X s ohne neue Warp-Phase von selbst auslaufen
+  (Client-seitig, warp_hud.gd). KEINE neuen Wire-Felder.
+- Wenn die Ursache Server-seitig ist (veraltete Telemetrie wird
+  weitergesendet): im Abschlussbericht erlaeutern und die
+  Client-seitige Variante bauen (sauberer, kein Protocol-Risiko).
+
+## Tests (Baseline 300 waechst)
+- Bestehenden Nahzone-Test auf die kontinuierliche Deckelung
+  umbauen/erweitern (Distanz-Parameter 500 m UND 3 km, beide
+  rate <= K*w_dir + Floor-Toleranz).
+- NEU winkelrate_deckel_skaliert_mit_distanz: gleiche Quervelocity
+  bei 500 m vs 5 km -> Deckel bei 5 km kleiner (Formel-Test).
+- HUD-Fix: GDScript-seitig kein Rust-Test noetig; falls Client-Rust
+  angefasst wird, dort Test.
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 300; handshake_binary: freier UDP 5000 noetig).
+2. BUILD-FRISCHE-REGEL (.clinerules, Nutzer 30.12): Bei jeder
+   Rust-Aenderung ZUERST "cargo clean -p ragespace_client && cargo
+   build --workspace", dann "./scripts/check_gdextension.sh"
+   ("ok"), dann Headless-Gate. Im Abschlussbericht den frischen
+   .so-Relink explizit vermerken.
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog; Selftests in GETRENNTE Laeufe).
+4. VERSION.md Top-Entry ## v0.1.6.65 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.65_wobbelfrueh.txt + 6.10-Notiz (Video-Befund
+   39-46 s: Anflug aus Naehe pendelt trotz 6.64-Nahzone-Deckel).
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. Doppelklick-Anflug auf das Tor aus 1-3 km bei Vollgas: KEIN
+   Kippen/Pendeln des Tors mehr; sanfte Annäherung.
+2. Anflug aus grosser Distanz: unveraendert ruhig.
+3. Leerraum-Klick (~180°-Wende): stabil (6.64-Verhalten bleibt).
+4. Warp-HUD zeigt waehrend eines Rein-Anflugs (kein Warp) keine
+   alte "Warping"-Zeile mehr.
+
+## Restriktionen
+- Kein .unwrap()/.expect(); approach.rs < 450 Z. (aktuell 427 —
+  Wuchs minimal halten, ggf. Test auslagern).
+- Wire/Telemetrie-Felder unveraendert.
+- Abschlussbericht: Commit-Hash, Diff-Stat, Tests, Gate-Exits,
+  HUD-Ursachen-Findung (Client vs. Server).
