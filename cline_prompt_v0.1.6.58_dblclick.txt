@@ -1,0 +1,72 @@
+# Prompt v0.1.6.58 — Overview-Doppelklick: Direktanflug auf Ziel (Client, Wire unveraendert)
+
+## Wunsch (User, Wortlaut sinngemaess)
+Fix: Doppelklick auf ein Objekt in der Uebersicht soll das Schiff
+AUFRICHTEN UND SCHUB GEBEN — also Direktanflug zum Objekt.
+
+## Verifizierte Repo-Fakten (Ist-Stand, vor Umsetzung gegenchecken)
+- Doppelklick ist ein BEWUSSTER Platzhalter: overview_row_list.gd
+  Z. ~241: `if button.double_click: print("... Standardaktion folgt
+  mit einem spaeteren Prompt.")`.
+- Autopilot existiert serverseitig seit v0.1.6.33: warp_runtime/
+  tick.rs steuert Rotation + Schub zum Ziel (Tests
+  autopilot_rotiert_bug_zum_ziel_dann_gate_pass,
+  autopilot_schub_beschleunigt_entlang_ansteuerung,
+  autopilot_gate_passyiert_mit_f32_physik_writeback).
+- _request_warp(row, range_m) in overview_panel.gd Z. ~454 ist die
+  komplette Chain (entity_id -> warp_to_target, category == "bookmark"
+  -> warp_to_position, emits warp_requested -> HUD "Warp zu: <Name>").
+- Menu-Eintrag MENU_WARP_ZERO = 0 m ("Warp direkt am Ziel") nutzt
+  denselben Pfad — Doppelklick wird dieser Eintrag per Geste.
+
+## Aenderung (client-only, eine Datei, ~+10 Z.)
+godot/scripts/overview_row_list.gd, in _on_row_input (MOUSE_BUTTON_LEFT,
+double_click-Zweig, Z. ~241):
+1. Platzhalter-Print ENTFERNEN.
+2. Zeile live nachschlagen (v0.1.6.10-Muster: NICHT ein veraltetes
+   Dictionary im Handler binden — expliziter Typ `var row: Dictionary
+   = _model.row_by_id(row_id)`), dann:
+   - row leer -> nichts tun (kein Ziel; Select bleibt wie bisher).
+   - sonst `_panel._request_warp(row, 0.0)` aufrufen (0 m = direkt am
+     Ziel; dieselbe Semantik wie MENU_WARP_ZERO).
+3. WHY-Kommentar: Doppelklick = Direktanflug (User-Wunsch); Autopilot
+  uebernimmt Ausrichten+Schub serverseitig (v0.1.6.33); Selection
+   (select_row + _refresh_selected) bleibt UNVERAENDERT vor dem Warp,
+   damit Sichtbarkeit/Highlight erhalten.
+4. Kein Doppel-Warp bei TRIPLE-click o. a.: double_click ist von Godot
+   nur beim 2. Klick des Paares true — kein Further Guard noetig;
+   EIN-WORT-Kommentar falls noetig.
+
+## Bewusst KEINE Aenderungen
+- overview_panel.gd / Bridge / Server: unangetastet (Chain existiert).
+- PROTOCOL_ID bleibt 6, Wire byte-identisch.
+- RMB-Kontextmenue: unveraendert (Doppelklick ist ZUSATZ-Geste).
+- Kein neuer Locale-Key (kein neuer Text; Placeholder-Print fiele weg,
+  das ist beabsichtigt).
+
+## Verifikation (4-Takt, client-only wie 6.9c/6.9d)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 279/279/17 Suiten haelt exakt).
+2. cargo build --workspace && ./scripts/check_gdextension.sh.
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: im Rohlog (6.9c-Lehre). Bestehende Suiten laufen:
+   RAGESPACE_OVERVIEW_SELFTEST=1 -> Fehler: 0; RMB-Selftest -> Fehler: 0
+   (GETRENnte Laeufe, Gate-Protokoll v0.1.6.53).
+4. VERSION.md Top-Entry ## v0.1.6.58; ROADMAP: Workflow-Notiz (Z. ~313)
+   Prompt-Artefakt cline_prompt_v0.1.6.58_dblclick.txt eintragen;
+   6.8s-Artefakt-Zeile (Overview) um "+ Doppelklick-Direktanflug
+   (v0.1.6.58)" ergaenzen (kein neuer Unterblock noetig — Mini-Fix).
+
+## Manuell offen (User-Fensterlauf)
+Doppelklick auf Station/Gt/Objekt-Row -> Schiff richtet aus + Schub
+(Autopilot-Phasen im Warp-HUD sichtbar: Aligning/Accelerating...),
+HUD-Zeile "Warp zu: <Name>". Abbruch wie bisher (Ctrl+Space oder
+neue Warp-Anfrage).
+
+## Restriktionen
+- overview_row_list.gd bleibt < 400 Z. (aktuell 380).
+- Kein .unwrap()/.expect(); GDScript-Stil: explizite Typen wo noetig
+  (6.8t/6.9c-Lehren: := bei ungetypten Dictionaries vermeiden).
+- Abschlussbericht: Commit-Hash, Diff der einen Datei, Testzahl,
+  Gate-Exits, manuelle Pruefpunkte.
