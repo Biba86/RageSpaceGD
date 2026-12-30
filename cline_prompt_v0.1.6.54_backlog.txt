@@ -1,0 +1,97 @@
+# Prompt v0.1.6.54 — Backlog-Cleanup nach 6.9: Test-Harness-Fix + Refactoring-Inkremente
+
+## Kontext
+Roadmap 6.9 ist COMPLETE (a–d, v0.1.6.50–.53, HEAD 7b51772). Dieser Prompt
+räumt die vereinbarte Rest-Liste ab, BEVOR 6.10 (Großer finaler Test)
+startet. Drei inkrementelle Phasen in FESTER Reihenfolge, jede mit eigenem
+Commit. Kein Feature-Code, kein Gameplay-Verhalten aendert sich.
+
+## Phase 1 — Test-Harness-Fix: RMB+OVERVIEW kombinierbar (1 Commit)
+
+Bekannter Vorbeat-Befund (in VERSION.md v0.1.6.53 dokumentiert):
+RAGESPACE_RMB_SELFTEST=1 und RAGESPACE_OVERVIEW_SELFTEST=1 im SELBEN
+Prozess-Lauf => die RMB-Zeilen-Wartung verhungert ("keine Zeilen nach
+15000 ms"), obwohl Snapshots live eintreffen. Auf HEAD reproduzierbar (3/3),
+per Stash-A/B gegen 1552093 als vorbestehend bewiesen — KEINE 6.9d-
+Regression.
+
+Ursache-Verdacht (vom 6.9d-Abschlussbericht): der Chrome-Selbsttest
+(overview_window_chrome_selftest.gd) laedt das Panel in Szenario 9 ("Pin/✕
+end-to-end", Zeile ~158) am Ende GESCHLOSSEN zurueck; danach findet der
+RMB-Test keine offenen Zeilen mehr.
+
+Auftrag:
+1. In godot/scripts/overview_window_chrome_selftest.gd: Nach Szenario 9 das
+   Panel explizit wieder oeffnen (gleicher Reopen-Pfad wie die Szenarien
+   davor) und die Model-Zustuecke (menu_open=false, Zeilen leer) zurueck-
+   setzen, damit der naechste Selbsttest in derselben Prozess-Session
+   sauber startet. WHY-Kommentar mit dem Konflikt-Bezug.
+2. Verify: RMB allein, OVERVIEW allein, und BEIDE Flags im GLEICHEN Lauf
+   (Reihenfolge RMB+OVERVIEW und OVERVIEW+RMB) — alle "Fehler: 0", 0
+   SCRIPT ERROR im Rohlog (6.9c-Lehre: Zaeler kann "Fehler: 0" melden,
+   obwohl ein SCRIPT ERROR durchging).
+3. Gate-Protokoll in VERSION.md aktualisieren: Der Einzeiler ermoeglicht
+   wieder kombinierbare Laeufe; die Regel "Selbsttests in getrennten
+   Laeufen" bleibt als Default bestehen, bis nachgewiesen, dass beide
+   Flags gefahrlos koexistieren.
+Datei bleibt unter 300 Z. (aktuell 258).
+
+## Phase 2 — Push-Freigabe einholen (KEIN Cline-Commit)
+
+main steht 2 Commits vor origin/main (1552093, 7b51772). Push ist NICHT
+automatisch: Frag den User ("Push main -> origin?"), fuehre bei Zusage
+`git push origin main` aus und melde das Ergebnis. Bei Ablehnung: nothing
+to do, Phase 3 trotzdem weiter (Push spaeter).
+
+## Phase 3 — Refactoring:combat.rs-Zerlegung (eigener Commit, KEIN Verhaltens-Change)
+
+crates/ragespace_server/src/combat.rs liegt bei 3114 Zeilen (Produktions-
+code + Tests) und ist seit Langem der groesste Uertretung des
+450-Z.-Ziels. NUR combat.rs in diesem Prompt anfassen (net.rs 3158,
+main.gd 1149, overview_model.gd 597 folgen in separaten Prompt-Inkrementen
+— EINER PRO DATEI, niemals gebuendelt).
+
+Auftrag (Reines Verschieben, 1:1, keine Logik-Änderung):
+1. combat.rs in Submodul-Struktur aufspalten nach dem bestehenden
+   net.rs/sector_aoi-Muster (Verzeichnis-Modul mit mod.rs oder flache
+   combat/-Dateien + `pub use`-Reexporte in lib/net):
+   - combat/mod.rs        — Modul-Doku, Reexporte, gemeinsame Typen
+   - combat/errors.rs     — CombatError + Display
+   - combat/state.rs      — ShipCombat-Struktur, Ship-Felder, ensure_ship,
+                            Accessoren (ship_zone, cruise_speed_multiplier,
+                            is_cloaked)
+   - combat/weapons.rs    — fire_weapons, Trefferaufloesung, Schadenaender
+   - combat/mining.rs     — tick/mining-Pfade (Bergbau-Laserschleife)
+   - combat/cloak.rs      — epoch_ms_now, GATE_CLOAK_MS, cloak_helper,
+                            Weapon-Timer-Konstanten/Helfer (6.9b)
+   - combat/stargate.rs   — activate_stargate + resolve_stargate_target +
+                            Stargate-Konstanten (6.9a/6.9b)
+   Genaue Aufteilung an die REALLEN Funktions-Grenzen anpassen — die Liste
+   ist Vorschlag; Prioritaet: cohesive Themen, keine Rieisen-Dateien.
+2. Tests: Die #[cfg(test)]-Suiten zu den jeweiligen Submodulen mitnehmen
+   (Nahelogik bleibt nah am Code). Oeffentliche API ueber mod.rs
+   unveraendert — combat.rs-Aufloeser (crate::combat::...) kompilieren
+   durch Reexporte OHNE Umstellung; Optionale Nachfassei auf die neuen
+   Pfade erst in einem Folgebeat.
+3. Wire/Protokoll: Unverandert. PROTOCOL_ID bleibt 6.
+4. Gate (4-Takt, VOLL STAENDIG — anders als bei den letzten Docs/Client-
+   Beats ist hier Rust betroffen):
+   cargo fmt --all --check; cargo check --workspace; cargo clippy
+   --workspace --all-targets (0 Warnungen); cargo test --workspace
+   (Baseline: 279 passed / 0 failed / 17 Suiten — MUSS exakt halten);
+   cargo build --workspace; scripts/check_gdextension.sh;
+   godot --headless --quit-after 300 (0 ERROR im Rohlog).
+5. Beweis-Pflicht im Abschlussbericht: `git diff --stat` je Datei plus
+   Zeilenbilanz (alt vs. neu je Modul), Testzahl vor/nach identisch.
+
+## Bewusst NICHT in diesem Prompt
+- net.rs / main.gd / overview_model.gd Refactoring (eigene Prompts, eine
+  Datei je Prompt — v0.1.6.55+ reserviert).
+- 6.10 Großer finaler Test (eigener Prompt nach diesem Cleanup).
+- Fenster-Lauf 6.9d Schwarzblende (manuell, User — nicht Cline).
+
+## Abschlussbericht-Pflicht
+Pro Phase: Commit-Hash, Datei-/Zeilenbilanz, Gate-Exits, Testzahl.
+Phase 3 zusaetzlich: Modulaufteilung mit Zeilen je Submodul (Ziel: keins
+ueber ~700 Z.). ROADMAP-Workflow-Notiz (Z. ~311) um diesen Cleanup-
+Prompt ergaenzen (Konvention seit 6.6h: cline_prompt_v0.1.6.54_*.txt).
