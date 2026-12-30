@@ -1,0 +1,89 @@
+# Prompt v0.1.6.57 — net.rs-Zerlegung (Backlog, vor 6.10) — 1:1 ohne Verhaltens-Aenderung
+
+## Kontext
+Nach combat.rs (v0.1.6.54, 3114 -> combat/ 8 Submodule) ist net.rs mit
+3158 Zeilen dasgroesste Modul des Servers. Gleiche Regel wie Phase 3:
+REINES VERSCHIEBEN, 1:1, KEINE Logik-Aenderung, KEIN Wire-Change
+(PROTOCOL_ID bleibt 6). Ein Commit.
+
+## Ist-Struktur (verifiziert, vor Umsetzung gegenchecken)
+crates/ragespace_server/src/net.rs — 3158 Z., davon:
+- Produktionscode :139–2182 (~2044 Z.), Tests :2183–3158 (976 Z.,
+  `mod tests` bei :2184, 25 #[test]-Fnktionen).
+Aufgelenkte Grobblöcke (Zeilen sind NAEHERUNG, echte Grenzen waehlen):
+- :139–280   Konstanten + StartWorldContent + ServerRunConfig
+- :281–912   run() — Tick-Loop/Server-Start (~630 Z., groesster Block)
+- :913–1002  restore_player_account, MessageContext, world_positions
+- :1014–1084 Stargate-Dropout (Konstante, Seed, spawn_state)
+- :1085–1219 Sende-Helfer (combat/warp/telemetry/hangar-result,
+  broadcast_admin_message, item_unit_mass_kg)
+- :1220–1620 handle_client_messages / handle_raw_message (Dispatch)
+- :1621–1868 Warp-Handler-Kette (command/position/resolved/aim/err)
+- :1869–2033 handle_hangar_transfer (+ item_unit_mass_kg von oben)
+- :2034–2182 Physik-Step + Snapshot-Broadcast
+ACHTUNG: Es gibt bereits ein crates/ragespace_server/src/warp_runtime/-
+Verzeichnis — Warp-RUNTIME liegt dort schon; die net.rs-Warp-HANDLER
+(sind HTTP-/Dispatch-seitig) bleiben in net/, NICHT nach warp_runtime
+ziehen. ebenso: start_world.rs / persistence.rs / admin.rs / grid_state.rs
+/ warp_mode.rs sind eigene Module und bleiben unangetastet.
+
+## Zerschneidungs-Vorschlag (net/-Verzeichnis nach combat/-Muster)
+- net/mod.rs        — Modul-Doku, mod-Dekls., pub-use-Reexporte,
+                      Konstanten (TICK_HZ, TICK_DURATION, DEFAULT_*),
+                      StartWorldContent, ServerRunConfig, restore_player_account
+- net/runner.rs     — run() + Tick-Loop-Interne
+- net/dispatch.rs   — MessageContext, handle_client_messages,
+                      handle_raw_message, world_positions
+- net/sending.rs    — alle send_*-Helfer + broadcast_admin_message
+- net/warp.rs       — Warp-Handler-Kette (:1621–1868) + warp_result_err
+- net/hangar.rs     — handle_hangar_transfer + item_unit_mass_kg
+- net/stargate.rs   — STARGATE_DROPOUT_DISTANCE_M, dropout_seed,
+                      stargate_spawn_state (Name kollidiert NICHT mit
+                      combat/stargate.rs — anderes Modul, pub(super)-Grenzen)
+- net/snapshot.rs   — step_all_ship_physics, broadcast_world_snapshot
+- Tests (:2183–3158) zu den Submodulen MITNEHMEN (Naehe wie bei
+  combat/mod.rs akzeptabel: falls ein Test viele Module beruehrt,
+  bleibt er in net/mod.rs-Tests — WHY-Kommentar).
+Aufteilung an reale Funktionsgrenzen anpassen; Prioritaet cohesive
+Themen, keine Datei ueber ~700 Z. Produktionscode (Test-Blocke
+ausgenommen — combat/mod.rs-Praezedenz).
+
+## Oeffentliche API-Pflicht
+admin.rs nutzt crate::net::TICK_HZ und crate::net::ServerRunConfig
+(admin.rs:84); main.rs nutzt ragespace_server::net::run /
+ServerRunConfig. Reexporte in net/mod.rs halten ALLE
+crate::net::…-Pfade kompiliert OHNE Umstellung der Konsumenten
+(wie combat-Reexporte in v0.1.6.54).
+
+## Bewusst KEINE Aenderungen
+- Keine Logik, keine Signaturen, keine Msg-Varianten; PROTOCOL_ID 6.
+- warp_runtime/, start_world.rs, persistence.rs, admin.rs, grid_state.rs,
+  warp_mode.rs, combat/: unangetastet.
+- Client-Crate/GDScript: unangetastet.
+
+## Verifikation (4-Takt, VOLL — Rust betroffen)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 279 passed / 0 failed / 17 Suiten MUSS exakt halten).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   (Achtung 6.9e-Fallstrick: bei nur-Server-Aenderung relinkt cargo die
+   .so moeglicherweise nicht — bei Doctor-VERALTET-Falschmeldung
+   `cargo clean -p ragespace_client` + Rebuild, wie in v0.1.6.54).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: im Rohlog.
+4. VERSION.md Top-Entry ## v0.1.6.57; ROADMAP 6.8b-Refactoring-Backlog-
+   Notiz: combat.rs ERLEDIGT + net.rs ERLEDIGT vermerken (falls dort
+   gefuehrt); Workflow-Notiz (Z. ~311): Prompt-Artefakt
+   cline_prompt_v0.1.6.57_netrefactor.txt eintragen.
+
+## 1:1-Nachweis (Pflicht, wie Phase 3)
+Backup vor Start: cp crates/ragespace_server/src/net.rs
+/tmp/net_v57_backup.rs. Nachher Block-Diff (normalisiert: Leerzeilen,
+Klammern, mod-Header) je Modul gegen das Backup — Abweichungen nur
+formatbedingt, semantisch 0. Bericht: git diff --stat + Zeilenbilanz
+alt/neu je Submodul + Bestaetigung keine Altzahlen-Drift.
+
+## Restriktionen
+- Kein .unwrap()/.expect() HINZUFUEGEN (bestehende bleiben, wie sie sind).
+- Ein Commit. Abschlussbericht: Commit-Hash, Modultabelle mit Zeilen,
+  Testzahl vor/nach (279/279), Gate-Exits, Backup-Pfad.
