@@ -175,13 +175,20 @@ pub enum ClientMessage {
     ///
     /// v0.1.6.60 (Prompt 6.60): `approach = true` wechselt vom reinen
     /// Peilungs-Manöver (Timed-Warp-Vorbereitung) zum **sichtbaren
-    /// Anflug** — serverseitiger Autopilot (Rotation zum Ziel + 50 %
-    /// Schub, Ankunft ~500 m vor dem Ziel, Abbruch bei manuellem
-    /// Steuer-Input oder `CancelWarpCommand`; kein Energie-Abzug, keine
-    /// Warp-Runtime). Doppelklick auf eine Zeile + RMB „Anfliegen"
-    /// (Grid-Lage oder Objekt-/Entitäts-Zeile).
+    /// Anflug** — serverseitiger Autopilot (Rotation zum Ziel + Schub
+    /// `APPROACH_THROTTLE_FRAC` — bewusst symbolisch, der Wert wurde in
+    /// v0.1.6.62 von 50 % auf 75 % angepasst, Ankunft ~500 m vor dem
+    /// Ziel, Abbruch bei manuellem Steuer-Input oder `CancelWarpCommand`;
+    /// kein Energie-Abzug, keine Warp-Runtime). Doppelklick auf eine
+    /// Zeile + RMB „Anfliegen" (Grid-Lage oder Objekt-/Entitäts-Zeile).
+    ///
+    /// v0.1.6.61 (Prompt 6.61): `target` darf nun auch
+    /// [`TargetRef::Position`] sein — Doppelklick in den Leerraum der
+    /// Weltraum-Szene (Anflug in Cursor-Richtung) und Anflug auf
+    /// Asteroiden/Wracks (Wire-Bump 8→9).
     AlignToCommand {
-        /// Ziel-Referenz für das Align-Manöver.
+        /// Ziel-Referenz für das Align-Manöver (v0.1.6.61: inkl.
+        /// [`TargetRef::Position`]).
         target: TargetRef,
         /// Sichtbarer Anflug statt reiner Peilung (v0.1.6.60;
         /// ANGEHÄNGT hinter `target` — Wire-Bump 7→8).
@@ -1143,6 +1150,27 @@ mod tests {
             let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
             assert_eq!(msg, decoded);
         }
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): Wire-Bump 8→9 — `TargetRef::Position` ist
+    /// die dritte Variante (Diskriminante 2). Payload: 4 Bytes
+    /// Varianten-Index + 4 Bytes TargetRef-Diskriminante + 24 Bytes
+    /// (3× f64 LE — feste Arrays haben KEIN Längenpräfix) + 1 Byte
+    /// `approach` = 33 Bytes.
+    #[test]
+    fn align_to_command_position_target_wire_format() {
+        let msg = ClientMessage::AlignToCommand {
+            target: crate::space::TargetRef::Position([1.5e11, -2.0, 3.25]),
+            approach: true,
+        };
+        let bytes = bincode::serialize(&msg).unwrap();
+        assert_eq!(bytes.len(), 33);
+        assert_eq!(&bytes[0..4], &12u32.to_le_bytes());
+        // TargetRef-Diskriminante 2 = Position (dritte Variante).
+        assert_eq!(&bytes[4..8], &2u32.to_le_bytes());
+        assert_eq!(&bytes[32..33], &[1u8]);
+        let decoded: ClientMessage = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(msg, decoded);
     }
 
     #[test]

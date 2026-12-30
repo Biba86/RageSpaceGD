@@ -323,6 +323,9 @@ mod tests {
     use super::dispatch::{handle_raw_message, world_positions, MessageContext};
     use super::snapshot::step_all_ship_physics;
     use super::stargate::STARGATE_DROPOUT_DISTANCE_M;
+    // v0.1.6.61 (Prompt 6.61): Positions-Ziel-Auflösung + Finite-Validator
+    // (net/warp.rs) für die Anflug-auf-Position-Tests.
+    use super::warp::{resolve_warp_aim, validate_target_finite};
     use super::*;
     // Welt-Koordinaten (Vec3) für den Effective-Masse-Physik-Test (4.1)
     // und die Sprungtor-Determinismus-Tests (6.9a, DVec3).
@@ -1139,6 +1142,107 @@ mod tests {
         assert!(
             rig.approaches.contains_key(&7),
             "Null-Input darf den Anflug nicht brechen"
+        );
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): Doppelklick in den Leerraum der
+    /// Weltraum-Szene schickt `TargetRef::Position` — der Anflug-
+    /// Autopilot startet auf die absolute Ziel-Position (Exklusion
+    /// 0.0, KEINE Warp-Runtime).
+    #[test]
+    fn approach_command_position_ziel_startet_autopilot() {
+        let mut rig = WarpRig::new();
+        // Eigenes Schiff steht bei (0,0,0) (ShipPhysicsState::new());
+        // Ziel 50 km entfernt (> 500 m Anflug-Radius).
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Position([0.0, 0.0, -50_000.0]),
+            approach: true,
+        });
+        assert!(
+            rig.approaches.contains_key(&7),
+            "Positions-Anflug muss registriert sein"
+        );
+        assert_eq!(
+            rig.approaches
+                .get(&7)
+                .map(|approach| approach.target_position_m),
+            Some(DVec3::new(0.0, 0.0, -50_000.0)),
+            "Ziel-Position muss exakt übernommen werden"
+        );
+        assert!(
+            rig.warp_runtimes.is_empty(),
+            "Positions-Anflug startet KEINE Warp-Runtime"
+        );
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): Nicht-finite Koordinaten in
+    /// `TargetRef::Position` werden abgelehnt, BEVOR Seed/Physik sie
+    /// anfassen (Wire-Validität vor Physik) — der Anflug startet nicht.
+    #[test]
+    fn approach_command_position_nonfinite_wird_abgelehnt() {
+        let mut rig = WarpRig::new();
+        rig.send(&ClientMessage::AlignToCommand {
+            target: TargetRef::Position([f64::NAN, 0.0, 0.0]),
+            approach: true,
+        });
+        assert!(
+            rig.approaches.is_empty(),
+            "Nonfinite Position darf keinen Anflug starten"
+        );
+        assert!(rig.warp_runtimes.is_empty());
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): `resolve_warp_aim` löst `Position`
+    /// direkt auf (Exklusion 0.0 wie Entity/Bookmark); nicht-finite
+    /// Koordinaten liefern `None` (Defense-in-depth — die Caller
+    /// lehnen vorher via `validate_target_finite` mit präziser Meldung
+    /// ab).
+    #[test]
+    fn resolve_warp_aim_position_zweig() {
+        let mut rig = WarpRig::new();
+        let ctx = MessageContext {
+            pending_flight_inputs: &mut rig.pending_flight_inputs,
+            catalog: &rig.catalog,
+            base_ship: &rig.base_ship,
+            ship_templates: &mut rig.ship_templates,
+            combat: &mut rig.combat,
+            world_store: &rig.world_store,
+            ship_states: &mut rig.ship_states,
+            warp_runtimes: &mut rig.warp_runtimes,
+            approaches: &mut rig.approaches,
+            warp_mode: rig.warp_mode,
+            tick: rig.tick,
+        };
+        let aim = resolve_warp_aim(&ctx, 7, &TargetRef::Position([1.0, 2.0, 3.0]));
+        assert_eq!(
+            aim.map(|aim| aim.target_position_m),
+            Some(DVec3::new(1.0, 2.0, 3.0)),
+            "Positions-Ziel = exakte Ziel-Position"
+        );
+        assert_eq!(
+            aim.map(|aim| aim.exclusion_radius_m),
+            Some(0.0),
+            "Positions-Ziele haben keinen Standoff-Radius"
+        );
+        assert!(
+            resolve_warp_aim(&ctx, 7, &TargetRef::Position([f64::NAN, 0.0, 0.0])).is_none(),
+            "Nonfinite Position darf nicht aufgelöst werden"
+        );
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): `validate_target_finite` lehnt NaN/±Inf
+    /// in `TargetRef::Position` ab; Object/Entity sind immer gültig.
+    #[test]
+    fn validate_target_finite_lehnt_nonfinite_position_ab() {
+        assert!(
+            validate_target_finite(&TargetRef::Object("sol_alpha_station".to_string())).is_ok()
+        );
+        assert!(validate_target_finite(&TargetRef::Entity(42)).is_ok());
+        assert!(validate_target_finite(&TargetRef::Position([0.0, 0.0, 0.0])).is_ok());
+        assert!(validate_target_finite(&TargetRef::Position([f64::NAN, 0.0, 0.0])).is_err());
+        assert!(
+            validate_target_finite(&TargetRef::Position([0.0, f64::INFINITY, -f64::INFINITY]))
+                .is_err()
         );
     }
 

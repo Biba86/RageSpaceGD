@@ -57,6 +57,9 @@
 //!   v0.1.6.60 (Prompt 6.60): `align_to_target`/`align_to_object`
 //!   erhalten den Parameter `approach` (serverautoritativer Anflug-
 //!   autopilot statt Warp-Runtime — sichtbarer Anflug zum Ziel).
+//!   v0.1.6.61 (Prompt 6.61): `align_to_position(x, y, z)` (Anflug-
+//!   autopilot auf eine absolute Welt-Position — Doppelklick in den
+//!   Leerraum der Weltraum-Szene; Wire `TargetRef::Position`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -583,6 +586,24 @@ impl NetworkNode {
         };
         client
             .send_align_to_target(TargetRef::Object(object_id), approach)
+            .is_ok()
+    }
+
+    /// v0.1.6.61 (Prompt 6.61): Anflug-Autopilot auf eine absolute
+    /// Welt-Position (`ClientMessage::AlignToCommand` mit
+    /// `TargetRef::Position`, zuverlässiger Channel) — Doppelklick in
+    /// den Leerraum der Weltraum-Szene (User-Wunsch „NICHT SPRINGEN!“).
+    /// `x`/`y`/`z` sind f64-Meter der Ziel-Position; der Server lehnt
+    /// nicht-finite Koordinaten ab (`WarpResult` mit Fehlermeldung).
+    /// `false` = nicht verbunden oder Encode-Fehler. Siehe
+    /// [`NetworkNode::align_to_target`].
+    #[func]
+    pub fn align_to_position(&mut self, x: f64, y: f64, z: f64) -> bool {
+        let Some(client) = &mut self.client else {
+            return false;
+        };
+        client
+            .send_align_to_target(TargetRef::Position([x, y, z]), true)
             .is_ok()
     }
 

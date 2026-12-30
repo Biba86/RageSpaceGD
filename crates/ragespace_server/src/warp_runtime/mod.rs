@@ -247,13 +247,18 @@ impl Default for WarpRuntime {
 /// Loest [`TargetRef::Object`] in einen [`WarpAim`] auf (Position +
 /// Exklusions-Radius = [`SpaceObject::min_standoff_m`]).
 ///
-/// Fuer `TargetRef::Entity` wird `None` zurueckgegeben — die dynamische
-/// Ziel-Position (Schiff) stellt der Aufrufer (net.rs) bereit und baut den
+/// Fuer `TargetRef::Entity` und `TargetRef::Position` (v0.1.6.61) wird
+/// `None` zurueckgegeben — die dynamische Ziel-Position (Schiff) bzw. die
+/// reine Position stellt der Aufrufer (net.rs) bereit und baut den
 /// [`WarpAim`] dann selbst.
 pub fn resolve_object_target(objects: &[SpaceObject], target: &TargetRef) -> Option<WarpAim> {
     let id = match target {
         TargetRef::Object(id) => id,
         TargetRef::Entity(_) => return None,
+        // v0.1.6.61: reine Positionen werden nicht ueber den Katalog
+        // aufgeloesst (der Aufrufer `resolve_warp_aim` behandelt sie
+        // direkt); defensiv `None`.
+        TargetRef::Position(_) => return None,
     };
     let obj = objects.iter().find(|candidate| candidate.id == *id)?;
     Some(WarpAim {

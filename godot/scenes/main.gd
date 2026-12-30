@@ -714,7 +714,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_LEFT:
 				# Linksklick: Ziel unter dem Cursor sperren (Raycast). Im
 				# Maus-Flug feuert LMB (fire-Action) statt zu picken.
-				if not _mouse_flight_active:
+				# v0.1.6.61 (Prompt 6.61): Doppelklick = Anflug-Autopilot
+				# auf Schiff/Asteroid/Wrack/Leerraum (statt erneutem Lock).
+				if button.double_click:
+					if not _mouse_flight_active:
+						space_objects_controller._on_space_double_click()
+				elif not _mouse_flight_active:
 					space_objects_controller._pick_target_at_cursor()
 		return
 

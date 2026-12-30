@@ -52,6 +52,14 @@
 //! Payload von Variante 12 ohne Längen-/Default-Angabe sequenziell —
 //! ein alter Peer würde beim fehlenden `approach`-Byte die folgenden
 //! Nachrichten VERSCHLEBT (stiller Defekt statt Handshake-Fehler).
+//!
+//! v0.1.6.61 (Prompt 6.61): `TargetRef` erhält die dritte Variante
+//! `Position([f64; 3])` (absolute Welt-Meter) — Anflug-Ziel des
+//! Weltraum-Doppelklicks (Leerraum in Cursor-Richtung; Asteroiden/
+//! Wracks als Positionen, da dynamische Space-Objects keine auflösbare
+//! Object-/Entity-ID haben). Das Wire-Format ändert sich (eine neue
+//! bincode-Variante, die ein alter Peer nicht dekodieren kann),
+//! `PROTOCOL_ID` steigt von 8 auf 9.
 
 /// Eindeutige Protokoll-ID für den renet/netcode-Transport-Layer.
 ///
@@ -60,7 +68,7 @@
 /// Änderungen am Handshake oder Wire-Format muss dieser Wert erhöht
 /// werden – alte Clients können sich dann nicht mit neuen Servern
 /// verbinden (gewollt).
-pub const PROTOCOL_ID: u64 = 8;
+pub const PROTOCOL_ID: u64 = 9;
 
 #[cfg(test)]
 mod tests {
@@ -86,6 +94,11 @@ mod tests {
         // v0.1.6.59 (Prompt 6.59): 6 -> 7, weil `WarpToCommand` und
         // `WarpToPositionCommand` das Feld `instant` erhalten
         // (Sofort-Sprung per Kommando).
-        assert_eq!(PROTOCOL_ID, 8);
+        // v0.1.6.60 (Prompt 6.60): 7 -> 8, weil `AlignToCommand` das Feld
+        // `approach` erhält (sichtbarer Anflug).
+        // v0.1.6.61 (Prompt 6.61): 8 -> 9, weil `TargetRef` die Variante
+        // `Position([f64; 3])` erhält (Leerraum-Anflug / Asteroiden- &
+        // Wrack-Anflug per Position).
+        assert_eq!(PROTOCOL_ID, 9);
     }
 }

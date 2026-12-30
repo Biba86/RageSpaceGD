@@ -2,7 +2,7 @@
 //! `handle_warp_to_position` (Command-Validität + Ziel-Auflösung),
 //! `handle_resolved_warp` (gemeinsamer Instant/Timed-Pfad) und die
 //! Ablehnungs-Helfer (`warp_result_err`, `warp_target_missing`,
-//! `resolve_warp_aim`).
+//! `resolve_warp_aim`, `validate_target_finite`).
 //!
 //! Rein mechanisch ausgegliedert aus `net.rs` (Prompt v0.1.6.57 —
 //! Muster analog `combat/`). v0.1.6.59 (Prompt 6.59): die Kommandos
@@ -60,6 +60,12 @@ pub(super) fn handle_warp_command(
     // unabhängig von Ziel, Distanz und Energie.
     if let Err(err) = validate_warp_range(range_m) {
         return warp_result_err(err.message());
+    }
+    // v0.1.6.61 (Prompt 6.61): Positions-Ziele mit nicht-finiten
+    // Koordinaten abgelehnt — Wire-Validität vor Physik (identische
+    // Regel wie in [`handle_warp_to_position`]).
+    if let Err(message) = validate_target_finite(&target) {
+        return warp_result_err(message);
     }
     // Ziel-Auflösung (Katalog bzw. Physik-States) + deterministischer
     // Streu-Seed (wie vor 6.8d aus dem TargetRef abgeleitet).
@@ -293,12 +299,34 @@ pub(super) fn warp_target_missing(target: &TargetRef) -> ServerMessage {
     }
 }
 
+/// v0.1.6.61 (Prompt 6.61): Finite-Check für [`TargetRef::Position`] —
+/// nicht-finite Koordinaten (NaN/±Inf) werden abgelehnt, BEVOR sie in
+/// Seed/Physik laufen (Wire-Validität vor Physik; identische Meldung wie
+/// der Inline-Check in [`handle_warp_to_position`]).
+/// [`TargetRef::Object`] und [`TargetRef::Entity`] sind immer gültig.
+///
+/// `Err` trägt die Ablehnungs-Meldung als `String` (kleiner Err-Typ —
+/// `ServerMessage` wäre zu groß für `Result`; Clippy `result_large_err`);
+/// der Caller wrappt sie in [`warp_result_err`].
+pub(super) fn validate_target_finite(target: &TargetRef) -> Result<(), String> {
+    if let TargetRef::Position(coords) = target {
+        if !coords.iter().all(|value| value.is_finite()) {
+            return Err("Warp-Position muss finite Koordinaten (f64-Meter) enthalten".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// v0.1.6.27 (Prompt 6.8b): Löst ein Warp-Ziel in [`WarpAim`] auf.
 ///
 /// [`TargetRef::Object`]: Katalog des Systems, in dem das Schiff gerade
 /// steht (authoritative Zone via [`CombatWorld::ship_zone`], Fallback
 /// Startzone). [`TargetRef::Entity`]: Position aus den Physik-States,
 /// Exklusionsradius `0.0` (Schiffe haben keinen Standoff-Radius).
+/// [`TargetRef::Position`] (v0.1.6.61): die Ziel-Position selbst,
+/// Exklusionsradius `0.0`; nicht-finite Koordinaten liefern `None`
+/// (Defense-in-depth — die Caller lehnen vorher via
+/// [`validate_target_finite`] mit präziser Meldung ab).
 ///
 /// v0.1.6.60 (Prompt 6.60): `pub(super)` — der Anflug-Autopilot
 /// (`net/approach.rs`) nutzt dieselbe Ziel-Auflösung.
@@ -321,6 +349,18 @@ pub(super) fn resolve_warp_aim(
             let state = ctx.ship_states.get(entity_id)?;
             Some(WarpAim {
                 target_position_m: state.position,
+                exclusion_radius_m: 0.0,
+            })
+        }
+        // v0.1.6.61 (Prompt 6.61): reines Positions-Ziel (Leerraum-
+        // Doppelklick / Asteroiden- & Wrack-Anflug). Exklusion 0.0 wie
+        // bei Entity/Bookmark-Warps (Muster `handle_warp_to_position`).
+        TargetRef::Position([x, y, z]) => {
+            if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                return None;
+            }
+            Some(WarpAim {
+                target_position_m: DVec3::new(*x, *y, *z),
                 exclusion_radius_m: 0.0,
             })
         }

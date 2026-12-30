@@ -41,12 +41,23 @@ pub fn au_to_meters(au: f64) -> f64 {
 
 /// Ziel-Identität für Overview/Targeting (Prompt 6.6): Katalog-Objekt oder
 /// dynamische Entität.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// v0.1.6.61 (Prompt 6.61): `Position` — reine Welt-Position (absolute
+/// f64-Meter) als Ziel: Doppelklick in den Leerraum der Weltraum-Szene
+/// (Anflug in Cursor-Richtung) und Anflug auf Asteroiden/Wracks
+/// (dynamische Space-Objects ohne auflösbare Object-/Entity-ID).
+/// `Eq`/`Hash` entfallen mit der f64-Payload (kein sinnvoller Hash für
+/// NaN-Distinktheit); kein Container wird nach `TargetRef` gekeyed — nur
+/// Wire + Vergleich.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TargetRef {
     /// Statisches Welt-Objekt (siehe [`SpaceObject::id`]).
     Object(String),
     /// Dynamische Entität (Schiff, Wrack, Behälter).
     Entity(u64),
+    /// Reine Welt-Position in absoluten Metern (v0.1.6.61; ANGEHÄNGT
+    /// hinter `Entity` — Wire-Bump 8→9, siehe [`crate::protocol`]).
+    Position([f64; 3]),
 }
 
 /// Verankerungsart des Grids eines [`SpaceObject`].
@@ -307,6 +318,11 @@ mod tests {
         for ziel in [
             TargetRef::Object("sol_alpha_station".to_string()),
             TargetRef::Entity(42),
+            // v0.1.6.61: Positions-Variante (f64-Array). NaN bewusst
+            // NICHT hier — ein RON-Roundtrip mit NaN wäre wegen der
+            // Gleichheitsregel kaputt; der Finite-Check lebt in
+            // `net/warp.rs::validate_target_finite`.
+            TargetRef::Position([1.5e11, -2.0, 3.25]),
         ] {
             let text = ron::to_string(&ziel).expect("RON-Serialisierung");
             let zurueck: TargetRef = ron::from_str(&text).expect("RON-Deserialisierung");

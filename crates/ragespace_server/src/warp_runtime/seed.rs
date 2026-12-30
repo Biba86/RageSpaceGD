@@ -61,11 +61,15 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 /// Gleiche Ziel-Referenz ergibt denselben Seed (reproduzierbar ueber
 /// Lade-grenzen und Plattformen hinweg).
 pub fn target_seed(target: &TargetRef) -> u64 {
-    let key = match target {
-        TargetRef::Object(name) => format!("obj:{name}"),
-        TargetRef::Entity(id) => format!("ent:{id}"),
-    };
-    fnv1a64(key.as_bytes())
+    // v0.1.6.61 (Prompt 6.61): Positions-Ziele streuen ueber denselben
+    // Seed wie der Bookmark-Warp (`position_seed`) — gleiche Position
+    // ergibt denselben Seed (reproduzierbar ueber Lade-Grenzen und
+    // Plattformen hinweg).
+    match target {
+        TargetRef::Object(name) => fnv1a64(format!("obj:{name}").as_bytes()),
+        TargetRef::Entity(id) => fnv1a64(format!("ent:{id}").as_bytes()),
+        TargetRef::Position([x, y, z]) => position_seed(DVec3::from([*x, *y, *z])),
+    }
 }
 
 /// Deterministischer Streu-Seed fuer eine reine Welt-Position (f64-Meter;
@@ -181,6 +185,25 @@ mod tests {
         assert_eq!(target_seed(&t1), target_seed(&t2));
         assert_ne!(target_seed(&t1), target_seed(&t3));
         assert_ne!(target_seed(&t1), target_seed(&e1));
+    }
+
+    #[test]
+    fn target_seed_position_ist_position_seed() {
+        // v0.1.6.61 (Prompt 6.61): Positions-Ziel == position_seed
+        // derselben Position (deterministisch, unterscheidet sich von
+        // Object/Entity).
+        let pos = TargetRef::Position([1.0, 2.0, 3.0]);
+        assert_eq!(target_seed(&pos), position_seed(DVec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(
+            target_seed(&pos),
+            target_seed(&TargetRef::Position([1.0, 2.0, 3.0])),
+            "gleiche Position -> gleicher Seed"
+        );
+        assert_ne!(
+            target_seed(&pos),
+            target_seed(&TargetRef::Entity(99)),
+            "Position != Entity-Seed"
+        );
     }
 
     #[test]

@@ -25,6 +25,11 @@ extends Node
 ## Instanz-Reference ansteuert).
 var _main = null
 
+## v0.1.6.61 (Prompt 6.61): Leerraum-Anflug-Distanz in Metern — trifft
+## der Doppelklick ins Leere, wird der Cursor-Ray um diese Distanz in
+## die Welt verlängert (Anflug-Autopilot; ~50 km).
+const ALIGN_FAR_M := 50_000.0
+
 
 ## Setzt den Context (main.gd) — wird nach dem add_child() aufgerufen
 ## (Projekt-Muster: .new() -> add_child -> setup).
@@ -93,14 +98,38 @@ func _update_aim_overlay() -> void:
 ## Linksklick-Targeting: Raycast von der Kamera durch die Cursor-
 ## Position; pickt das naechste Schiff / einen Asteroiden / ein Wrack
 ## (Kugel-Intersection — die Visuals haben keine Collision-Shapes).
+## v0.1.6.61 (Prompt 6.61): Pick-Kern ist nach `_pick_entity_at_cursor`
+## ausgelagert (Wiederverwendung durch den Doppelklick-Anflug).
 func _pick_target_at_cursor() -> void:
 	if not _main.network.is_server_connected():
 		return
+	var hit := _pick_entity_at_cursor()
+	if hit.is_empty():
+		print("RageSpace: Kein Ziel unter dem Cursor.")
+		return
+	var best_id: int = hit["id"]
+	if _main.network.lock_target(best_id):
+		print("RageSpace: Ziel per Klick gesperrt: entity_id=%d." % best_id)
+	else:
+		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % best_id)
+
+
+## v0.1.6.61 (Prompt 6.61): Gemeinsamer Pick-Kern — Raycast von der
+## Kamera durch die Cursor-Position gegen Schiff/Asteroid/Wrack.
+## Liefert ein Dictionary `{ "kind": "ship"/"asteroid"/"wreck", "id":
+## int, "dist": float, "position": Vector3 (client-lokal), "ray_origin":
+## Vector3, "ray_dir": Vector3 }` oder ein leeres Dictionary, wenn keine
+## Verbindung besteht oder nichts unter dem Cursor ist.
+func _pick_entity_at_cursor() -> Dictionary:
+	if not _main.network.is_server_connected():
+		return {}
 	var mouse_pos: Vector2 = _main.get_viewport().get_mouse_position()
 	var ray_origin: Vector3 = _main.camera.project_ray_origin(mouse_pos)
 	var ray_dir: Vector3 = _main.camera.project_ray_normal(mouse_pos)
 	var best_id := -1
 	var best_dist := INF
+	var best_kind := ""
+	var best_pos := Vector3.ZERO
 	for entity_id in _main.ships:
 		var ship_node = _main.ships[entity_id]
 		if ship_node == null or not is_instance_valid(ship_node) or entity_id == _main.own_entity_id:
@@ -109,6 +138,8 @@ func _pick_target_at_cursor() -> void:
 		if hit >= 0.0 and hit < best_dist:
 			best_dist = hit
 			best_id = entity_id
+			best_kind = "ship"
+			best_pos = ship_node.global_position
 	for entity_id in _main.asteroids:
 		var ast = _main.asteroids[entity_id]
 		if ast == null or not is_instance_valid(ast):
@@ -117,6 +148,8 @@ func _pick_target_at_cursor() -> void:
 		if hit >= 0.0 and hit < best_dist:
 			best_dist = hit
 			best_id = entity_id
+			best_kind = "asteroid"
+			best_pos = ast.global_position
 	for entity_id in _main.wrecks:
 		var wr = _main.wrecks[entity_id]
 		if wr == null or not is_instance_valid(wr):
@@ -125,13 +158,60 @@ func _pick_target_at_cursor() -> void:
 		if hit >= 0.0 and hit < best_dist:
 			best_dist = hit
 			best_id = entity_id
+			best_kind = "wreck"
+			best_pos = wr.global_position
 	if best_id < 0:
-		print("RageSpace: Kein Ziel unter dem Cursor.")
+		return {}
+	return {
+		"kind": best_kind,
+		"id": best_id,
+		"dist": best_dist,
+		"position": best_pos,
+		"ray_origin": ray_origin,
+		"ray_dir": ray_dir,
+	}
+
+
+## v0.1.6.61 (Prompt 6.61): Doppelklick in der Weltraum-Szene —
+## serverautoritativer Anflug-Autopilot (v0.1.6.60; User-Wunsch
+## „NICHT SPRINGEN!“): Treffer auf ein Schiff → Anflug per Entity-ID
+## (der Server kennt die aktuelle Position und folgt dem fliegenden
+## Ziel); Treffer auf Asteroid/Wrack → Anflug auf die absolute Welt-
+## Position (statische Objekte ohne Server-Physik); Leerraum → Anflug
+## entlang des Cursor-Rays (eigener Standort aus Snapshot-`origin_m` +
+## `ray_dir * ALIGN_FAR_M`). Wire: `TargetRef::Entity` bzw. NEU
+## `TargetRef::Position` (f64-Meter, Prompt 6.61).
+func _on_space_double_click() -> void:
+	if not _main.network.is_server_connected():
 		return
-	if _main.network.lock_target(best_id):
-		print("RageSpace: Ziel per Klick gesperrt: entity_id=%d." % best_id)
-	else:
-		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % best_id)
+	# Absolute Weltkoordinaten: Floating-Origin-Ursprung des letzten
+	# Snapshots (`origin_m` = eigene absolute Schiff-Position, f64).
+	var origin_m: PackedFloat64Array = _main._last_snapshot.get("origin_m", PackedFloat64Array())
+	if origin_m.size() < 3:
+		return
+	var ox: float = origin_m[0]
+	var oy: float = origin_m[1]
+	var oz: float = origin_m[2]
+	var hit := _pick_entity_at_cursor()
+	if hit.is_empty():
+		# Leerraum: Cursor-Ray um ALIGN_FAR_M in die Welt verlängern.
+		var ray_dir: Vector3 = _main.camera.project_ray_normal(
+			_main.get_viewport().get_mouse_position())
+		if _main.network.align_to_position(
+				ox + ray_dir.x * ALIGN_FAR_M,
+				oy + ray_dir.y * ALIGN_FAR_M,
+				oz + ray_dir.z * ALIGN_FAR_M):
+			print("RageSpace: Anflug auf Leerraum-Position gestartet.")
+		return
+	if str(hit["kind"]) == "ship":
+		var entity_id: int = hit["id"]
+		if _main.network.align_to_target(entity_id, true):
+			print("RageSpace: Anflug auf Schiff entity_id=%d gestartet." % entity_id)
+		return
+	# Asteroid/Wrack (statisch): absolute Welt-Position des Visuals.
+	var pos: Vector3 = hit["position"]
+	if _main.network.align_to_position(ox + pos.x, oy + pos.y, oz + pos.z):
+		print("RageSpace: Anflug auf %s entity_id=%d gestartet." % [str(hit["kind"]), hit["id"]])
 
 
 ## Ray-Kugel-Intersection (`ray_dir` normiert): gibt die Distanz zum

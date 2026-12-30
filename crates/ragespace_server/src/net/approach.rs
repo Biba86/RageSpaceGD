@@ -1,8 +1,9 @@
 //! v0.1.6.60 (Prompt 6.60): Serverautoritativer Anflug-Autopilot —
 //! der „sichtbare Anflug“ hinter `AlignToCommand { approach: true }`
-//! (Doppelklick im Übersichts-Panel; User-Wunsch: „NICHT SPRINGEN!“).
+//! (Doppelklick im Übersichts-Panel; seit v0.1.6.61 zusätzlich der
+//! Doppelklick in der Weltraum-Szene (Position-Ziele); User-Wunsch: „NICHT SPRINGEN!“).
 //! Das Schiff richtet sich zum Ziel aus (<= 90°/s) und beschleunigt
-//! mit 50 % Schub, Ankunft bei ~500 m; manuelles `FlightInput` oder
+//! mit [`APPROACH_THROTTLE_FRAC`] Schub, Ankunft bei ~500 m; manuelles `FlightInput` oder
 //! `CancelWarpCommand` bricht den Anflug ab.
 //!
 //! # Unterschied zur Warp-Runtime (`crate::warp_runtime`)
@@ -49,7 +50,7 @@ use ragespace_shared::{
 };
 
 use super::dispatch::MessageContext;
-use super::warp::{resolve_warp_aim, warp_result_err, warp_target_missing};
+use super::warp::{resolve_warp_aim, validate_target_finite, warp_result_err, warp_target_missing};
 
 /// Anflug-Radius (m): Distanz zum Ziel, bei der der Anflug endet
 /// („Ankunft“). WHY: Eve-Anfluggefühl — das Schiff soll sichtbar zum
@@ -130,7 +131,8 @@ pub(super) fn arrival_check(distance_m: f64, rel_speed_mps: f32, angle_rad: f32)
 }
 
 /// Ein Autopilot-Tick: Rotationsregelung (Stopp-Gesetz <= 90°/s) +
-/// 50 % Schub in Zielrichtung; danach Ankunftsprüfung.
+/// Schub [`APPROACH_THROTTLE_FRAC`] in Zielrichtung; danach
+/// Ankunftsprüfung.
 ///
 /// `state.velocity.length()` ist hier die „Relativgeschwindigkeit“:
 /// Das Ziel ist ein fester Zielpunkt (siehe [`Approach`]), die
@@ -229,6 +231,8 @@ fn approach_rotation_input(
 /// Abgelehnt wird, wenn
 /// - bereits eine Warp-/Align-Runtime läuft (der Autopilot-Injektion
 ///   würde vom deterministischen Flug der Runtime überschrieben),
+/// - das Ziel eine [`TargetRef::Position`] mit nicht-finiten
+///   Koordinaten ist (v0.1.6.61; Wire-Validität vor Physik),
 /// - das eigene Schiff in der Physik-Registry fehlt,
 /// - das Ziel nicht aufgelöst werden kann (gleicher Pfad wie der Warp:
 ///   [`resolve_warp_aim`]),
@@ -243,6 +247,12 @@ pub(super) fn handle_approach_command(
         return warp_result_err(
             "Warp/Align läuft bereits — erst CancelWarpCommand senden".to_string(),
         );
+    }
+    // v0.1.6.61 (Prompt 6.61): Positions-Ziele mit nicht-finiten
+    // Koordinaten ablehnen — Wire-Validität vor Physik (Muster
+    // `handle_warp_to_position`).
+    if let Err(message) = validate_target_finite(&target) {
+        return warp_result_err(message);
     }
     let Some(aim) = resolve_warp_aim(ctx, client_id, &target) else {
         return warp_target_missing(&target);
@@ -264,7 +274,9 @@ pub(super) fn handle_approach_command(
     );
     debug!(
         client_id,
-        distance_m, "Anflug gestartet (Autopilot, 50 % Schub)"
+        distance_m,
+        "Anflug gestartet (Autopilot, {:.0} % Schub)",
+        APPROACH_THROTTLE_FRAC * 100.0
     );
     ServerMessage::WarpResult {
         ok: true,
