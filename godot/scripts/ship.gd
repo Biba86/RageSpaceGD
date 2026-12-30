@@ -38,6 +38,15 @@ var target_rotation: Quaternion = Quaternion.IDENTITY
 ## Grundlage des Dead Reckonings.
 var velocity: Vector3 = Vector3.ZERO
 
+## v0.1.6.67 (Prompt camerafollow): geschaetzte WINKELgeschwindigkeit
+## (rad/s, Welt-Koordinaten) — der Snapshot/Wire traegt KEIN
+## angular_velocity-Feld (`ShipSnapshot` in messages.rs); die Schaetzung
+## kommt aus der Rotations-Differ in `_process` (Finite-Differenz,
+## reine Client-Seite, keine Physik-Aenderung). Grundlage der adaptiven
+## Rotations-Rate der Verfolgekamera (camera_orbit_controller.gd);
+## im Ruhezustand (kein Rotations-Delta) Vector3.ZERO.
+var angular_velocity: Vector3 = Vector3.ZERO
+
 ## v0.1.6.38 (Roadmap 6.8j): Welt-Geschwindigkeit des EIGENEN Schiffs
 ## (aus dessen Snapshot-Eintrag). Remote-Schiffe driften mit der
 ## RELATIVEN Geschwindigkeit (`velocity - _own_velocity`), weil der
@@ -136,6 +145,37 @@ func _process(delta: float) -> void:
 	var current_rotation: Quaternion = global_basis.get_rotation_quaternion()
 	var next_rotation: Quaternion = current_rotation.slerp(target_rotation, rot_weight)
 	global_transform = Transform3D(Basis(next_rotation), global_position)
+	# v0.1.6.67 (Prompt camerafollow): Winkelgeschwindigkeit aus dem
+	# gerade angewendeten Rotations-Delta schaetzen (siehe angular_velocity).
+	_update_angular_velocity(current_rotation, next_rotation, delta)
+
+
+## v0.1.6.67 (Prompt camerafollow): schaetzt die Winkelgeschwindigkeit
+## (rad/s) aus der Rotations-Differ zwischen zwei Frames (Finite-
+## Differenz) — der Wire traegt kein angular_velocity-Feld, die
+## Schaetzung ist bewusst reine Client-Seite (keine Physik-Aenderung).
+## WHY Welt-Koordinaten: Godot multiplies Quaternion right-to-left
+## (a * b = erst b, dann a — headless verifiziert), dq = next *
+## prev.inverse() ist damit der Welt-Frame-Delta; die Verfolgekamera
+## braucht allein die Groesse (rad/s) dafuer — Achse + Betrag sind
+## korrekt extrahiert (kuerzester Weg via Vorzeichen-Normalisierung,
+## Near-Identitaet und delta <= 0 ergeben ZERO statt Rauschen/NaN).
+func _update_angular_velocity(previous: Quaternion, next: Quaternion, delta: float) -> void:
+	if delta <= 0.0:
+		return
+	var step: Quaternion = next * previous.inverse()
+	if step.w < 0.0:
+		# q und -q beschreiben dieselbe Rotation; mit w >= 0 zaehlt der
+		# Winkel nie ~360 Grad (kuerzester Weg).
+		step = Quaternion(-step.x, -step.y, -step.z, -step.w)
+	var sin_half: float = sqrt(step.x * step.x + step.y * step.y + step.z * step.z)
+	if sin_half < 0.0000001:
+		# (Near-)Identische Rotation — kein Rauschen im Ruhezustand.
+		angular_velocity = Vector3.ZERO
+		return
+	# Achse = (x,y,z)/sin_half (normiert), Winkel = 2*atan2(sin_half, w);
+	# omega = Achse * Winkel / delta.
+	angular_velocity = Vector3(step.x, step.y, step.z) * (2.0 * atan2(sin_half, step.w) / (sin_half * delta))
 
 
 ## v0.1.5.6 (Prompt 5.7): baut die Cruise-Engine-FX (Partikel + Glow
