@@ -1,0 +1,151 @@
+# Prompt v0.1.6.60 — Doppelklick = ANFLUG (kein Sprung!): Auto-Align +
+# 50-%-Schub Richtung Ziel, kein Teleport, kein Warp (Wire UNVERAENDERT)
+
+## Wunsch (User, Wortlaut sinngemaess)
+"NICHT SPRINGEN! — align und throttle auf 50 %"
+Der v0.1.6.59-Sofort-Sprung (Teleport an range_m=0-Streu-Punkt) ist
+FALSCH gewaehlt. Doppelklick auf eine Uebersicht-Zeile soll stattdessen
+einen SICHTBAREN ANFLUG ausloesen: Schiff richtet sich zum Ziel aus
+und fuegt Schub Richtung Ziel mit 50 % des Subwarp-Maximums bei —
+KEIN Positionswechsel, KEIN Warp, KEIN Teleport. (Kontextmenue-Warps
+bleiben Timed wie in 6.59.)
+
+## Verifizierte Repo-Fakten (Ist-Stand, vor Umsetzung gegenchecken)
+- Autopilot existiert NUR in der Warp-Runtime-Phase `Aligning`
+  (warp_runtime/tick.rs): Rotation 90°/s (ALIGN_ROTATION_RATE_DEG_S
+  :28), Schub ALIGN_THRUST_ACCEL_MPS2 = 50 (:34) bis gate_speed =
+  align_speed_frac × max_subwarp_speed_mps (:137, :177), dann
+  Gate-Pass -> Warping(Accelerating). gate_speed ist ein Profil-Feld
+  (shared/warp.rs:79, Default via default_align_speed_frac :91).
+  Ein "Anflug ohne Warp" (align_speed_frac = 0) wurde in 6.8d
+  bewusst NICHT gebaut (Kommentar dispatch.rs:467-472).
+- FlightInput-Pfad: ClientMessage::FlightInput { thrust: Vec3,
+  rotation } -> server speichert flight_input pro client_id
+  (dispatch.rs:181-186); Physik steppt daraus (net/snapshot.rs).
+  thrust ist ein richtungsgewaehlter Vektor im Schiffsraum,
+  Laenge = Schub-Faktor (Bridge send_flight_input, godot_bridge.rs:328).
+- AlignToCommand (messages.rs:175) -> handle_warp_command(...,
+  auto_warp=false, 0.0, false) -> Timed-Runtime im Aligning-Modus
+  (dispatch.rs:466-475) — startet ABER eine Runtime mit Warp-Gate;
+  der User will KEINEN Warp.
+- Instant-Zweig 6.59 (net/warp.rs handle_resolved_warp :180): bei
+  instant=true Teleport — dieser Zweig soll fuer den Doppelklick-Pfad
+  NICHT mehr gefahren werden (Feld/Server-Zaelligkeit bleibt fuer
+  sptere Use-Cases erhalten).
+
+## DESIGN (bewusst minimal — KEIN Wire-Change)
+NEWES Verhalten wird rein SERVERSEITIG im bestehenden FlightInput-
+Mechanismus realisiert? NEIN — sauberer und testbarer Weg: die
+Ziel-Steuerung braucht Rotation+Richtung, die der FlightInput-Pfad
+des CLIENTS sending ist. Server-seitiger ANFLUG-Autopilot LAEUFT
+dagegen im Tick. daher:
+
+### Option (gewaehlt): Server-seitiger Anflug-Zustand je Client
+Neu in ServerRunConfig/Net-Context: `approach_targets: HashMap<
+EntityId, WarpAim>` (pro Client max. EIN Anflug-Ziel). Der bestehende
+Physik-Step (net/snapshot.rs step_all_ship_physics) bekommt VOR der
+FlightInput-Anwendung einen Anflug-Block:
+- Wenn ein Anflug-Ziel gesetzt ist:
+  1. ROTATION: Bug zum Ziel, Rate wie Autopilot (90°/s — Konstante
+     aus warp_runtime uebernehmen oder duplizieren mit WHY).
+  2. SCHUB: thrust-Vektor WELTRAUM-Richtung zum Ziel, Laenge 0.5
+     (50 % des Schub-Bereichs — NEUE KONSTANTE APPROACH_THROTTLE_FRAC
+     := 0.5, WHY: User-Wunsch "throttle auf 50 %").
+  3. Anflug-Ende (einmalig, dann Eintrag entfernen + WarpResult-
+     similar Status nicht noetig): Distanz <= 500 m ODER
+     (Distanz <= 2500 m UND Relativgeschwindigkeit zum Ziel <= 0.5 m/s
+     UND Bug innerhalb 5°) — "angekommen". Werte als benannte
+     Konstanten, WHY: Eve-Anfluggefuehl, Balancing-Punkt.
+  4. Abbruch: FlightInput des Clients mit |thrust| > 0 ODER
+     Rotation-Eingabe ODER neues Cancel-Wunsch ODER Warp-Start
+     (Timed-Warp/Kommando ueberschreibt) -> Anflug-Ziel entfernen.
+- Align-Ziel-Aufloesung: WIEDERVERWENDUNG von resolve_warp_aim
+  (net/warp.rs:292) — gleicher Weg fuer Entity/Object-Ziele.
+- Neue ClientMessage NICHT noetig: Der Anflug wird ueber das
+  bestehende AlignToCommand-Aehnliche... NEIN — AlignToCommand startet
+  die Warp-Runtime. Stattdessen: NEUER Server-seitiger Pfad ohne
+  Wire-Aenderung ist NICHT moeglich (Client muss das Kommando
+  senden!). Daher DOCH ein Wire-Feld:
+
+### WIRE (minimal, 1 Feld): AlignToCommand += `approach: bool`
+(messages.rs:175). Bedeutung: true = reiner Anflug (neuer
+server-seitiger Anflug-Block, KEINE Warp-Runtime); false = bisheriges
+Aligning-Verhalten (6.8b/6.8d unveraendert). AlignToCommand ist ein
+NEBEN-Command (Index 12), der Anflug-Modus ist ADDITIV (Default
+false = altes Verhalten) — Wire-Kompatibilitaet bleibt, aber da ein
+Feld dazu kommt: **PROTOCOL_ID bleibt 7 NICHT noetig zu bumpen,
+WENN binpack-Default-Semantik es zulaesst** — PRUEFE PFLICHT: wird
+messages.rs mit bincode/serde ohne Default-Skip encodiert? Falls
+NEU Felder den Frame brechen: dann DOCH Bump 7 -> 8 (entscheiden
+nach Sicht auf messages.rs-Encoding, im Bericht begruenden).
+Falls ein Bump noetig: PROTOCOL_ID 7->8, VERSION.md-Wire-Abschnitt.
+
+### Server (net/dispatch.rs + net/snapshot.rs, ~+60 Z.)
+- dispatch.rs :466: AlignToCommand-Zweig liest `approach`:
+  - false: unveraendert (handle_warp_command, auto_warp=false).
+  - true: resolve_warp_aim + approach_targets.insert + Bestätigung
+    (WarpResult ok=true, error=None — kein neuer ServerMessage-
+    Variant noetig).
+- snapshot.rs step_all_ship_physics: Anflug-Block VOR FlightInput-
+  Anwendung (Reihenfolge WHY: Anflug ueberschreibt manuellen
+  Input, bis er endet/abgebrochen wird).
+- Cancel: CancelWarpCommand-Zweig (dispatch.rs:490) loescht zusaetz-
+  lich das approach_target (Ctrl+Space bricht Anflug ab — User-
+  vertraut mit diesem Hotkey).
+
+### Client (godot_bridge + client-Net, ~+10 Z.)
+- send_align_to_target(target, approach: bool) — Signatur ERWEITERN
+  oder neue Methode; Bridge: warp/align-Getters analog 6.59-Muster.
+- overview_panel.gd _request_align(row): bleibt approach=false
+  (Menue "Ausrichten" unveraendert).
+- overview_row_list.gd Doppelklick-Zweig (:250-252, v0.1.6.58/59):
+  NICHT mehr _request_warp(row, 0.0, true), sondern
+  _panel._request_approach(row) -> Bridge send_align_to_target(target,
+  true). Selection bleibt davor (wie 6.58). WHY-Kommentar:
+  User-Wunsch v0.1.6.60 "NICHT SPRINGEN, align + 50 % throttle".
+- HUD: keine Aenderung noetig (Warp-HUD zeigt nichts bei Anflug —
+  Anflug ist kein Warp; optional spaeter Statuszeile, nicht jetzt).
+
+### 6.59-Rueckbau (instant-Pfad)
+- instant-Feld an WarpToCommand/WarpToPositionCommand BLEIBT
+  (Wire-Stabilitaet, andere Use-Cases moeglich) — aber der
+  Doppelklick nutzt es nicht mehr. Der Server-Instant-Zweig
+  (warp.rs:180) bleibt. KEIN Zurueckdrehen noetig; im Bericht
+  festhalten, dass 6.59 fuer den Doppelklick-Pfad superseded ist.
+
+### Tests (Baseline 280 waechst)
+- Anflug-Ende-Logik als reine Funktion testbar extrahieren
+  (arrival_check(distance_m, rel_speed_mps, angle_rad) -> bool).
+- Test "approach-ziel wird bei cancel-geschwindigkeit geloescht".
+- Test "approach false verhalt wie 6.8b" (Regression).
+- Roundtrip-Test fuer AlignToCommand-Frame (instant/approach-Feld).
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (Baseline 280 + neue Tests; handshake_binary braucht freien UDP
+   5000 — Betriebslehre 6.8t).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   (Client-Crate aendert sich -> Doctor-Fallstrick 6.9e beachten).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: Rohlog + OVERVIEW/RMB-Selbsttests GETRENNT
+   (Gate-Protokoll 6.53).
+4. VERSION.md Top-Entry ## v0.1.6.60 — inkl. "Offen (manuell)"-
+   Abschnitt (Nachtrag fuer 6.59 gleich mit erledigen, User-Wunsch)
+   + Wire-Abschnitt falls Bump. ROADMAP: Workflow-Notiz Prompt-
+   Artefakt cline_prompt_v0.1.6.60_approach.txt; 6.10-Notiz:
+   Doppelklick-Verhalten final = Anflug (6.58 Direktanflug-Timed,
+   6.59 Sofort-Sprung, 6.60 Anflug+50 % — Historie kurz vermerken).
+
+## Manuell offen (User-Fensterlauf)
+Doppelklick -> Schiff dreht sich zum Ziel (sichtbar, ~90°/s) und
+beschleunigt mit 50 % Schub; kommt an (~500 m) und stoppt; manuelle
+Steuerung bricht ab; Ctrl+Space bricht ab; Menue-Ausrichten/ Warps
+unveraendert.
+
+## Restriktionen
+- Kein .unwrap()/.expect() in Produktionspfaden.
+- overview_row_list.gd < 400 Z.; snapshot.rs-Wuchs minimal.
+- Abschlussbericht: Commit-Hash, Wire-Entscheidung (Bump ja/nein
+  mit Begruendung aus dem Encoding-Check), Datei-Diff-Stat, neue
+  Tests, Gate-Exits.
