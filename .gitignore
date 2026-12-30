@@ -25,3 +25,7 @@ ragespace_world.db
 # .cargo/ und .rustup/ im Repo an — Build-Müll, nie committen)
 .cargo/
 .rustup/
+
+# Analyse-Videos/GIFs (zu gross fuer Git)
+*.mp4
+*.webm
