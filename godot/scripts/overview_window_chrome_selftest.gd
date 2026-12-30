@@ -11,6 +11,9 @@ extends RefCounted
 ## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation, den
 ## Prozedural-Pfad-Smoke, Asset-Pfad-Checks, Tooltip-Optik (Szenario 7)
 ## sowie v0.1.6.24: Drag-Clamp + Rechts-Snap (8) und Pin/✕ end-to-end (9).
+## v0.1.6.54: Das Ende ist wieder OFFEN (Re-Open + Model-Reset) — im
+## kombinierten Lauf mit RAGESPACE_RMB_SELFTEST braucht dessen Zeilen-Wartung
+## ein sichtbares Panel (feed_snapshot fuettert nur bei Sichtbarkeit).
 ##
 ## Kein `class_name` (headless-freundlich, Muster wie overview_model.gd).
 
@@ -167,8 +170,18 @@ func run() -> int:
 	_chrome._close_button.pressed.emit()
 	errors += _check(_chrome._panel != null and not _chrome._panel.visible, "Chrome: Close-Button pressed => Fenster zu")
 
+	# WHY Re-Open + Model-Reset statt close_window() (v0.1.6.54): Szenario 9
+	# laesst das Panel bewusst zu — im Einzel-Lauf ist das gleichgueltig, im
+	# KOMBINIerten Lauf (zusaetzlich RAGESPACE_RMB_SELFTEST=1) haengt der RMB-
+	# Selbsttest parallel und wartet auf Zeilen; feed_snapshot() fuettert nur
+	# bei Sichtbarkeit, ein zurueckgelassenes geschlossenes Panel liess den
+	# RMB-Zeilen-Wait verhungern ("keine Zeilen nach 15000 ms", v0.1.6.53-
+	# Bekannterbefund). Derselbe _reopen()-Pfad wie Szenario 2-4/8 + Model-
+	# Reset (menu_open=false, Zeilen leer), damit der naechste Selbsttest in
+	# derselben Prozess-Session sauber startet.
 	if _chrome._panel != null:
-		_chrome._panel.close_window()
+		_reopen()
+		_chrome._panel._model.reset()
 	_chrome.set_panel_size(520.0, CHROME.BASE_H)
 	print("[OVERVIEW-CHROME-SELFTEST] Fehler: %d" % errors)
 	return errors

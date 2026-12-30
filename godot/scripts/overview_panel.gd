@@ -113,6 +113,15 @@ func _ready() -> void:
 				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
 		open_window()
 		close_window()
+		# WHY bedingtes Re-Open (v0.1.6.54): im kombinierten Lauf
+		# (RAGESPACE_RMB_SELFTEST=1) haengt der RMB-Selbsttest parallel in
+		# main._ready und wartet auf Zeilen — feed_snapshot() fuettert nur bei
+		# Sichtbarkeit. Das obige close_window() (Bestands-Verhalten fuer den
+		# Einzel-Lauf) liesse seinen Zeilen-Wait verhungern ("keine Zeilen
+		# nach 15000 ms", v0.1.6.53-Bekannterbefund) — bei gesetztem RMB-Flag
+		# bleibt das Panel deshalb offen.
+		if OS.get_environment("RAGESPACE_RMB_SELFTEST") != "":
+			open_window()
 
 
 ## Setzt die Netzwerk-Referenz (main.gd ruft das einmalig in _ready).
