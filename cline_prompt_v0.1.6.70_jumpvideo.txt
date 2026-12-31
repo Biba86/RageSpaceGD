@@ -1,0 +1,103 @@
+# Prompt v0.1.6.70 — SystemSprung-Sequenz: User-Video ersetzt
+# die schwarze 6.9d-Platzhalter-Blende (Theora-Konvertierung +
+# VideoStreamPlayer-Overlay im jump_screen_controller)
+
+## Nutzer-Wunsch (31.12.)
+"systemsprung.mp4 liegt im Projektordner — kann das als Sequenz
+beim SystemSprung genommen werden?" — JA: Das Video (Hyperraum-
+Streaks, 1920x1080@25fps, 10,24 s, H.264+AAC) ersetzt die
+schwarze Platzhalter-Blende aus 6.9d (jump_screen_controller.gd:
+Vollbild-ColorRect + JUMP_SEQUENCE_TOTAL_MS = 5000).
+
+## PFLICHT-CONVERTIERUNG (Godot kann kein H.264!)
+Godot 4 VideoStreamPlayer unterstuetzt NUR Theora (.ogv) + Vorbis.
+Quelle: /home/biba86/Dokumente/RageSpaceGD/systemsprung.mp4
+Ziel:   godot/assets/video/systemsprung.ogv (Ordner ggf. anlegen)
+
+Konvertierung (EINGEKRORGEN auf diesem System, libtheora/libvorbis
+verfuegbar — vorab verifiziert 31.12.):
+  ffmpeg -i systemsprung.mp4 -t 5 -c:v libtheora -q:v 7 -b:v 3M
+         -vf "scale=1280:-2" -c:a libvorbis -b:a 128k
+         godot/assets/video/systemsprung.ogv
+Entscheidungen (WHY im Commit-Body):
+- -t 5: Auf GENAU 5 s gekuerzt (Halte-Phase = 5000 ms, keine
+  Laufzeit-Trim-Logik noetig). Die Montage-Analyse zeigt
+  durchgaengige Streaks ohne Szenenbruch — ein hartes Ende wird
+  vom bestehenden Fade-out ueberblendet.
+- scale 1280:-2: Halb-HD reicht fuer Vollbild-Cover-Skalierung und
+  haelt die Dateigroesse im Repo-Rahmen.
+- Audio BEHALTEN (Vorbis) — falls der Ton nicht gewuenscht ist:
+  im Film-Overlay -1 Zeile (audio_track_deactivated / Volume 0),
+  IM ABSCHLUSSBERICHT kurz die Audio-Eigenschaft melden.
+Dateigroesse nach Konvertierung pruefen und im Bericht angeben
+(Ziel: < 10 MB).
+
+## FIX (GDScript: jump_screen_controller.gd; kein Rust,
+## PROTOCOL_ID bleibt 9)
+1. ColorRect-Overlay DURCH Video-Overlay ersetzen:
+   - VideoStreamPlayer (res://assets/video/systemsprung.ogv) als
+     Kind der bestehenden CanvasLayer; fullscreen +
+     expand/cover-Skalierung (Aspect 16:9 deckt 16:10/16:9-Fenster
+     per expand="keep_size" + Stretch-Ratio; Minimalvariante:
+     expand=True, aspect-Beibehaltung pruefen).
+   - Black-Fallback BEHALTEN: wenn die .ogv fehlt/ladt (loading-
+     Fehler-Signal), faellt der schwarze ColorRect sichtbar zurueck
+     (Robustheit — das Spiel darf nicht ohne Blende hängen; der
+     bestehende 5000-ms-Timer laeuft weiter, egal ob Video laeuft).
+   - Sequenz-TIMING UNVERAENDERT: Halte-Phase bleibt
+     JUMP_SEQUENCE_TOTAL_MS = 5000; Video startet mit dem Halte-
+     Beginn, existing Fade-in/fade-out-Randen bleiben (Video erbt
+     die existing Overlays-Fades — falls der ColorRect die Fades
+     trug, Fade-Logik 1:1 auf das Video-Overlay uebertragen,
+     WHY-Kommentar).
+   - Video LOOPEN? NEIN — 5-s-Clip + 5-s-Halte ist 1:1; kein loop.
+2. Preload statt Load: .ogv als preload-Konstante (Muster der
+   Projekt-Dateien), damit ein fehlendes Asset den Start nicht
+   crashen (preload-Pflicht: Pfad im Repo committen!).
+
+## ASSET-COMMIT (Repo-Hygiene)
+- godot/assets/video/systemsprung.ogv committen (binär, < 10 MB —
+  Pruefbericht).
+- systemsprung.mp4 (13,5 MB) im Root: NICHT committen —
+  .gitignore-Eintrag "*.mp4" im Root VORSCHLAGEN (nur Root-Ebene,
+  godot/assets bleibt ausgenommen! Muster: "/systemsprung.mp4"
+  oder "/./*.mp4" — exakte Form im Commit-Body begründen) ODER
+  Datei nach docs/assets/move (Entscheidung Cline, Begründung im
+  Bericht; Nutzer-Quelle bleibt erhalten).
+
+## Tests (GDScript-only)
+- Bestehender Selftest-Harness für jump_screen_controller? Pruefen
+  (grep selftest). Falls vorhanden: Case "Overlay ist VideoStream-
+  Player, Fallback-ColorRect existiert". Falls nicht: Vermerk.
+- Headless-Gate deckt: .ogv laedt fehlerfrei (keine ERROR-Zeilen),
+  Blende erscheint verschwindet wie bisher.
+
+## Verifikation (4-Takt, GDScript-BERUEHRT — Rust-Gates trotzdem)
+1. cargo fmt --all --check && cargo check --workspace && cargo
+   clippy --workspace --all-targets (0 Warnungen) && cargo test
+   --workspace (Baseline 302; handshake_binary: freier UDP 5000 —
+   Check mit "ss -ULPN" (UDP!), Präzedenz 6.66-6.69).
+2. ./scripts/check_gdextension.sh -> "ok" (kein .rs-Change =>
+   kein .so-Rebuild; BUILD-FRISCHE-REGEL greift nur bei .rs).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog).
+4. VERSION.md Top-Entry ## v0.1.6.70 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.70_jumpvideo.txt + 6.10-Notiz (Nutzer-
+   Asset systemsprung.mp4 als Sequenz-Quelle, 6.9d-Platzhalter
+   ersetzt).
+
+## Manuell offen (User-Fensterlauf — Abnahme)
+1. SystemSprung ausloesen: Die schwarze Blende ist JETZT das
+   Video (Streaks) — startet synchron mit der Halte-Phase, endet
+   mit dem bestehenden Fade.
+2. Video-Audio hoerbar (oder gemeldet: wie stummschalten).
+3. Blende-Fallback bei fehlender .ogv: schwarzer Screen wie
+   6.9d (kurst man die Datei testweise weg).
+4. Sprung-Zeitfuehler/Server-Move unveraendert (5 s wie 6.9d).
+
+## Restriktionen
+- KEINE Server-/Wire-Aenderungen; jump_screen_controller.gd < 450 Z.
+  (aktuell ~150).
+- Das Video-Asset ist Nutzer-Content: Quelle (mp4) nicht loeschen.
+- Abschlussbericht: Commit-Hash, Diff-Stat, .ogv-Groesse, Gates,
+  Audio-Entscheidung, mp4-Hygiene-Entscheidung.
