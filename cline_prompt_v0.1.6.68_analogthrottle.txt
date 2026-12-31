@@ -29,15 +29,32 @@
 ## FIX (GDScript-only: main.gd + camera_orbit_controller.gd;
 ## KEIN Rust, KEIN Wire-Change, PROTOCOL_ID bleibt 9)
 
-### 1. Analog-Throttle: 3-s-Rampe
+### 1. Analog-Throttle: 3-s-Rampe + HOLDENBEHALTUNG beim Loslassen
 `THROTTLE_RATE` (main.gd:169): 0.7 -> `1.0 / 3.0` (~0.3333).
 WHY-Kommentar ergaenzen: "Nutzer-Entscheidung 31.12.: volle Achse
-0->100 % in 3 s (analoges Gefuehl); S durchlaeuft 0 bei gleicher
-Rate und geht erst bei Weiterhalten in Ruewaertsschub (Bestands-
-Achsenbereich [-1,1] bleibt)". Kein Signatur-/Struktur-Change.
-Bestehende Game-Feel-Checks: Tasten-Wdh (throttle_up/down),
-Mausrad-Modus (wheel_controls_throttle setzt ABSOLUT — nicht
-ramppen, unveraendert lassen), Joystick (setzt direkt, unveraendert).
+0->100 % in 3 s (analoges Gefuehl)".
+
+**HOLDEN (Nutzer-Nachtrag 31.12. — wichtig, aendert das
+Rueckfall-Verhalten):** W&S sind echte Achsen-Buttons: Beim
+LOSSLASSEN bleibt der Throttle AUF DER AKTUELLEN STUFE stehen
+(kein Abfall auf 0) — S durchlaeuft 0 bei weiterem Halten und geht
+erst DANACH in Ruewaertsschub (Achsenbereich [-1,1] bleibt).
+
+Dafuer ist der Reset in flight_input_controller.gd:92-93
+(`if not thrust_input and not wheel_controls_throttle:
+_main._throttle = 0.0`) ENTFERNEN. Pruefen, ob der Reset noch fuer
+andere Pfade gebraucht wird (z. B. Disconnect-/Neulade-Reset in
+main.gd: `_throttle = 0.0` dort BLEIBEN — nur der PER-FRAME-Reset
+faellt weg). WHY-Kommentar an der Stelle: "Nutzer-Entscheidung
+31.12.: Throttle haelt beim Loslassen (analoge Achse); Reset nur
+noch bei Disconnect/Neuladen".
+
+Kein Signatur-/Struktur-Change. Bestehende Game-Feel-Checks:
+Tasten-Wdh (throttle_up/down), Mausrad-Modus (wheel_controls_throttle
+setzt ABSOLUT — nicht ramppen, unveraendert lassen), Joystick
+(setzt direkt, unveraendert). Hinweis im Bericht: Engine-Kill (X)
+und Warp-Start koennen den Throttle server-seitig beeinflussen —
+dort unveraendert lassen (gewollte Physik, nicht Achse).
 
 ### 2. Kamera-Lag: Cap 2 m + symmetrische Rate
 In camera_orbit_controller.gd:
@@ -86,6 +103,10 @@ In camera_orbit_controller.gd:
    in 1,4 s).
 2. S halten: 100 % -> 0 in ~3 s (weiter halten -> Ruewaert, wie
    bisher).
+2b. NEU: W oder S LOSLASSEN -> Throttle BLEIBT AUF STUFE stehen
+   (kein Abfall auf 0); gegengegensteuern oder neu anfahren.
+2c. Reset nur noch bei Disconnect/Neuladen (Engine-Kill X und
+   Warp-Start unveraendert).
 3. Kamera beim Beschleunigen: zieht LANGSAM bis max. ~2 m hinter
    die Hinterkante; beim Loslassen/Bremsen faehrt SIE GLEICH
    SCHNELL zurueck (kein Ruckel-Snap).
