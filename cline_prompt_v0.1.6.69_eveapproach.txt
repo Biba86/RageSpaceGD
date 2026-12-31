@@ -1,0 +1,116 @@
+# Prompt v0.1.6.69 — HUD-Thrust-% = VELOCITY-PROZENTSATZ (0-100 %
+# der max_speed) + Doppelklick = EVE-APPROACH (Anflug + HALTEN),
+# kein bloes Align
+
+## Nutzer-Wuensche (31.12., nach 6.68)
+1. "Die Steuerungsaenderung von gerade soll sich auf Velocity
+   0-100% beziehen nicht auf Thrust." — Die 6.68-Rampe steuert die
+   ROHE Schub-Achse (_throttle [-1,1]->[0,1] = max_thrust_n-Anteil).
+   Gewuenscht: Die Prozent-Anzeige soll die GESCHWINDIGKEIT in %
+   vom Erreichbaren zeigen.
+2. "Kamera ist sehr gut so." — 6.67/6.68 KAMERA: ABGENOMMEN,
+   NICHT ANFASSEN.
+3. "Doppelklick ins All / Objekt im All / Uebersicht soll den EVE
+   Approach Befehl folgen nicht Align." — Doppelklick (6.60
+   _request_approach) fliegt zum Ziel, endet aber bei ~500 m
+   (APPROACH_STOP_DISTANCE_M) undueberlaesst das Schiff mit
+   Restgeschwindigkeit. EVE-Approach: Anflug UND AN HALTEN.
+
+## TEIL 1 — HUD: Velocity-% (client-only, main_hud_controller.gd)
+
+### IST (verifiziert)
+- main_hud_controller.gd:410 zeigt `_thrust_label` = ROHER
+  `_throttle * 100` % ("Thrust x %").
+- Der SNAPSHOT TRAEGT die echte `velocity` (messages.rs:256
+  ShipSnapshot.velocity) — ship.gd:39 exponiert `velocity` bereits
+  (6.67 brauchte sie fuer den Kamera-Lag).
+- Template max_speed_m_s = 250 m/s (fitting.rs:490ff) ist am
+  Client-Template-Datensatz verfuegbar (fitting_window liest Templates).
+
+### FIX
+- An der STELLE, die das EIGENE Schiff + Template kennt (main.gd
+  feed_snapshot / main_hud_controller), vel-Prozent berechnen:
+  `vel_pct = clamp(own_velocity.length() / template.max_speed_m_s
+  * 100, 0, 100)` — Cruise-Boost (speed_multiplier) bewusst
+  NICHT beruecksichtigen (Normallimit; WHY im Kommentar).
+- `_thrust_label` zeigt JETZT vel_pct statt _throttle-%; Locale-Key
+  "hud.thrust" -> NEUER Key "hud.speed_pct" ("%d %%" / DE "Tempo
+  %d %%"), BEIBEDEn Locales (assets_data/locales/de.json + en.json)
+  + cockpit_locale_fallback.gd (Paritaet, Muster 6.66).
+  Status-Teil (THRUST_STATUS_KEYS: Bremse/Schub-Zustand) BLEIBT.
+- Doku im Code: WHY-Kommentar "Nutzer 31.12.: Prozent = Velocity
+  relativ zum Limitspeed, nicht rohe Schubachse".
+- Falls das eigene Template am Client NICHT ohne Weiteres erreichbar
+  ist: minimalste Durchreichung (main.gd kennt die Template-Quelle
+  ueber fitting_catalog o. a. — im Bericht die tatsaechliche Quelle
+  notieren).
+
+## TEIL 2 — Doppelklick = EVE-Approach: ANFLUG + HALTEN
+(server-only, approach.rs + net/mod.rs; Wire byte-identisch,
+PROTOCOL_ID bleibt 9)
+
+### IST (verifiziert)
+- arrival_check (approach.rs:177): Bedingung 1 Distanz <= 500 m
+  (APPROACH_STOP_DISTANCE_M) ODER Bedingung 2 < 2,5 km bei
+  RelSpeed <= 0,5 m/s + Winkel <= 5 Grad.
+- Nach Arrived: Mod.rs:1325 endet der Autopilot — das Schiff
+  behaelt seine VELOCITY (Inertia, 6.8s: unter Schub KEINE
+  Daempfung) und gleitet weiter.
+
+### FIX (zwei Varianten — Cline waehlt die sauberere und begruendet)
+VARIANTE A (empfohlen, rein in approach.rs):
+- Bei arrival_check-Feuer ZUSAETZLICH Bremsstoß: In
+  approach_step vor Arrived-Return die State-Velocity auf
+  `move_towards(ZERO, brake_decel * ARRIVE_BRAKE_S)` bringen
+  (brake_decel wie 6.64: inertia_damping*max_speed/BRAKE_STOP_SECONDS;
+  ARRIVE_BRAKE_S Vorschlag 0.2 s => harter, EVE-aehnlicher Stopp).
+  ACHTUNG: approach_step ist PUR (state-Input) — Rueckgabe
+  ApproachStep::Arrived traegt jetzt OPTIONAL brems_gewuenschte
+  Velocity ODER der Caller (mod.rs) bremst nach Arrived im
+  Physik-Tick. Sauberster Ort: Caller bremst, weil approach_step
+  pure Funktion bleibt (Architektur respektieren).
+VARIANTE B: Nach Arrived im Server-Tick (mod.rs) fuer N Tick
+  thrust = BREMSVEKTOR (-velocity-richtung) anwenden.
+- NEUE KONSTANTE + WHY: "Nutzer 31.12.: EVE-Approach = Anflug UND
+  HALTEN; Alter gleit-Zustand fuehlte sich falscher an".
+- ANKUNFTS-SCWELLE BLEIBT 500 m (Ankunfts-Meldung/frühe Camera-
+  Snap-Logik unveraendert) — nur der stop wird hart.
+- Abbruch-Pfade (FlightInput manuell / Ctrl+Space) unveraendert.
+
+## Tests
+- Rust: arrival_check-/approach-Step-Tests anpassen falls Signatur
+  aendert (Baseline 301 + 6.68 hatte keine Rust-Tests); NEU:
+  Test dass nach Arrived-Handling velocity -> ~0 innerhalb
+  ARRIVE_BRAKE_S (integrationsartig ueber physics-Step oder
+  State-Fixture).
+- GDScript: vel_pct-Logik — falls kein Harness (wie 6.67), Vermerk
+  + Headless-Gate.
+
+## Verifikation (4-Takt, RUST-BERUEHRT — voller 4-Takt)
+1. cargo fmt/check/clippy (0 Warnungen)/test (Baseline 301 + neu;
+   handshake_binary: Port 5000 MUSS frei sein — UDP beachten,
+   ss -ltn sieht UDP NICHT, Präzedenz 6.68).
+2. BUILD-FRISCHE-REGEL (.clinerules): clean -p ragespace_client
+   + build + check_gdextension.sh ("ok") + frischen .so-Relink im
+   Bericht vermerken.
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:.
+4. VERSION.md Top-Entry ## v0.1.6.69 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.69_eveapproach.txt + 6.10-Notiz.
+
+## Manuell offen (Fenster-Lauf, Game NEU starten)
+1. HUD-Prozent: faehrt MIT der Velocity hoch (bei 125 m/s = 50 %),
+   nicht mehr rohe Schubachse.
+2. Doppelklick auf Objekt: Anflug endet MIT SCHNellem Stopp bei
+   ~500 m (kein Weitergleiten).
+3. Doppelklick ins ALL (Leerraum 50 km): dito — Anflug endet
+   stehend.
+4. Kamera: unveraendert (ABGENOMMEN — nicht anfassen!).
+5. Abbruch (FlightInput/Ctrl+Space) waehrend Anflug: wie bisher.
+
+## Restriktionen
+- KEINE Camera-Aenderungen (6.67/6.68 abgenommen).
+- Wire byte-identisch; arrival-Schwellen (500 m/2,5 km/0,5 m/s)
+  unveraendert — nur der Stopp kommt dazu.
+- approach.rs bleibt < 450 Z. (aktuell ~430 — Wuchs minimal).
+- Abschlussbericht: Commit-Hash, Diff-Stat, Tests, Gate-Exits,
+  gewaehlte Variante (A/B) + Begruendung, vel_pct-Template-Quelle.
