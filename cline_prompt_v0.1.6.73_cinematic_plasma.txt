@@ -1,0 +1,546 @@
+# RageSpace – v0.1.6.73
+
+## Cinematic 4K Warp Tunnel – Procedural Plasma, Energy Vortex & HDR
+
+### 1. Ausgangslage
+
+Du arbeitest als Senior Graphics Engineer, Shader Developer und Godot-4.8-Entwickler am Projekt RageSpace.
+
+Aktueller Projektstand: `v0.1.6.72`.
+
+Lies vor Beginn die vorhandenen Projektanweisungen sowie:
+
+- `VERSION.md`
+- `ROADMAP.md`
+- `godot/shaders/warp_tunnel.gdshader`
+- `godot/shaders/warp_streak.gdshader`
+- `godot/scripts/warp_tunnel.gd`
+- `godot/scripts/warp_fx.gd`
+- `godot/scripts/space_environment.gd`
+- `godot/scripts/controls_config.gd`
+
+Ermittle die tatsächlichen Dateipfade im Repository, falls diese abweichen.
+
+Die aktuelle Implementierung besteht aus einer kameragebundenen 3D-Zylinderröhre mit Domain-Warping-FBM und einem zusätzlichen Screen-Space-Streak-Layer.
+
+Diese Architektur soll grundsätzlich erhalten, visuell jedoch erheblich weiterentwickelt werden.
+
+### 2. Verbindliche visuelle Referenz
+
+Die Datei `warptunnel.mp4` im Projektverzeichnis ist die verbindliche visuelle Vorlage.
+
+Videoeigenschaften:
+
+- Auflösung: 720 × 1280
+- Framerate: 24 FPS
+- Laufzeit: 10,125 Sekunden
+
+Analysiere die Vorlage vor der Implementierung. Falls keine direkte Videoanalyse möglich ist, extrahiere mit FFmpeg Einzelbilder bei folgenden Zeitpunkten:
+
+`0.0, 0.5, 1.0, 1.5, 1.8, 2.5, 3.5, 5.0, 6.5, 7.9, 8.8, 9.8 Sekunden`
+
+Nutze diese Einzelbilder als visuelle Referenz für Farbe, Struktur, Bewegung, räumliche Tiefe, Leuchtintensität und Übergänge.
+
+Das Video darf NICHT als VideoStreamPlayer, Hintergrundvideo oder animierte Textur in den Warp-Effekt eingebaut werden.
+
+Der gesamte Effekt muss in Echtzeit prozedural berechnet werden.
+
+### 3. Zielsetzung
+
+Entwickle einen cineastischen, hochauflösenden Warp-Tunnel, dessen Erscheinungsbild möglichst nahe an der Videovorlage liegt.
+
+Der Effekt muss folgende Eigenschaften besitzen:
+
+- Organische, turbulente Plasmawolken.
+- Elektrische, verzweigte Energiefilamente.
+- Räumlich wirkende Tunnelwände.
+- Unterschiedlich lange und helle Lichtstreifen.
+- Mehrere unabhängige Tiefenebenen.
+- Dynamische, gegenläufige Wirbelbewegungen.
+- Cyanfarbene, blaue und violette Energieentladungen.
+- Weiß glühende Filamentkerne.
+- Zwei intensive HDR-Energieblitze.
+- Sichtbares Raumschiff während der gesamten Sequenz.
+- Sichtbares Sonnensystem durch transparente Bereiche.
+- Nahtlose, kontinuierliche Animation.
+- Native 4K-UHD-Darstellung.
+
+Der Tunnel darf NICHT wie eine starre, gleichmäßig texturierte Röhre, ein einfacher Sternenregen oder ein regelmäßig angeordnetes Linienmuster aussehen.
+
+### 4. Shader-Architektur
+
+Erweitere die bestehende Kombination aus 3D-Tunnel und Screen-Space-Layer zu einem mehrschichtigen Effekt.
+
+#### Layer A – Deep Plasma Field
+
+Implementiere eine organische, räumlich wirkende Plasma-Grundstruktur auf der vorhandenen Zylindergeometrie.
+
+Anforderungen:
+
+- Mehrskaliges Fractal Brownian Motion Noise.
+- Domain Warping mit mindestens zwei unterschiedlich animierten Verzerrungsebenen.
+- Kombination aus Value Noise beziehungsweise Gradient Noise und Ridged Noise.
+- Große, weiche Plasmawolken.
+- Mittlere turbulente Wirbelstrukturen.
+- Feine elektrische Verästelungen.
+- Unregelmäßige Helligkeits- und Transparenzverteilung.
+- Dunkle Zwischenräume zwischen den Plasmawolken.
+- Axiale Strömung entlang der Warp-Richtung.
+- Gegenläufige Rotation einzelner Noise-Ebenen.
+
+Vermeide eine gleichmäßige Verteilung des Plasmas.
+
+Erzeuge stattdessen räumlich zusammenhängende, dynamische Energiegebiete, die sich verdichten, auseinanderziehen und an der Kamera vorbeiströmen.
+
+Die bestehende nahtlose Umfangsperiodik des Zylinders muss erhalten bleiben.
+
+#### Layer B – Electrical Plasma Filaments
+
+Erzeuge dünne, verzweigte, elektrisch wirkende Filamente innerhalb der Plasmawolken.
+
+Verwende hierfür geeignete prozedurale Verfahren:
+
+- Ridged FBM.
+- Domain-warped Voronoi Edge Noise oder eine vergleichbare kostengünstige Struktur.
+- Mehrskalige Filamentmasken.
+- Analytisches Anti-Aliasing mittels `fwidth()`.
+
+Die Filamente sollen einen hellen weiß-cyanfarbenen Kern und einen weicheren blauen beziehungsweise violetten Rand besitzen.
+
+Sie dürfen nicht wie gerade, regelmäßig verteilte Linien aussehen.
+
+Implementiere unregelmäßige Verzweigungen, lokale Verdichtungen und zeitlich kontinuierliches Pulsieren.
+
+Kein unkorreliertes Frame-to-Frame-Flackern.
+
+#### Layer C – High Velocity Light Streaks
+
+Überarbeite `warp_streak.gdshader`.
+
+Erzeuge mehrere unabhängig animierte Streak-Ebenen mit unterschiedlichen:
+
+- Geschwindigkeiten.
+- Längen.
+- Breiten.
+- Helligkeiten.
+- Tiefen.
+- Winkelpositionen.
+- Lebensdauern.
+
+Die Streaks sollen aus der Tiefe des Tunnels auf die Kamera zukommen und perspektivisch nach außen beschleunigen.
+
+Verwende eine Mischung aus:
+
+- Feinen, weit entfernten Lichtpartikeln.
+- Mittellangen blauen Lichtstreifen.
+- Langen cyanweißen Hochgeschwindigkeits-Streaks.
+- Vereinzelten besonders hellen Energiefilamenten.
+
+Vermeide gleichmäßige Winkelabstände und erkennbare Wiederholungsmuster.
+
+Die vorhandene Screen-Space-Textur darf nicht erneut zu blockigen Mosaik-Artefakten führen.
+
+#### Layer D – Energy Vortex
+
+Implementiere einen pulsierenden Energie-Wirbel im Fluchtpunkt des Tunnels.
+
+Dieser muss insbesondere während des Warp-Aufbaus sichtbar sein.
+
+Anforderungen:
+
+- Mehrere konzentrische, unregelmäßig verzerrte Energieringe.
+- Elektrische blau-violette Plasmaentladungen.
+- Turbulente Ringstruktur.
+- Gegenläufige Rotation.
+- Zunehmende radiale Ausdehnung beim Eintritt.
+- Organische Auflösung beim Warp-Austritt.
+
+Der Wirbel darf während der Cruise-Phase nicht dauerhaft als geschlossene, undurchsichtige Scheibe sichtbar sein.
+
+Das Zentrum bleibt während des normalen Warps weitgehend offen.
+
+#### Layer E – HDR Energy Flash
+
+Implementiere zwei kurze, intensive Energieblitze.
+
+Erster Blitz:
+
+- Weiß-cyanfarbener Kern.
+- Radiale Energieausbreitung.
+- Kurzzeitige starke Bloom-Intensität.
+- Schneller Übergang in die Cruise-Phase.
+
+Zweiter Blitz:
+
+- Weiß-violetter Kern.
+- Kurze Verdichtung des Plasmas.
+- Radiale Energiefreisetzung.
+- Anschließende Auflösung des Tunnels.
+
+Die Blitze müssen wie räumliche Energieentladungen wirken und dürfen nicht lediglich aus einem weißen Vollbild-ColorRect bestehen.
+
+### 5. Farbgestaltung
+
+Die Videovorlage ist maßgeblich.
+
+Verwende eine HDR-Farbpalette mit folgenden Richtwerten:
+
+```glsl
+const vec3 DEEP_SPACE = vec3(0.005, 0.010, 0.035);
+const vec3 DEEP_INDIGO = vec3(0.025, 0.040, 0.160);
+const vec3 PLASMA_BLUE = vec3(0.060, 0.220, 0.850);
+const vec3 ELECTRIC_BLUE = vec3(0.100, 0.480, 1.000);
+const vec3 PLASMA_CYAN = vec3(0.200, 0.850, 1.000);
+const vec3 PLASMA_VIOLET = vec3(0.420, 0.120, 0.950);
+const vec3 PLASMA_MAGENTA = vec3(0.750, 0.180, 0.950);
+const vec3 HOT_CORE = vec3(0.850, 0.950, 1.000);
+```
+
+Diese Werte sind Ausgangswerte und müssen an das bestehende Tonemapping angepasst werden.
+
+Nutze HDR-Emission für helle Filamente und Energieblitze.
+
+Die dominierende Farbe bleibt Blau/Cyan. Violett und Magenta dienen als lokale Kontrastfarben innerhalb der Plasmawolken.
+
+Kein flächendeckender Lilastich.
+
+Kein dauerhaft überbelichteter Tunnel.
+
+Die globale WorldEnvironment-Konfiguration darf nicht verändert werden, um ausschließlich den Warp-Effekt zu verbessern.
+
+### 6. Native 4K-UHD-Qualität
+
+Zielauflösung:
+
+**3840 × 2160 Pixel bei einem Seitenverhältnis von 16:9.**
+
+Der Shader muss unabhängig von der ursprünglichen Videoauflösung vollständig prozedural und auflösungsunabhängig arbeiten.
+
+Verbindliche Anforderungen:
+
+- Keine niedrig aufgelösten Warp-Texturen.
+- Keine hochskalierten Video-Einzelbilder.
+- Kein künstliches Pixelraster.
+- Keine fest kodierten 720p- oder 1080p-Koordinaten.
+- Korrekte Aspect-Ratio-Kompensation.
+- Nutzung der tatsächlichen Viewport-Auflösung.
+- Analytisches Anti-Aliasing für feine Filamente.
+- Auflösungsabhängige Mindestbreiten für subpixelkritische Strukturen.
+- Keine sichtbaren Zylinder-Nähte.
+- Keine sichtbare Polygonstruktur.
+- Keine blockigen Noise-Artefakte.
+- Keine abrupten Detailwechsel beim Fenster-Resize.
+
+Die Plasmawolken sollen großflächig und weich erscheinen, während die elektrischen Filamente und Lichtstreifen auch bei 4K gestochen scharf bleiben.
+
+Erhöhe die geometrische Auflösung des Zylinders nur dann, wenn die bestehende Geometrie mit 96 Radialsegmenten und 64 Ringsegmenten nachweisbar sichtbare Artefakte erzeugt.
+
+Eine höhere Polygonzahl allein ist keine 4K-Implementierung.
+
+### 7. Qualitäts- und Performance-Modi
+
+Verwende weiterhin die bestehende Grafikoption `warp_fx_4k_sharp`.
+
+Bei `true`:
+
+- Cinematic-Qualität.
+- Bis zu 5 FBM-Oktaven für geeignete Noise-Ebenen.
+- Vollständige Filamentdetails.
+- Mehrere Domain-Warping-Ebenen.
+- Vollständige Streak-Tiefenstaffelung.
+- Native, analytisch geglättete 4K-Details.
+
+Bei `false`:
+
+- Performance-Qualität.
+- 2 bis 3 FBM-Oktaven.
+- Reduzierte Domain-Warping-Komplexität.
+- Weniger sekundäre Filamente.
+- Reduzierte Streak-Komplexität.
+- Identische grundlegende Farbgebung und Animation.
+
+Beide Modi müssen dieselbe zeitliche Effektsequenz besitzen.
+
+Vermeide unbeschränkte Shader-Schleifen, unnötige Noise-Berechnungen und redundante Texturzugriffe.
+
+Ein vollständiges volumetrisches Raymarching ist nicht erforderlich. Bevorzuge eine überzeugende volumetrische Annäherung durch mehrskalige prozedurale Strukturen.
+
+Performance-Ziel: 60 FPS bei nativer 4K-Auflösung auf geeigneter Hardware.
+
+Dieses Ziel ist durch reale GPU-Messungen zu überprüfen und darf nicht allein aufgrund erfolgreicher Headless-Tests als erreicht gemeldet werden.
+
+### 8. Zeitlicher Ablauf
+
+Orientiere dich an der Referenzsequenz mit 10,125 Sekunden Laufzeit.
+
+| Normalisierte Zeit | Effekt |
+| --- | --- |
+| 0,00–0,10 | Aufbau des Energieportals |
+| 0,10–0,175 | Verdichtung und Ausdehnung des Plasmas |
+| 0,175–0,21 | Erster HDR-Eintrittsblitz |
+| 0,21–0,75 | Vollständig ausgebildeter Warp-Tunnel |
+| 0,75–0,825 | Zweiter HDR-Austrittsblitz |
+| 0,825–0,95 | Auflösung von Plasma und Streaks |
+| 0,95–1,00 | Vollständiger Übergang zum normalen Weltraum |
+
+Verwende die vorhandene zeitnormalisierte Warp-Hülle aus `v0.1.6.71.1`.
+
+Die vorhandene Funktion `warp_fx_hull()` bleibt die zentrale Autorität für die Effektintensität.
+
+Ergänze bei Bedarf separate, rein visuelle Gewichtungen für:
+
+- `portal_intensity`
+- `plasma_intensity`
+- `filament_intensity`
+- `streak_intensity`
+- `flash_intensity`
+
+Keine voneinander unabhängigen, unkoordinierten Effekt-Timer.
+
+Verwende eine gemeinsame visuelle Zeitbasis für beide Shader.
+
+Der bestehende Warpdauer-Schätzmechanismus ist nicht Bestandteil dieses visuellen Refactorings. Falls dadurch die Austrittsphase bei unterschiedlich langen Warps falsch ausgelöst wird, dokumentiere diesen Befund separat.
+
+Keine Änderungen am serverautoritativen Warp-Plan.
+
+### 9. Transparenz und Tiefenverhalten
+
+Die bestehende Option `warp_fx_alpha_cap` muss vollständig erhalten bleiben.
+
+Während der Cruise-Phase:
+
+- Das Sonnensystem bleibt sichtbar.
+- Das Plasma besitzt transparente Zwischenräume.
+- Der Fluchtpunkt bleibt weitgehend frei.
+- Die Tunnelwände dürfen nicht zu einer undurchsichtigen Fläche werden.
+
+Die kombinierte Wirkung aller Layer muss die Transparenzvorgabe berücksichtigen. Es reicht nicht, jeden Layer isoliert zu begrenzen, wenn ihre Summe das Sonnensystem überdeckt.
+
+Während der beiden Energieblitze darf die Cruise-Intensitätsbegrenzung kurzzeitig überschritten werden.
+
+Erhalte für die 3D-Tunnelgeometrie grundsätzlich:
+
+```glsl
+render_mode unshaded, blend_add, depth_draw_never, cull_front;
+```
+
+Der Depth-Test muss aktiv bleiben.
+
+Kein `depth_test_disabled`.
+
+Das Raumschiff darf nicht durch dahinterliegende Plasmawände additiv überwaschen werden.
+
+Prüfe zusätzlich, ob der Screen-Space-Layer das Raumschiff während der Cruise-Phase unzulässig überlagert. Nutze bei Bedarf eine geeignete, mit dem vorhandenen Renderer kompatible Maskierung.
+
+### 10. Strikte Projektgrenzen
+
+Dieses Update ist ausschließlich ein clientseitiges Grafik-Upgrade.
+
+Nicht verändern:
+
+- Rust-Server.
+- Netzwerkprotokoll.
+- `PROTOCOL_ID = 9`.
+- Wire-Format.
+- Flugphysik.
+- Warp-Mathematik.
+- Warp-Geschwindigkeit.
+- Schiffssteuerung.
+- Abgenommene Kamera-Steuerung.
+- Approach-Verhalten.
+- HUD.
+- SystemSprung-Videosequenz.
+- Globale Grafik- und Tonemapping-Einstellungen.
+- `project.godot`.
+
+Die bestehende Option `warp_fx_enabled` muss sämtliche neuen Warp-Tunnel-Layer gemeinsam deaktivieren.
+
+Bestehende FOV-, Speedline- und Vignette-Funktionen bleiben erhalten.
+
+Keine externen Shader-Bibliotheken oder ungeklärten Code-Lizenzen.
+
+Keine neuen Abhängigkeiten ohne zwingende technische Notwendigkeit.
+
+Kein `class_name`.
+
+Beachte die dokumentierten Dateigrößen- und Modularitätsregeln. Vermeide zusätzliche Logik in `main.gd`.
+
+Falls der vollständige Umfang die verbindlichen Prompt-Größenlimits überschreitet, teile die Umsetzung in kleine, separat testbare Teilversionen auf. Umgehe die Architekturregeln nicht durch übergroße Shader oder Controller.
+
+### 11. Automatisierte Tests
+
+Erweitere den bestehenden Warp-Selftest gezielt.
+
+Prüfe mindestens:
+
+1. Shader-Ressourcen werden fehlerfrei geladen.
+2. Alle erforderlichen Uniforms sind vorhanden.
+3. Alle Effektintensitäten sind endlich und gültig.
+4. Beide Energieblitze werden zeitlich korrekt gewichtet.
+5. Die Cruise-Transparenz berücksichtigt `alpha_cap`.
+6. Der Qualitätswechsel wirkt zur Laufzeit.
+7. `warp_fx_enabled = false` deaktiviert sämtliche neuen Layer.
+8. Nach Warp-Ende sind alle neuen Layer vollständig zurückgesetzt.
+
+Bestehende Tests dürfen nicht entfernt, abgeschwächt oder umgangen werden.
+
+### 12. Visuelle Abnahmekriterien
+
+Der Warp-Tunnel gilt erst als visuell abgenommen, wenn folgende Kriterien im realen Fensterbetrieb überprüft wurden:
+
+- Der Energie-Wirbel entsteht organisch vor dem Schiff.
+- Der erste Blitz entspricht in Farbe und Dynamik der Videovorlage.
+- Der Tunnel besitzt deutlich erkennbare turbulente Plasmawolken.
+- Elektrische Filamente wirken verzweigt und räumlich.
+- Lichtstreifen besitzen unterschiedliche Geschwindigkeiten und Tiefen.
+- Die Tunnelstruktur wirkt nicht wie eine starre Zylinderröhre.
+- Das Schiff bleibt sichtbar und scharf.
+- Das Sonnensystem scheint durch den Tunnel hindurch.
+- Der zweite Blitz leitet den Warp-Austritt ein.
+- Alle Effekte verschwinden weich und vollständig.
+- Bei 3840 × 2160 sind keine Mosaik-Artefakte, groben Pixelstrukturen oder Zylinder-Nähte sichtbar.
+- Bei 1920 × 1080 bleibt die Komposition identisch.
+- Fenster-Resize erzeugt keine Verzerrungen.
+- Qualitätsoptionen wirken ohne Spielneustart.
+- Mehrere aufeinanderfolgende Warps erzeugen keine Ressourcenlecks oder verbleibenden Effekt-Layer.
+
+Falls ein echter GPU-Fensterlauf möglich ist, erstelle Vergleichs-Screenshots bei 4K-Auflösung für Aufbau, Eintrittsblitz, Cruise und Austritt.
+
+Vergleiche diese mit den extrahierten Referenzbildern.
+
+Falls kein GPU-Fensterlauf möglich ist, kennzeichne die visuelle Abnahme ausdrücklich als offen.
+
+### 13. Verbindliche Quality Gates
+
+Führe den vollständigen RageSpace-4-Takt-Autonomie-Loop aus.
+
+```bash
+cargo fmt --all --check
+cargo check --workspace
+cargo clippy --workspace --all-targets
+cargo test --workspace
+./scripts/check_gdextension.sh
+godot --headless --path godot --quit-after 300
+```
+
+Führe zusätzlich den vorhandenen Warp-Selftest mit dem im Projekt definierten Aufruf aus.
+
+Erwartete Baseline:
+
+- Mindestens 302 bestandene Rust-Tests.
+- 0 fehlgeschlagene Tests.
+- 0 Compiler-Warnungen.
+- 0 Clippy-Warnungen.
+- GDExtension-Doctor: ERGEBNIS: ok.
+- 0 Headless-ERROR.
+- 0 SCRIPT ERROR.
+- 0 Warp-Selftest-Fehler.
+- PROTOCOL_ID unverändert 9.
+- Wire byte-identisch.
+
+Prüfe zusätzlich die Shader-Kompilierung im tatsächlichen Grafik-Renderer, sofern verfügbar. Headless-Erfolg allein beweist keine fehlerfreie GPU-Ausführung.
+
+### 14. Dokumentation und Abschlussbericht
+
+Aktualisiere `VERSION.md` und `ROADMAP.md` entsprechend den Projektregeln.
+
+Vorgesehene Version:
+
+`v0.1.6.73 – Cinematic 4K Procedural Warp Tunnel`
+
+Dokumentiere:
+
+- Geänderte Dateien und Zeilenanzahlen.
+- Shader-Architektur.
+- Verwendete Noise-Verfahren.
+- HDR-Farbgestaltung.
+- Plasma- und Filament-Technik.
+- 4K-Anti-Aliasing.
+- Qualitätsstufen.
+- Performance-Optimierungen.
+- Testergebnisse.
+- Tatsächlich gemessene GPU-Performance, falls verfügbar.
+- Abweichungen von der Videovorlage.
+- Noch offene manuelle Abnahmepunkte.
+
+Archiviere den Entwicklungs-Prompt gemäß der bestehenden Projektkonvention.
+
+### 15. Arbeitsanweisung
+
+Beginne mit der Analyse des vorhandenen Codes und der Videoreferenz.
+
+Implementiere anschließend die Shader-Verbesserungen selbstständig, führe die Tests aus und behebe auftretende Fehler.
+
+Liefere keine bloßen Beispielshader, Pseudocode-Fragmente oder theoretischen Empfehlungen.
+
+Implementiere den Effekt vollständig im vorhandenen RageSpace-Projekt.
+
+Melde den Abschluss erst nach Durchführung der verfügbaren Quality Gates.
+
+Erfinde keine Testergebnisse, GPU-Messungen oder visuellen Abnahmen.
+
+**Oberstes visuelles Ziel: Der Warp-Tunnel soll wie die Videovorlage aussehen – als lebendiger, turbulenter, elektrisch aufgeladener Plasmatunnel mit cineastischer Tiefenwirkung, nativer 4K-Schärfe und intensiven HDR-Energieblitzen. Nicht wie eine texturierte Röhre mit einfachen Geschwindigkeitslinien.**
+
+---
+
+## Projekt-Konventionen (Ergänzung durch den Lead — bindend)
+
+Diese Sektion ergänzt Sections 1–15 und ist Teil des Prompts.
+
+### Terminal-/Gate-Umgebung
+- `handshake_binary`-Test: UDP 5000 VORAB pruefen: `ss -ULPN | grep 5000`
+  (Achtung: `ss -ULPN` fuer UDP, nicht `-t`). Ein verwaister
+  `ragespace_server`-Prozess ist zu killen (Praezedenz 6.66–6.69:
+  viermal bereits Baseline-Kollision); eine laufende GODOT-Session
+  des Nutzers NICHT killen — stattdessen melden.
+- Alle Gate-Ausgaben nach /tmp umleiten (Output-Garbling-Gotcha),
+  Exit-Codes explizit melden.
+
+### project.godot-Schutz (Praezedenz 6.8k/6.69/6.71)
+Nach JEDEM Godot-Lauf: `git diff godot/project.godot` pruefen.
+Faellt nur der HQ-Kommentarblock (Z. 17–27, msaa_3d-WHY) weg:
+`git checkout -- godot/project.godot`. Am Ende: `msaa_3d=2` MUSS
+gesetzt sein. Section 10 verbietet Aenderungen ohnehin — dieser
+Check faengt das versehentliche Editor-Neuschreiben.
+
+### Build-Frische-Regel
+Keine .rs-Aenderung erwartet -> `.so`-Relink ist No-op. Trotzdem
+`cargo build --workspace` laufen lassen; AENDERTENFALLS .rs
+(Sollte NICHT passieren — Sections 10/13): `cargo clean -p
+ragespace_client && cargo build` + Doctor erneut (6.63-Fallstrick:
+sonst meldet der Doctor faelschlich "VERALTET").
+
+### Git-Politik
+- Der Arbeitsbaum enthaelt beim Start UNGECOMMITTED die 6.71.1-
+  und 6.72-Aenderungen (Stand 6c0462e). Diese NICHT mitnehmen,
+  NICHT zuruecksetzen — 6.73 baut darauf auf.
+- KEIN Commit waehrend der Arbeit. Am Ende: Abschlussbericht mit
+  Commit-Vorschlag (Dateiliste + Message nach Konvention), Commit
+  erst auf explizite Nutzer-Anweisung.
+- Prompt-Datei am Ende per `git mv cline_prompt_v0.1.6.73_
+  cinematic_plasma.txt docs/prompts/archive/` (Praezedenz 6.66–6.72).
+
+### Zeilenlimits (Konsistenz zu Sections 7/10)
+- .gd-Skripte < 450 Z. (Ausnahme controls_config.gd bis 500,
+  dokumentiert); Shader-Dateien ohne Limit, aber Section 10
+  ("kleine, separat testbare Teilversionen") hat Vorrang: bei
+  Ueberschreitung von warp_tunnel.gdshader ODER warp_fx.gd
+  (aktuell 414 Z.) LAUFENBEZAHLUNG: erst Bericht, dann Entscheidung
+  (Split in warp_tunnel_layers.gdshader o. a.) — NICHT stillschweigend.
+- `main.gd` (1205 Z., Altlast) bleibt LOGIK-FREE fuer 6.73.
+
+### Selftest-Env
+Der Warp-Selftest laeuft via `env RAGESPACE_WARP_SELFTEST=1 godot
+--headless --path godot --quit-after 300` — Ausgabe `[WARP-
+SELFTEST] Fehler: N`, N muss 0 sein. Bestehende 13 Checks bleiben
+erhalten (Section 11 ist hier bereits kanonisch).
+
+### Meldepflichten zusaetzlich zu Section 14
+- Jede Abweichung von Section 8 (Zeitmatrix) vs. der 6.71.1-Huelle:
+  WELCHE Gewichtungen, WARUM.
+- Falls 60-FPS-4K-Ziel (Section 7) nicht messbar: explizit als
+  OFFEN markieren, keine Schaetzung als Messung ausgeben (Section
+  15 verbietet das bereits — hier als Reminder).
+- Screen-Space-Layer vs. Schiff-Ueberlagerung (Section 9):
+  Befund + gewaehltes Maskierungs-Verfahren mit Renderer-
+  Kompatibilitaets-Begruendung.
