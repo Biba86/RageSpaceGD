@@ -1,0 +1,101 @@
+# Prompt v0.1.6.68 — Analog-Throttle 3-s-Rampe + Kamera-Lag
+# Cap 2 m mit symmetrischer Rate (raus BEI Schub, rein GLEICH
+# schnell BEI Bremse)
+
+## Nutzer-Wuensche (31.12., nach 6.67-Abnahme)
+1. "Die Kamera soll sich nur 2 m entfernen" — der 6.67-Lag (Cap
+   20 m) fuehlt sich zu gross; maximal 2 m Rueckstand.
+2. "Sie soll sich langsam entfernen beim Beschleunigen und in
+   gleicher Geschwindigkeit beim Abbremsen" — der Lag muss
+   RATEN-LIMIERT sein: beim Schub langsam herauswachsen, beim Wegfall
+   der Schubkraft GLEICH SCHELL wieder hereinfahren (nicht zurueck
+   snappen).
+3. "Steuerungsänderung: W beschleunigen, Schub 0-100 in 3 s bei
+   gedrückter Taste; S bremsen, 100-0 in 3 s — wie eine analoge
+   Achse."
+
+## IST-ZUSTAND (verifiziert)
+- Throttle-Rampe existiert bereits: flight_input_controller.gd:82-86
+  rampet `_throttle` in [-1,1] mit `main.gd::THROTTLE_RATE = 0.7`
+  (main.gd:169) -> 0->100 % dauert aktuell ~1,43 s. Es fehlt NUR
+  der Wert: 3 s volle Achse => RATE = 1/3.
+- Kamera-Lag (6.67, camera_orbit_controller.gd:57-58, 163-167):
+  `lag_m = min(speed * 0.35, 20.0)`, GATE `_throttle > 0.05 and
+  speed > 0.5`; Lag wird PRO FRAME VOLLE FORT applied
+  (desired_position -= richtung * lag_m). Wenn der Schub faellt,
+  faellt der Ziel-Lag SPRUNGHAFT auf 0 (das ist der ungleichmaessige
+  Teil, den der Nutzer stoert).
+
+## FIX (GDScript-only: main.gd + camera_orbit_controller.gd;
+## KEIN Rust, KEIN Wire-Change, PROTOCOL_ID bleibt 9)
+
+### 1. Analog-Throttle: 3-s-Rampe
+`THROTTLE_RATE` (main.gd:169): 0.7 -> `1.0 / 3.0` (~0.3333).
+WHY-Kommentar ergaenzen: "Nutzer-Entscheidung 31.12.: volle Achse
+0->100 % in 3 s (analoges Gefuehl); S durchlaeuft 0 bei gleicher
+Rate und geht erst bei Weiterhalten in Ruewaertsschub (Bestands-
+Achsenbereich [-1,1] bleibt)". Kein Signatur-/Struktur-Change.
+Bestehende Game-Feel-Checks: Tasten-Wdh (throttle_up/down),
+Mausrad-Modus (wheel_controls_throttle setzt ABSOLUT — nicht
+ramppen, unveraendert lassen), Joystick (setzt direkt, unveraendert).
+
+### 2. Kamera-Lag: Cap 2 m + symmetrische Rate
+In camera_orbit_controller.gd:
+- `CAMERA_SPEED_LAG_MAX_M` := **2.0** (von 20.0) — Nutzer-Cap.
+- NEU `CAMERA_LAG_RATE_MPS: float = 1.0` — WHY: mit Cap 2 m und
+  1 m/s dauert das vollste Herauf-/Hinfahren je 2 s; "langsam
+  raus, gleich schnell rein" erfuellt, symmetrisch per Definition.
+- NEU STATE-VAR `var _lag_m: float = 0.0` (der AKTUELLE, geglaettete
+  Lag) — ersetzt die bisherige Frame-lokale Berechnung.
+- Logik in _update_chase_camera (Pro Frame, mit delta):
+  - Ziel: `target = min(speed * CAMERA_SPEED_LAG_S, CAMERA_SPEED_LAG_MAX_M)`
+    wenn Gate (`_throttle > THROTTLE_LAG_GATE and speed > 0.5`)
+    offen, sonst `0.0`.
+  - Glätten: `_lag_m = move_toward(_lag_m, target, CAMERA_LAG_RATE_MPS * delta)`
+    — move_toward garantiert die SYMMETRIE (raus wie rein).
+  - Apply wie bisher: `desired_position -= richtung * _lag_m`.
+- Gate faellt (Bremsen/Stillstand): target = 0 -> Lag faehrt mit
+  1 m/s zurueck — KEIN Snap. Genau der angeforderte Unterschied.
+- Rueckwaertsschub: Gate bleibt wie 6.67 (nur `_throttle > Gate`,
+  kein absf) — unveraendert.
+
+## Tests (GDScript; kein Camera-Harness existiert — 6.67 geprueft)
+- Falls ein Selftest-Ansatz ohne Rust-Harness sinnvoll ist (z. B.
+  reine Zahlen-Stubs in einem bestehenden HUD-Selftest nicht
+  passend), dann: KEIN neuer Harness (Scope klein), im Abschluss-
+  Bericht vermerken + manuelle Abnahme bleibt.
+- THROTTLE_RATE-Änderung: Pruefen, ob ein bestehender Test/Kommentar
+  den Wert 0.7 referenziert (grep) und anpassen.
+
+## Verifikation (4-Takt, GDScript-BERUEHRT)
+1. Rust-Gates trotzdem fahren (fmt/check/clippy/test) — Baseline:
+   301 bei FREIEM Port 5000 (Spiel-Session vorher beenden, sonst
+   handshake_binary-Fehlschlag "Address already in use" — Präzedenz
+   6.66/6.67; das ist environmental, nicht Code).
+2. ./scripts/check_gdextension.sh -> "ok" (kein .rs-Change => kein
+   Rebuild nötig; falls doch eine .rs angefasst wird:
+   BUILD-FRISCHE-REGEL .clinerules + Vermerk).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/
+   SCRIPT ERROR: (Rohlog).
+4. VERSION.md Top-Entry ## v0.1.6.68 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.68_analogthrottle.txt + 6.10-Playtest-Notiz
+   (Nutzer-Wuensche 31.12. nach 6.67).
+
+## Manuell offen (User-Fensterlauf — Abnahme; Game NEU starten)
+1. W halten: Schub rampet SPUERBAR ueber ~3 s auf 100 % (nicht mehr
+   in 1,4 s).
+2. S halten: 100 % -> 0 in ~3 s (weiter halten -> Ruewaert, wie
+   bisher).
+3. Kamera beim Beschleunigen: zieht LANGSAM bis max. ~2 m hinter
+   die Hinterkante; beim Loslassen/Bremsen faehrt SIE GLEICH
+   SCHNELL zurueck (kein Ruckel-Snap).
+4. Hover/Ruhe: unveraendert ruhig (kein Lag).
+
+## Restriktionen
+- Nur main.gd (1 Konstante + Kommentar) und
+  camera_orbit_controller.gd; keine Physik, kein Wire.
+- File-Limits: beide Dateien bleiben < 450 Z. (aktuell 194/~900 —
+  camera unter Limit; main.gd ist Ueberschreiter (Präzedenz:
+  Refactoring-Backlog), hier nur 1-Zeilen-Change, kein Umbau).
+- Abschlussbericht: Commit-Hash, Diff-Stat, Gates (Port-Hinweis),
+  Bestätigung dass wheel/joystick-Pfade unangetastet blieben.
