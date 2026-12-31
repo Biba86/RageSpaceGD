@@ -75,8 +75,11 @@ const DEFAULT_OPTIONS := {
 	"joy_deadzone": 0.15,
 	# v0.1.6.71 (Prompt warptunnel): Warp-FX-Grafikoptionen — Live-Wirkung
 	# via Shader-Uniforms in warp_fx.gd::_process (naechster Frame, kein
-	# Effekt-Neustart); Persistenz laeuft wie bei allen Optionen ueber
-	# load/save (DEFAULT_OPTIONS-Iteration). HINWEIS: die Datei liegt mit
+	# Effekt-Neustart); v0.1.6.72 (Prompt eve_tunnel): warp_fx_4k_sharp
+	# steuert zusaetzlich die FBM-Oktavenzahl der 3D-Warp-Röhre (true: 4,
+	# false: 2 — ruhigere GPU-Last). Persistenz laeuft wie bei allen
+	# Optionen ueber load/save (DEFAULT_OPTIONS-Iteration). HINWEIS: die
+	# Datei liegt mit
 	# ~477 Z. ueber dem 450-Z.-Regelwert — dokumentierte Altlast-
 	# Ausnahme (Nutzer-Bindung 1, Präzedenz main.gd); ROADMAP-Vermerk.
 	"warp_fx_enabled": true,

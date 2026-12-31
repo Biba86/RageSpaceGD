@@ -16,15 +16,29 @@ extends Node
 ## warptunnel.mp4 — der Shader liegt jetzt in godot/shaders/
 ## warp_streak.gdshader (blau-weiß, 4K-scharf, alpha_cap-Transparenz,
 ## Kern-Glow beim Blitz); die Intensitaet folgt der Huellekurve
-## warp_fx_hull() ueber dem Gesamtfortschritt des Warps (0-17.5 %
-## Anstieg bis Blitz 1, 17.5-75 % Cruise-Flackern respektiert
-## alpha_cap, 75-82.5 % Blitz 2, 82.5-100 % Abgang) statt dem Tempo;
-## drei Live-Grafikoptionen (warp_fx_enabled/warp_fx_alpha_cap/
-## warp_fx_4k_sharp) werden pro Frame aus controls_config.gd in die
-## Shader-Uniforms geschrieben (naechster Frame, kein Effekt-Neustart).
-## Contract: main.gd setzt streak_progress (0..1), NICHT mehr das alte
-## streak_intensity-Schema (Tempo/Referenz). stop_effect() setzt beide
-## Groessen auf 0 zurueck (Abbruch-Pfade unangetastet).
+## warp_fx_hull() (0-17.5 % Anstieg bis Blitz 1, 17.5-75 % Cruise-
+## Flackern respektiert alpha_cap, 75-82.5 % Blitz 2, 82.5-100 %
+## Abgang) statt dem Tempo; drei Live-Grafikoptionen (warp_fx_enabled/
+## warp_fx_alpha_cap/warp_fx_4k_sharp) werden pro Frame aus
+## controls_config.gd in die Shader-Uniforms geschrieben (naechster
+## Frame, kein Effekt-Neustart).
+## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): die Huelle laeuft
+## ZEIT-normiert statt distanz-normiert — start_effect()/stop_effect()
+## messen die Warpdauer, t_frac = vergangene Sekunden / Gesamtdauer
+## (WHY bei warp_fx_hull(): das Server-Feld `progress` ist
+## distanz-normiert => Blitz ~10 s zu spaet, Nutzer-Befund
+## warpfx.webm). streak_progress bleibt der Fallback-Pfad fuer
+## inaktive Warps + den Selftest; stop_effect() setzt ihn auf 0.
+## v0.1.6.72 (Prompt eve_tunnel): 3D-Warp-Röhre als eigener Builder-
+## Knoten (warp_tunnel.gd — Kind der Kamera): CylinderMesh + Spatial-
+## Shader (Domain-Warping-FBM, Cyan-Indigo-HDR, additiv). warp_fx bleibt
+## der Hüllen-/Options-Dirigent: _process() speist DIESELBE geglättete
+## Huelle + alpha_cap + 4k_sharp-Oktaven in die Röhren-Uniforms (keine
+## eigene Timing-Logik). Der Screen-Space-Streak-Layer BLEIBT (MISCHUNG
+## — Prompt-Entscheidung): er trägt Kern-Glow + Bildmitte (die Röhre
+## lässt den Fluchtpunkt als Sonnensystem-Fenster frei), die Röhre die
+## Tunnelwände. Recoupling: das 6.71-blau-Weiß-Schema weicht Cyan-Indigo
+## (Nutzer-Entscheidung 31.12.; warptunnel.mp4 bleibt nur Zeit-Referenz).
 ##
 ## FOV-Kick: dieser Kick ist der EINZIGE FOV-Schreibzugriff im Projekt (kein
 ## Konflikt mit _update_chase_camera/_update_orbit_camera, die nur Position/
@@ -41,6 +55,9 @@ extends Node
 ## editierbar ohne Code-Touch, haelt diese Datei unter dem 450-Z.-Limit).
 const CONTROLS := preload("res://scripts/controls_config.gd")
 const STREAK_SHADER := preload("res://shaders/warp_streak.gdshader")
+## v0.1.6.72 (Prompt eve_tunnel): Builder/Betreuer der 3D-Warp-Röhre
+## (eigener Node3D — hält diese Datei unter dem 450-Z.-Limit).
+const TUNNEL_SCRIPT := preload("res://scripts/warp_tunnel.gd")
 
 ## Ziel-FOV waehrend des Warps (Grad) — ROADMAP 6.8c "65° -> 82°"; die Basis
 ## kommt aus der Kamera (Capture/Restore), das Ziel ist hart 82°.
@@ -91,7 +108,8 @@ const STREAK_HIDE_BELOW := 0.003
 ## sind die an warptunnel.mp4 gemessene Helligkeits-Huelle (10-s-
 ## Referenz): 0-17.5 % Anstieg bis Blitz 1, 17.5-75 % Cruise mit
 ## +-10 %-Flackern, 75-82.5 % Blitz 2, 82.5-100 % Abgang. Quelle von
-## t_frac: das `progress`-Feld der Server-Telemetrie (WHY bei
+## t_frac seit v0.1.6.71.1: die von start_effect()/stop_effect()
+## gemessene Warpdauer (ZEIT, nicht Distanz — WHY bei
 ## warp_fx_hull()). Der fruehere Inline-Shader (STREAK_SHADER_CODE,
 ## v0.1.6.39) entfällt — der Shader liegt in
 ## godot/shaders/warp_streak.gdshader (Preload STREAK_SHADER).
@@ -106,25 +124,33 @@ const CRUISE_FLICKER_F2 := 3.1 # — Produkt zweier Sinus => unregelm.
 const CRUISE_FLICKER_PHASE := 1.7 # Phasenverschiebung des zweiten
 const HULL_FLASH2_PEAK := 0.9 # Spike des zweiten Blitzes (Sprung-Moment)
 
+## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): Gesamtdauer (s) fuer
+## die Zeit-Normierung der Huelle — Nenner von t_frac. WHY Default 10.0:
+## Nutzer-Referenz warptunnel.mp4 = 10 s; der ERSTE Warp nach dem Update
+## nutzt diese Schaetzung, ab dem zweiten Warp setzt stop_effect() die
+## exakt gemessene Dauer ein (Clock von start_effect() bis stop_effect()).
+const DEFAULT_TOTAL_WARP_S := 10.0
+
 ## Huelle-Kurve (PURE Funktion — headless-testbar, Checks (10) in
 ## warp_hud_selftest.gd). t_frac = Gesamtfortschritt 0..1, t_sec =
 ## Wanduhr-Zeit fuer das Flackern (bei 0.0 deterministisch — das
 ## Flicker-Produkt ist exakt 0), alpha_cap = Cruise-Deckel. Rueckgabe
 ## 0..1; t_frac ausserhalb [0,1] => 0 (idle/done/Abbruch).
 ##
-## Quelle von t_frac (Prompt: "verfuegbare Phase-Duration der Server-
-## Telemetrie"): das `progress`-Feld der Warp-Telemetrie
-## (crates/ragespace_server/src/warp_runtime/tick.rs:276:
-## (1.0 - rest_m/distance_m).clamp(0,1), Dropout = 1.0, monoton) —
-## die einzige server-seitige Dauer-Normalisierung am Wire. WHY NICHT
-## die Prompt-Fallback-Option "feste Sekunden-Annahme": Warps laufen
-## distanzabhaengig ueber viele Sekunden; progress skaliert die Kurve
-## auf JEDE Warpdauer. Approximation: distanz- statt zeit-normiert —
-## im cruise-dominierten Abschnitt (der laengste) ist beides
-## ~proportional. alpha_cap deckelt NUR das Cruise-Segment (Prompt:
-## "RESPEKTIERT alpha_cap"); die Blitz-Peaks (1.0/0.9) sind bewusst
-## UNGEDECKELT — Design-Entscheidung v0.1.6.71 (kurze Flash-Momente;
-## das Cruise-Cap 0.35 ist die lange sonnensystem-sichtbare Phase).
+## Quelle von t_frac seit v0.1.6.71.1 (Prompt warptunnel_timing,
+## Option A): ZEIT-normalisiert — vergangene Sekunden seit start_effect()
+## geteilt durch die gemessene Gesamtdauer (_total_warp_s; erster Warp:
+## DEFAULT_TOTAL_WARP_S-Schaetzung). WHY: das Server-Feld `progress` ist
+## DISTANZ-normalisiert (1 - rest_m/distance_m, warp_runtime/tick.rs) —
+## Nutzer-Befund warpfx.webm: bei langen Warps dauert die Huelle viel
+## laenger als die Video-Referenz (Blitz 1 bei sec ~21 statt 1-1.75).
+## Die Zeit-Normierung bildet die Huelle 1:1 auf die Video-Sekunden ab
+## (warptunnel.mp4 = 10 s), unabhaengig von der Distanz; ab dem zweiten
+## Warp ist die Dauer exakt gemessen. alpha_cap deckelt NUR das Cruise-
+## Segment (Prompt 6.71: "RESPEKTIERT alpha_cap"); die Blitz-Peaks
+## (1.0/0.9) sind bewusst UNGEDECKELT — Design-Entscheidung v0.1.6.71
+## (kurze Flash-Momente; das Cruise-Cap 0.35 ist die lange
+## sonnensystem-sichtbare Phase).
 static func warp_fx_hull(t_frac: float, t_sec: float = 0.0, alpha_cap: float = 1.0) -> float:
 	if t_frac <= 0.0 or t_frac >= 1.0:
 		return 0.0
@@ -150,14 +176,23 @@ var _particles: GPUParticles3D = null
 var _light: OmniLight3D = null
 var _vignette_layer: CanvasLayer = null
 var _vignette_rect: TextureRect = null
-## v0.1.6.71: Gesamtfortschritt des Warps (0..1) — main.gd speist ihn aus
-## dem `progress`-Feld der Server-Telemetrie; _process() rechnet daraus
-## per Huellekurve warp_fx_hull() das Intensitaets-Ziel und glättet es in
-## die Shader-Uniforms. stop_effect() setzt ihn + die geglättete
-## Intensität auf 0 und verbirgt den Layer. (Ersetzt das alte
-## streak_intensity-Tempo/Referenz-Schema aus v0.1.6.39 — WHY bei
-## warp_fx_hull().)
+## v0.1.6.71: Huellen-Parameter (0..1). Seit v0.1.6.71.1 speist main.gd
+## ihn NICHT mehr aus dem distanz-normalisierten `progress`-Feld —
+## _process() berechnet t_frac aktiv ZEIT-normalisiert (Clock von
+## start_effect()); streak_progress bleibt der Fallback-Pfad fuer
+## inaktive Warps und fuer den Selftest (Checks (10)/(12)).
+## stop_effect() setzt ihn + die geglättete Intensität auf 0 und
+## verbirgt den Layer.
 var streak_progress := 0.0
+## v0.1.6.71.1 (Option A): Wanduhr-Zeitstempel (ms) des Effekt-Starts —
+## gesetzt von start_effect(), 0 = inaktiv. _process() leitet daraus
+## t_frac = vergangene Sekunden / _total_warp_s ab (WHY bei
+## warp_fx_hull()).
+var _warp_start_ms := 0
+## Gesamtdauer (s) der Zeit-Normierung — erster Warp:
+## DEFAULT_TOTAL_WARP_S (Schaetzung), ab dem zweiten Warp: von
+## stop_effect() exakt gemessen.
+var _total_warp_s := DEFAULT_TOTAL_WARP_S
 var _streak_layer: CanvasLayer = null
 var _streak_rect: ColorRect = null
 var _streak_mat: ShaderMaterial = null
@@ -166,6 +201,10 @@ var _streak_smooth := 0.0
 ## Zuletztgesetzte resolution-Uniform (Aenderungs-Guard in _process;
 ## losgelöste Recte im Selftest haben Size 0 => Guard ueberspringt).
 var _last_resolution := Vector2.ZERO
+## v0.1.6.72: die 3D-Warp-Röhre (Node3D aus warp_tunnel.gd; Kind der
+## Kamera). Uniforms werden pro Frame aus derselben geglätteten Huelle
+## gespiesst wie die Screen-Streaks (keine eigene Timing-Logik).
+var _tunnel = null
 
 
 ## Einmaliges Verdrahten durch main.gd: Kamera referenzieren + FX bauen.
@@ -234,6 +273,12 @@ func _build_fx() -> void:
 	_streak_rect.material = _streak_mat
 	_streak_layer.add_child(_streak_rect)
 	_streak_layer.visible = false
+	# 3D-Warp-Röhre (v0.1.6.72, Prompt eve_tunnel): Builder-Knoten als
+	# Kind der Kamera (Position/Rotation folgen automatisch); starts
+	# verborgen — _process() speist Huelle/Optionen pro Frame.
+	_tunnel = TUNNEL_SCRIPT.new()
+	_camera.add_child(_tunnel)
+	_tunnel.build()
 
 
 ## Baut den radialen Vignetten-Gradienten (transparente Mitte, dunkler Rand).
@@ -250,13 +295,16 @@ func _build_vignette_texture() -> GradientTexture2D:
 	return tex
 
 
-## v0.1.6.39 + v0.1.6.71: treibt die Streaks pro Frame — liest die drei
-## Grafikoptionen LIVE aus controls_config.gd (Wirkung ab dem nächsten
-## Frame via Uniforms, kein Effekt-Neustart — Prompt warptunnel), rechnet
-## das Intensitäts-Ziel aus der Huellekurve warp_fx_hull(streak_progress,
-## ...) und glättet exponentiell in die Uniforms (Telemetrie trifft nur
-## ~5 Hz ein). Unter dem Schwellwert bleibt der Layer verborgen (kein
-## Full-Screen-Draw im Idle).
+## v0.1.6.39 + v0.1.6.71 + v0.1.6.71.1: treibt die Streaks pro Frame —
+## liest die drei Grafikoptionen LIVE aus controls_config.gd (Wirkung ab
+## dem nächsten Frame via Uniforms, kein Effekt-Neustart — Prompt
+## warptunnel), rechnet das Intensitäts-Ziel aus der Huellekurve
+## warp_fx_hull(t_frac, ...) und glättet exponentiell in die Uniforms.
+## t_frac ist seit v0.1.6.71.1 ZEIT-normalisiert (Clock von
+## start_effect(), Option A — WHY bei warp_fx_hull()). Unter dem
+## Schwellwert bleibt der Layer verborgen (kein Full-Screen-Draw im Idle).
+## v0.1.6.72: dieselbe geglättete Huelle speist zusaetzlich die 3D-Warp-
+## Röhre (_tunnel.set_hull) — Röhre + Screen-Layer als MISCHUNG.
 func _process(delta: float) -> void:
 	if _streak_mat == null:
 		return
@@ -266,12 +314,32 @@ func _process(delta: float) -> void:
 	if not bool(CONTROLS.get_option("warp_fx_enabled")):
 		_streak_smooth = 0.0
 		_streak_layer.visible = false
+		if _tunnel != null:
+			_tunnel.set_hull(0.0, 1.0, 2.0)
 		return
+	# v0.1.6.71.1 (Option A): t_frac ist ZEIT-normalisiert (vergangene
+	# Sekunden / Gesamtdauer), NICHT das distanz-normalisierte
+	# Server-Feld `progress` (Nutzer-Befund warpfx.webm: Blitz ~10 s zu
+	# spaet). Solange der Effekt aktiv ist, misst _process() die Huelle
+	# selbst (Clock von start_effect()); inaktiv folgt sie
+	# streak_progress (nach stop_effect() = 0; der Selftest injiziert
+	# sie direkt).
+	var t_frac := streak_progress
+	# Guard ist != 0 (nicht > 0): 0 ist der Reset-Sentinel (stop_effect),
+	# negative Clocks (Selftest injiziert vergangen-datierte Starts,
+	# Check (12)) muessen ebenfalls als gesetzt gelten.
+	if _active and _warp_start_ms != 0 and _total_warp_s > 0.0:
+		t_frac = (Time.get_ticks_msec() - _warp_start_ms) * 0.001 / _total_warp_s
 	var cap := clampf(float(CONTROLS.get_option("warp_fx_alpha_cap")), 0.1, 1.0)
 	var sharp := 1.0 if bool(CONTROLS.get_option("warp_fx_4k_sharp")) else 0.0
-	var target := warp_fx_hull(streak_progress, Time.get_ticks_msec() * 0.001, cap)
+	var target := warp_fx_hull(t_frac, Time.get_ticks_msec() * 0.001, cap)
 	var k := 1.0 - exp(-delta / STREAK_SMOOTH_S)
 	_streak_smooth = lerpf(_streak_smooth, target, k)
+	# v0.1.6.72: die Röhre lebt an DERSELBEN geglätteten Huelle (Prompt:
+	# "KEINE neue Timing-Logik"); 4k_sharp steuert hier die FBM-Oktaven-
+	# zahl der Röhre (true: 4, false: 2 — Bestands-Option wiederverwendet).
+	if _tunnel != null:
+		_tunnel.set_hull(_streak_smooth, cap, 4.0 if sharp > 0.5 else 2.0)
 	if _streak_smooth < STREAK_HIDE_BELOW and target <= STREAK_HIDE_BELOW:
 		_streak_smooth = 0.0
 		_streak_layer.visible = false
@@ -289,7 +357,11 @@ func _process(delta: float) -> void:
 
 
 ## Warp-Effekte einschalten (idempotent): FOV captured + auf WARP_FOV gesetzt,
-## Partikel emittieren, Glow an, Vignette sichtbar.
+## Partikel emittieren, Glow an, Vignette sichtbar. v0.1.6.71.1 (Option A):
+## setzt die Hullen-Clock _warp_start_ms — main.gd ruft das bei der ersten
+## aktiven Telemetrie auf (incl. Aligning); die Huelle laeuft dann ueber
+## die gesamte Warp-Erfahrung (Blitz 1 bei ~17.5 % der Dauer, wie
+## Video-Referenz — Abnahmekriterium "erste ~2 s").
 func start_effect() -> void:
 	if _camera == null or _active:
 		return
@@ -301,13 +373,18 @@ func start_effect() -> void:
 		_light.light_energy = LIGHT_ENERGY
 	if _vignette_layer != null:
 		_vignette_layer.visible = true
+	# v0.1.6.71.1 (Option A): Hullen-Clock — _process() normiert die
+	# verstrichene Zeit darauf (Nenner: _total_warp_s).
+	_warp_start_ms = Time.get_ticks_msec()
 	_active = true
 
 
 ## Warp-Effekte ausschalten (idempotent): FOV zurueck auf die Basis, Partikel
 ## aus, Glow aus, Vignette versteckt; v0.1.6.39: Streak auf 0;
 ## v0.1.6.71: streak_progress + geglättete Intensität auf 0 und
-## Streak-Layer verborgen (Abbruch-Pfade unangetastet).
+## Streak-Layer verborgen (Abbruch-Pfade unangetastet). v0.1.6.71.1
+## (Option A): notiert die gemessene Warpdauer fuer den naechsten Warp
+## + resetet die Hullen-Clock.
 func stop_effect() -> void:
 	if _camera == null or not _active:
 		return
@@ -318,8 +395,20 @@ func stop_effect() -> void:
 		_light.light_energy = 0.0
 	if _vignette_layer != null:
 		_vignette_layer.visible = false
+	# v0.1.6.71.1 (Option A): gemessene Dauer notieren — der naechste
+	# Warp normiert seine Huelle darauf (statt auf die
+	# DEFAULT_TOTAL_WARP_S-Schaetzung). Guard != 0 (Sentinel, s.
+	# _process); ~0-ms-Messungen werden verworfen (Division-Schutz).
+	if _warp_start_ms != 0:
+		var measured_s := (Time.get_ticks_msec() - _warp_start_ms) * 0.001
+		if measured_s > 0.0:
+			_total_warp_s = measured_s
+	_warp_start_ms = 0
 	streak_progress = 0.0
 	_streak_smooth = 0.0
 	if _streak_layer != null:
 		_streak_layer.visible = false
+	# v0.1.6.72: die Röhre sofort verbergen (wie der Streak-Layer).
+	if _tunnel != null:
+		_tunnel.set_hull(0.0, 1.0, 2.0)
 	_active = false

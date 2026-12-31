@@ -86,8 +86,12 @@ const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
 const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
 ## v0.1.6.71 (Prompt warptunnel): WARP_STREAK_REF_MPS (3-AU/s-Referenz-
 ## tempo der alten streak_intensity-Skala, v0.1.6.39) ENTFALLEt — die
-## Streak-Intensitaet folgt jetzt der Huellekurve warp_fx_hull() (warp_fx.
-## gd) ueber dem Gesamtfortschritt streak_progress, nicht mehr dem Tempo.
+## Streak-Intensitaet folgt der Huellekurve warp_fx_hull() (warp_fx.gd).
+## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): t_frac ist
+## ZEIT-normalisiert — warp_fx misst die Warpdauer selbst
+## (start_effect/stop_effect); main.gd speist streak_progress nicht mehr
+## (Nutzer-Befund: das distanz-normalisierte `progress` => Blitz ~10 s
+## zu spaet).
 ## v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
 ## Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1; siehe overview_rmb_selftest.gd).
 const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_rmb_selftest.gd")
@@ -1178,24 +1182,23 @@ func _on_warp_result(success: bool, message: String) -> void:
 ## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt) und schaltet die
 ## Warp-FX. Aktive Phasen (aligning..dropout) = FX an; idle/done = FX aus.
 ## start_effect/stop_effect sind idempotent, daher pro Snapshot sicher.
-## v0.1.6.71 (Prompt warptunnel): die Streak-Intensitaet folgt NICHT mehr
-## dem Tempo, sondern der Huellekurve warp_fx_hull() (warp_fx.gd) ueber
-## dem Gesamtfortschritt — t_frac-Quelle ist das `progress`-Feld dieser
-## Telemetrie (server-seitig (1 - rest_m/distance_m), Dropout = 1.0; die
-## einzige Dauer-Normalisierung am Wire — WHY bei warp_fx_hull()).
+## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): die Streak-Huelle
+## laeuft ZEIT-normalisiert in warp_fx.gd (Clock von start_effect(),
+## Gesamtdauer gemessen bis stop_effect()) — main.gd speist das
+## distanz-normalisierte `progress`-Feld NICHT mehr in streak_progress
+## (Nutzer-Befund warpfx.webm: distanz-normalisiert => Blitz ~10 s zu
+## spaet; WHY bei warp_fx_hull()). `progress` bleibt HUD-Datenquelle
+## (feed() oben).
 func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, progress: float) -> void:
 	if warp_hud != null:
 		warp_hud.feed(phase, speed_mps, remaining_m, progress)
 	if warp_fx == null:
 		return
 	var active := phase != "idle" and phase != "done" and phase != ""
-	# v0.1.6.71: Aligning ist Vor-Warp (keine Streaks, t_frac = 0 wie
-	# bisher); alles andere speist den Gesamtfortschritt als Huellen-
-	# Parameter. idle/done laufen ueber stop_effect() zurueck auf 0.
-	var streak_progress := 0.0
-	if active and phase != "aligning":
-		streak_progress = clampf(progress, 0.0, 1.0)
-	warp_fx.streak_progress = streak_progress
+	# v0.1.6.71.1: die Hullen-Clock laeuft ab der ersten aktiven
+	# Telemetrie (incl. Aligning) ueber die gesamte Warp-Erfahrung —
+	# Blitz 1 bei ~17.5 % der Dauer wie in der Video-Referenz
+	# (Abnahmekriterium: Anstieg->Blitz in den ersten ~2 s).
 	if active:
 		warp_fx.start_effect()
 	else:

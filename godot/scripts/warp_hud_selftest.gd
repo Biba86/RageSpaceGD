@@ -37,6 +37,15 @@ extends RefCounted
 ## Rect/Material/Shader existieren, der Shader-Quelltext deklariert die
 ## alpha_cap/sharp_4k-Uniforms, die Layer-Sichtbarkeit folgt Huelle +
 ## Live-Option warp_fx_enabled.
+## (12) Zeit-Huelle (v0.1.6.71.1, Prompt warptunnel_timing, Option A):
+## start_effect() setzt _warp_start_ms; _process() normiert die Huelle
+## ZEIT (aktiv: t_frac = elapsed/_total_warp_s; abgelaufen: Layer weg);
+## stop_effect() notiert die gemessene Dauer + resetet die Clock.
+## (13) 3D-Warp-Röhre (v0.1.6.72, Prompt eve_tunnel): der Builder-
+## Knoten existiert nach setup() (Kind der Kamera), das CylinderMesh
+## hat die Nutzer-Kennzahlen 96/64 ohne Caps, die Sichtbarkeit folgt
+## Huelle + Live-Option + stop_effect(); der neue Shader-Quelltext
+## deklariert intensity/alpha_cap/octaves.
 ##
 ## Kein `class_name` (headless-freundlich).
 
@@ -185,6 +194,55 @@ func run() -> int:
 	fx._process(0.016)
 	errors += _check(fx._streak_layer.visible == false, "FX: Option AUS verbirgt den Layer (live)")
 	CONTROLS.set_option("warp_fx_enabled", true)
+	# (12) Zeit-Huelle (v0.1.6.71.1, Option A): start_effect() setzt die
+	# Clock; _process() normiert die Huelle ZEIT (nicht das distanz-
+	# normalisierte Server-`progress`); stop_effect() notiert die
+	# gemessene Dauer fuer den naechsten Warp + resetet die Clock.
+	fx.start_effect()
+	errors += _check(fx._warp_start_ms > 0, "FX: start_effect() setzt _warp_start_ms (Option A)")
+	# Mitten im Warp (5 s von DEFAULT_TOTAL_WARP_S 10 s => Cruise): sichtbar.
+	fx._warp_start_ms = Time.get_ticks_msec() - 5000
+	for _i in range(30):
+		fx._process(0.05)
+	errors += _check(fx._streak_layer.visible == true, "FX: Zeit-Huelle t_frac ~0.5 macht den Layer sichtbar")
+	# Abgelaufen (11 s > 10 s => Huelle = 0): Layer wieder verborgen.
+	fx._warp_start_ms = Time.get_ticks_msec() - 11000
+	for _i in range(40):
+		fx._process(0.05)
+	errors += _check(fx._streak_layer.visible == false, "FX: abgelaufene Zeit-Huelle verbirgt den Layer")
+	fx.stop_effect()
+	errors += _check(fx._warp_start_ms == 0, "FX: stop_effect() resetet _warp_start_ms")
+	errors += _check(fx._total_warp_s > 10.5, "FX: stop_effect() notiert die gemessene Dauer (~11 s)")
+	# (13) 3D-Warp-Röhre (v0.1.6.72, Prompt eve_tunnel): nach setup()
+	# gebaut (Kind der Kamera — Position/Rotation folgen automatisch),
+	# CylinderMesh-Kennzahlen = Nutzer-Vorgabe (96/64, ohne Caps),
+	# sichtbar bei Huelle > 0, verborgen bei enable-off + stop_effect();
+	# der NEUE Shader deklariert seine Uniforms (Textcheck wie bei (11)).
+	errors += _check(fx._tunnel != null, "TUNNEL: Röhren-Knoten nach setup() existiert")
+	if fx._tunnel != null:
+		var tun = fx._tunnel
+		var tun_mesh = tun._mesh_instance.mesh if tun._mesh_instance != null else null
+		errors += _check(tun.get_parent() == fx_cam, "TUNNEL: Röhre hängt an der Kamera (folgt Position/Rotation)")
+		errors += _check(tun_mesh != null and tun_mesh.radial_segments == 96 and tun_mesh.rings == 64 and not tun_mesh.cap_top and not tun_mesh.cap_bottom, "TUNNEL: CylinderMesh 96/64 ohne Caps (Nutzer-Vorgabe)")
+		# Aktive Huelle (Cruise): sichtbar. Option zuvor explizit auf
+		# true (Checks 11/12 koennen sie umgeschaltet haben).
+		CONTROLS.set_option("warp_fx_enabled", true)
+		fx.start_effect()
+		fx._warp_start_ms = Time.get_ticks_msec() - 5000
+		for _i in range(30):
+			fx._process(0.05)
+		errors += _check(tun.visible == true, "TUNNEL: sichtbar bei Huelle > 0 (Cruise)")
+		CONTROLS.set_option("warp_fx_enabled", false)
+		fx._process(0.016)
+		errors += _check(tun.visible == false, "TUNNEL: Option AUS verbirgt die Röhre (live)")
+		CONTROLS.set_option("warp_fx_enabled", true)
+		fx.stop_effect()
+		errors += _check(tun.visible == false, "TUNNEL: stop_effect() verbirgt die Röhre")
+	var tunnel_src := ""
+	var tunnel_file := FileAccess.open("res://shaders/warp_tunnel.gdshader", FileAccess.READ)
+	if tunnel_file != null:
+		tunnel_src = tunnel_file.get_as_text()
+	errors += _check(tunnel_src.contains("uniform float intensity") and tunnel_src.contains("uniform float alpha_cap") and tunnel_src.contains("uniform float octaves"), "TUNNEL: Shader deklariert intensity/alpha_cap/octaves")
 	# Wegwerf-Instanz sofort freigeben (Node.free) — INKLUSIVE der losen
 	# Kamera (Eltern der Partikel/Licht; fx.free erreicht sie nicht),
 	# sonst leiden am Prozess-Exit RIDs (DummyShader/DummyMaterial/

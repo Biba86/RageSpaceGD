@@ -1,18 +1,25 @@
 shader_type canvas_item;
 
-// Warp-Streaks (v0.1.6.71, Prompt warptunnel): blau-weisse radiale
-// "Hyperraum"-Strichel vom Bildzentrum nach aussen — 4K-scharf und
-// transparent (alpha_cap), damit das Sonnensystem durchscheint.
+// Warp-Streaks (v0.1.6.71, Prompt warptunnel; v0.1.6.72 Recoupling):
+// radiale "Hyperraum"-Strichel vom Bildzentrum nach aussen — 4K-scharf
+// und transparent (alpha_cap), damit das Sonnensystem durchscheint.
+// v0.1.6.72 (Prompt eve_tunnel, Nutzer-Entscheidung 31.12.): das
+// blau-weisse Schema weicht Cyan-Indigo (Rampe wie warp_tunnel.gdshader);
+// der Layer BLEIBT als dezenter Kern-Screen-Layer zur 3D-Roehre — er
+// traegt Kern-Glow + Bildmitte, die Roehre die Tunnelwaende (MISCHUNG).
 //
 // 4K-Schaerfe: REIN ANALYTISCHES Muster (Hash + smoothstep-Fenster,
 // keine Bitmap-Textur) => aufloesungsunabhaengig — Dash-Kanten bleiben
 // bei 3840x2160 subpixel-scharf (200 Winkelsegmente ~ 68 px Breite bei
 // 4K, Dichte 9 Zyklen ueber die halbe Bildhoehe ~ 240 px pro Dash).
-// filter_linear_mipmap am screen_tex verhindert Aliasing der
-// Hintergrund-Probe; sharp_4k steuert das harte (0.10) vs. weiche
-// (0.26) smoothstep-Fenster fuer schwache GPUs (Option warp_fx_4k_sharp).
+// screen_tex sampelt mit filter_linear OHNE Mipmaps (v0.1.6.71.1, Prompt
+// warptunnel_timing): die Screen-Textur hat KEINE Mipmap-Kette —
+// filter_linear_mipmap liess den Treiber bei falschem LOD sampeln =>
+// blockige Mosaik-Flecken (Nutzer-Befund warpfx.webm). sharp_4k steuert
+// das harte (0.10) vs. weiche (0.26) smoothstep-Fenster fuer schwache
+// GPUs (Option warp_fx_4k_sharp).
 
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 
 // Huelle-Kurve 0..1 (warp_fx.gd::warp_fx_hull, pro Frame geglaettet).
 uniform float intensity : hint_range(0.0, 1.0) = 0.0;
@@ -76,14 +83,22 @@ void fragment() {
 	float streaks = fine * 0.75 + coarse * 0.45;
 	float alpha = min(intensity * streaks, cap_eff) * band * edge;
 
-	// Blau-weisser radialer Gradient (Prompt-Farbwerte: Kern
-	// vec3(0.85,0.92,1.0), Aussenkante kuehler blau vec3(0.35,0.55,
-	// 1.0)) + dezenter Anteil des Screen-Inhalts dahinter
-	// (Sonnensystem) als Farbstimmung. Kein `return` in fragment()
-	// (GDShader-Verbot) — intensity 0 => alpha 0 ergibt sich aus min().
+	// Cyan-indigener radialer Gradient (v0.1.6.72 Nutzer-Recoupling —
+	// ersetzt das 6.71-blau-weisse Schema; Farbwerte aus der Roehren-
+	// Rampe in warp_tunnel.gdshader: Cyan-Wellensaum vec3(0.28,0.92,
+	// 1.0) im Kern — Kern-Blau 1.02 => am Blitz-Peak (x1.25) leicht
+	// ueber dem Glow-Threshold => dezenter Kern-Bloom; elektrisch-
+	// indigo Kueherton vec3(0.06,0.30,0.80) an der Aussenkante)
+	// + GANZ dezenter Anteil des Screen-Inhalts dahinter
+	// (Sonnensystem) als Farbstimmung. v0.1.6.71.1: Anteil 0.12 -> 0.05
+	// (Nutzer-Befund warpfx.webm) — der Anteil wird ZUSAETZLICH zum
+	// Alpha-Blend ueber den echten Hintergrund addiert; bei lila
+	// Skybox/Nebel ueberdeckte er das Blau-Weiss der Streaks. Kein
+	// `return` in fragment() (GDShader-Verbot) — intensity 0 => alpha 0
+	// ergibt sich aus min().
 	vec3 behind = texture(screen_tex, SCREEN_UV).rgb;
-	vec3 grad = mix(vec3(0.85, 0.92, 1.0), vec3(0.35, 0.55, 1.0), smoothstep(0.15, 1.05, radius));
-	vec3 col = grad * (0.9 + 0.35 * flash) + behind * 0.12;
+	vec3 grad = mix(vec3(0.32, 0.90, 1.02), vec3(0.06, 0.30, 0.80), smoothstep(0.15, 1.05, radius));
+	vec3 col = grad * (0.9 + 0.35 * flash) + behind * 0.05;
 
 	COLOR = vec4(col, clamp(alpha + glow, 0.0, 1.0));
 }
