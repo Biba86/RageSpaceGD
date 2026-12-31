@@ -49,28 +49,43 @@ const SNAP_FACTOR: float = 6.0
 ## statt das Schiff bei Drehmanoevern aus dem Bild gleiten zu lassen.
 const ROT_SAFETY: float = 1.5
 
-## v0.1.6.42 (6.8o, 5d0e38d) Lag-Werte — S unveraendert uebernommen, MAX
-## auf Nutzer-Wunsch (31.12.) von 45.0 auf 20.0 gesenkt: Motion-Cue
-## (Kamera zieht max. 20 m hinter die Schiffshinterkante) ohne
-## Schiffsverlust. Die alte WHY-Notiz aus daea1e5 ("nicht backen") ist
-## durch den Video-Befund + Nutzer-Entscheidung 31.12. ersetzt.
+## v0.1.6.42 (6.8o, 5d0e38d) Lag-Werte; MAX auf Nutzer-Wunsch (31.12.)
+## von 45.0 auf 20.0 gesenkt (v0.1.6.67) und dann auf 2.0 (v0.1.6.68,
+## Nutzer 31.12. nach 6.67-Abnahme: "Die Kamera soll sich nur 2 m
+## entfernen") — Motion-Cue ohne Schiffsverlust.
 const CAMERA_SPEED_LAG_S: float = 0.35
-const CAMERA_SPEED_LAG_MAX_M: float = 20.0
+const CAMERA_SPEED_LAG_MAX_M: float = 2.0
+
+## v0.1.6.68 (Nutzer 31.12.): Der Lag ist RATEN-LIMIERT — mit Cap 2 m
+## und 1 m/s dauert das vollste Herauf-/Hinfahren je 2 s; "langsam
+## raus beim Beschleunigen, in gleicher Geschwindigkeit rein beim
+## Abbremsen" erfuellt, symmetrisch per Definition (move_toward).
+## Vorher wurde der Lag PRO FRAME VOLLE FORT applied — beim fallen
+## des Schubts sprang der Ziel-Lag abrupt auf 0 (der vom Nutzer
+## stoerende ungleichmaessige Teil).
+const CAMERA_LAG_RATE_MPS: float = 1.0
 
 ## Schub-Gate fuer den Lag (Prompt 6.67, woertlich): main.gd::_throttle
-## ([-1, 1]; W-Rampe hoch, S-Rampe runter, Reset ohne Input) muss
-## GROESSER als das Gate sein — nur Vorwaertsschub bekommt den
-## Motion-Cue. Im Ruhezustand (0) und bei Rueckwaertsschub (negativ)
-## KEIN Lag — das 6.8o-Verhalten fuer stehende/cruisende Schiffe bleibt
-## exakt gewaehrt (Nutzer-Entscheidung 31.12.). Falls Rueckwaertsschub
-## spaeter auch einen Cue bekommen soll: Gate auf
-## absf(_throttle) > THROTTLE_LAG_GATE umstellen (1 Zeile).
+## (v0.1.6.68: [0, 1]; W-Rampe hoch, S reine Bremse, HALT beim
+## Loslassen) muss GROESSER als das Gate sein — nur Vorwaertsschub
+## bekommt den Motion-Cue. Im Ruhezustand (0) KEIN Lag — das
+## 6.8o-Verhalten fuer stehende/cruisende Schiffe bleibt exakt
+## gewaehrt (Nutzer-Entscheidung 31.12.). Rueckwaertsschub ist vom
+## Client aus seit v0.1.6.68 nicht mehr moeglich (Throttle >= 0);
+## die Gate-Logik bleibt unveraendert (`_throttle > Gate`, kein
+## absf).
 const THROTTLE_LAG_GATE: float = 0.05
 
 ## Main-Szene (Context) — ungetypt (main.gd hat keinen class_name;
 ## Muster wie overview_rmb_selftest.gd, das main ebenfalls ueber eine
 ## Instanz-Reference ansteuert).
 var _main = null
+
+## v0.1.6.68: der AKTUELLE (gegaettete) Lag in Metern — ersetzt die
+## bisherige Frame-lokale Berechnung; laeuft pro Frame mit
+## move_toward gegen das Ziel (offen bei Schub, 0 bei Bremse/Still-
+## stand) mit RATE CAMERA_LAG_RATE_MPS — raus wie rein symmetrisch.
+var _lag_m: float = 0.0
 
 
 ## Setzt den Context (main.gd) — wird nach dem add_child() aufgerufen
@@ -147,7 +162,9 @@ func _update_orbit_camera() -> void:
 ## Rueckstand > SNAP_FACTOR × Orbit-Distanz wird hart gesnappt, die
 ## Rotations-Rate skaliert mit der Winkelgeschwindigkeit (ROT_SAFETY),
 ## und der 6.8o-Geschwindigkeits-Lag (5d0e38d) ist NUR bei aktivem
-## Vorwaertsschub mit reduzierter Decke (20 m statt 45 m) wieder aktiv.
+## Vorwaertsschub wieder aktiv — seit v0.1.6.68 mit Cap 2 m und
+## raten-limiert (Nutzer 31.12.: symmetrisch 1 m/s raus/rein, kein
+## Snap beim fallen des Schubts).
 ## Im Ruhezustand (kein Schub, langsames Schiff, kleiner Rueckstand) ist
 ## das Verhalten EXAKT das vorherige (eff_rate == CAMERA_POSITION_RATE,
 ## kein Lag) — Anti-Flicker/Aesthetik unveraendert (Prompt-Punkt 4).
@@ -159,13 +176,19 @@ func _update_chase_camera(delta: float) -> void:
 	var desired_position: Vector3 = _main.followed_ship.global_position + ship_basis * chase_direction * _main._orbit_distance
 	var velocity: Vector3 = _main.followed_ship.velocity
 	var speed: float = velocity.length()
-	# v0.1.6.67 (3): 6.8o-Lag (git show 5d0e38d) WIEDER AKTIV — nur bei
-	# aktivem Vorwaertsschub (_throttle > Gate) und mit reduzierter Decke
-	# (20 m). Formel wie 6.8o: Lag gegen den Flugvektor. Im Ruhezustand:
-	# kein Lag (Nutzer-Entscheidung 31.12.).
+	# v0.1.6.68 (Nutzer 31.12.): 6.8o-Lag (git show 5d0e38d) mit Cap 2 m
+	# und RATEN-LIMIT — nur bei aktivem Vorwaertsschub (_throttle >
+	# Gate) oeffnet sich der Ziel-Lag (min(speed * 0.35, 2 m)); der
+	# AKTUELLE Lag `_lag_m` laeuft mit CAMERA_LAG_RATE_MPS (1 m/s)
+	# gegen das Ziel (move_toward => SYMMETRIE: raus wie rein). Beim
+	# Wegfall der Schubkraft (Bremse/Lassen): Ziel 0 => `_lag_m` faehrt
+	# mit 1 m/s zurueck — KEIN Ruckel-Snap. Im Ruhezustand: kein Lag.
+	var lag_target: float = 0.0
 	if _main._throttle > THROTTLE_LAG_GATE and speed > 0.5:
-		var lag_m: float = minf(speed * CAMERA_SPEED_LAG_S, CAMERA_SPEED_LAG_MAX_M)
-		desired_position -= velocity.normalized() * lag_m
+		lag_target = minf(speed * CAMERA_SPEED_LAG_S, CAMERA_SPEED_LAG_MAX_M)
+	_lag_m = move_toward(_lag_m, lag_target, CAMERA_LAG_RATE_MPS * delta)
+	if _lag_m > 0.0:
+		desired_position -= velocity.normalized() * _lag_m
 	# v0.1.6.67 (1): adaptive Positions-Rate — der stationäre Rueckstand
 	# ist speed/eff_rate; die Skalierung begrenzt ihn auf ≤ Orbit-
 	# Distanz/LAG_SAFETY (halbe Orbit-Distanz bei Volllast) statt der

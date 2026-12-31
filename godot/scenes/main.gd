@@ -158,15 +158,25 @@ const CONTROLS := preload("res://scripts/controls_config.gd")
 ## Sprache = Option `language` aus user://controls.cfg.
 const LOCALES := preload("res://scripts/locales.gd")
 
-## Freelancer-Throttle: W/S/Joystick rampen `_throttle` in [-1, 1]
+## Freelancer-Throttle: W/S/Joystick rampen `_throttle` in [0, 1]
 ## (Einheiten pro Sekunde); X = Engine-Kill setzt sie sofort auf 0.
-## v0.1.6.47 (Roadmap 6.8s): Ohne Schub-Eingabe (beide Tasten los /
-## Stick in der Deadzone) faellt `_throttle` auf 0 zurueck — der
+## Nutzer-Entscheidung 31.12. (nach 6.67-Abnahme, Prompt 6.68):
+## (a) volle Achse 0->100 % in 3 s (analoges Gefuehl) => RATE = 1/3
+## (vorher 0.7 ~ 1,4 s); (b) S ist REINE BREMSE (KEIN Rueckwaertsschub):
+## Achsbereich [-1, 1] -> [0, 1] — W/S-Rampen, Mausrad-Clamp und
+## Joystick-Clamp (flight_input_controller.gd); der Server-Pfad fuer
+## negativen Schub (physics.rs, Clamp je Achse [-1, 1]) bleibt
+## UNVERAENDERT — nur der Client liefert ueber W/S kein Negatives
+## mehr; (c) beim Loslassen von W/S haelt der Throttle AUF DER
+## AKTUELLEN STUFE (analoge Achse, keine Feder rueck auf 0) — der
+## Per-Frame-Reset aus v0.1.6.47 entfaellt; Reset nur noch bei
+## Disconnect/Neuladen (`_clear_ships`) + Engine-Kill (X). Der
 ## Server-Bremse-Zustand (Schub == 0, `physics::BRAKE_STOP_SECONDS`)
-## stoppt das Schiff dann aktiv. Ausnahme: Mausrad-Modus
-## (`wheel_controls_throttle`) setzt den Schub absolut — Bewahren dort
-## gewollt (siehe `_physics_frame`).
-const THROTTLE_RATE: float = 0.7
+## greift damit erst nach echter Bremsung auf 0 / Engine-Kill, nicht
+## mehr beim Tasten-Loss. Ausnahme: Mausrad-Modus
+## (`wheel_controls_throttle`) setzt den Schub absolut (jetzt 0..1) —
+## Bewahren dort gewollt.
+const THROTTLE_RATE: float = 1.0 / 3.0
 
 ## Mausrad: Zoom-Staerke (m pro Kerbe, beide Kameramodi) bzw.
 ## Throttle-Schritt (Optional, wenn `wheel_controls_throttle` aktiv ist).
@@ -654,7 +664,10 @@ func _input(event: InputEvent) -> void:
 			var direction := 1.0 if button.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
 			if bool(CONTROLS.get_option("wheel_controls_throttle")):
 				# Optional-Modus (Option im Steuerungs-Menü, F1): Rad = Throttle.
-				_throttle = clampf(_throttle + direction * WHEEL_THROTTLE_STEP, -1.0, 1.0)
+				# v0.1.6.68 (Nutzer 31.12.): Bereich [0, 1] — Rad runter =
+				# bremsen/auf 0 fahren, niemals negativ (S ist reine Bremse,
+				# kein Rueckwaertsschub).
+				_throttle = clampf(_throttle + direction * WHEEL_THROTTLE_STEP, 0.0, 1.0)
 			else:
 				# Zoom: gemeinsame Kameradistanz beider Modi anpassen (die
 				# Kameras werden pro Frame aus `_orbit_distance` neu aufgebaut —

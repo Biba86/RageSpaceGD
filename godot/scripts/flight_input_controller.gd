@@ -12,6 +12,9 @@ extends Node
 ## main.gd); THROTTLE_RATE und MOUSE_STEER_SCALE bleiben main's
 ## Konstanten und werden ueber `_main.` gelesen. Wird in main.gd's
 ## `_ready` erzeugt; `_process` bleibt der Orchestrator.
+## v0.1.6.68 (Nutzer 31.12.): Analog-Throttle — `_throttle`-Bereich
+## [0, 1] (S ist reine Bremse), HALT beim Loslassen (Per-Frame-Reset
+## entfallen); Details in `_send_flight_input_if_connected`.
 
 const CONTROLS := preload("res://scripts/controls_config.gd")
 
@@ -68,29 +71,28 @@ func _send_flight_input_if_connected(delta: float) -> void:
 	var rotation_input := Vector3.ZERO
 
 	# --- Schub (Freelancer-Throttle; lokal: -Z vorwaerts). ---
-	# W/S rampen `_throttle` in [-1, 1]; der linke Joystick-Stick setzt
+	# W/S rampen `_throttle` in [0, 1]; der linke Joystick-Stick setzt
 	# den Vorschub waehrend des Ausschlags direkt analog (Twin-Stick)
 	# und schreibt den Wert fuer diesen Frame zurueck.
-	# v0.1.6.47 (Roadmap 6.8s): Ohne jede Schub-Eingabe (beide Tasten
-	# los, Stick in der Deadzone — `get_axis_strength` wendet die
-	# Deadzone bereits an) => `_throttle = 0` — der Server-Bremse-
-	# Zustand (Schub == 0, `physics::BRAKE_STOP_SECONDS`) stoppt das
-	# Schiff dann aktiv statt es treiben zu lassen. Ausnahme: der
-	# Mausrad-Modus (`wheel_controls_throttle`) setzt den Schub absolut
-	# ueber das Mausrad — dessen Erhalten ist dort gewollt.
-	var thrust_input := false
+	# v0.1.6.68 (Nutzer-Entscheidung 31.12.): (a) S ist REINE BREMSE
+	# (kein Rueckwaertsschub) — Untergrenze 0.0 (vorher -1.0),
+	# Joystick-Clamp entsprechend [0, 1]; der Server-Pfad fuer
+	# negativen Schub (physics.rs, Clamp je Achse [-1, 1]) bleibt
+	# UNVERAENDERT — nur der Client liefert ueber W/S kein Negatives
+	# mehr. (b) Beim Loslassen von W/S haelt der Throttle AUF DER
+	# AKTUELLEN STUFE (analoge Achse, keine Feder rueck auf 0) — der
+	# Per-Frame-Reset aus v0.1.6.47 (und das `thrust_input`-Flag, das
+	# ihn bediente) entfallen; Reset nur noch bei Disconnect/Neuladen
+	# (`main.gd::_clear_ships`) + Engine-Kill (X). Ausnahme: der
+	# Mausrad-Modus (`wheel_controls_throttle`) setzt den Schub
+	# absolut (jetzt 0..1) — dessen Erhalten ist dort gewollt.
 	if CONTROLS.is_action_pressed("throttle_up"):
 		_main._throttle = minf(_main._throttle + _main.THROTTLE_RATE * delta, 1.0)
-		thrust_input = true
 	if CONTROLS.is_action_pressed("throttle_down"):
-		_main._throttle = maxf(_main._throttle - _main.THROTTLE_RATE * delta, -1.0)
-		thrust_input = true
+		_main._throttle = maxf(_main._throttle - _main.THROTTLE_RATE * delta, 0.0)
 	var joy_throttle := CONTROLS.get_axis_strength("joy_throttle")
 	if abs(joy_throttle) > 0.0:
-		_main._throttle = clampf(joy_throttle, -1.0, 1.0)
-		thrust_input = true
-	if not thrust_input and not bool(CONTROLS.get_option("wheel_controls_throttle")):
-		_main._throttle = 0.0
+		_main._throttle = clampf(joy_throttle, 0.0, 1.0)
 	thrust.z -= _main._throttle
 
 	# --- Seitenschub/Hoehe (digital; +X steuerbord, +Y oben). ---
