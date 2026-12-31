@@ -1,0 +1,131 @@
+# Prompt v0.1.6.72 — 4K-EVE-Warp-Tunnel: 3D-Cylinder-Rohr mit
+# Domain-Warping-FBM + HDR-Cyan-Indigo-Farbrampe (ACES-Bloom);
+# BEHAELT: Zeit-Huelle (6.71.1), F1-Optionen, Selftest
+
+## Nutzer-Wunsch (31.12., eigener Prompt-Entwurf, ueberarbeitet)
+"Warp-Tunnel auf einen hochauflösenden 4K-EVE-Warp-Tunnel-Look
+(Godot 4.8)" — 3D-Geometrie + prozedurales Domain-Warping +
+EVE-Cyan-Indigo-HDR + doppelter Alpha-Falloff + Phasen-Kopplung.
+
+## WICHTIG: IST-ZUSTAND (verifiziert 31.12. — NICHT blind machen)
+- Es existiert NUR `godot/shaders/warp_streak.gdshader` (95 Z.,
+  Screen-Space-CanvasItem) + `godot/scripts/warp_fx.gd` (379 Z.).
+  `warp_tunnel.gd`/`warp_tunnel.gdshader` existieren NICHT —
+  `warp_tunnel.gd` wird in DIESEM Prompt als NEUE Datei angelegt.
+- **6.71.1 UNVERAENDERT MITNEHMEN (sonst Regression!):**
+  * Zeit-Huelle: `warp_fx_hull(t_frac)` + eigene Dauer-Clock
+    (`DEFAULT_TOTAL_WARP_S=10.0`, `_warp_start_ms`, `_total_warp_s`,
+    ab 2. Warp gemessen) — Blitz 1 bei ~17,5 % der Dauer.
+  * 3 F1-Optionen (controls_config.gd + controls_menu.gd):
+    `warp_fx_enabled`, `warp_fx_alpha_cap` (0.1..1.0),
+    `warp_fx_4k_sharp` — live pro Frame.
+  * Selftest 12 Checks (`RAGESPACE_WARP_SELFTEST`), Warp-Telemetrie
+    bleibt die HUD-Quelle.
+
+## ARCHITEKTUR (Cline darf variieren, Begründung im Bericht)
+Empfehlung: `warp_tunnel.gd` (NEU, < 300 Z.) baut die 3D-Röhre +
+Material; `warp_fx.gd` bleibt der FX-Dirigent (Hülle, Optionen,
+start/stop) und HOST die Röhre als Kind-Knoten. `warp_streak.gdshader`
+bleibt als Screen-Layer FÜR den Cruise-Bereich ODER wird durch die
+Röhre ersetzt —ENTSCHEDUNG Cline: Wenn die Röhre den Look komplett
+traegt, kann der Screen-Space-Layer entfallen (dann auch den
+Selftest-Textcheck anpassen); MISCHUNG (Röhre + dezenter Screen-
+Layer) ist ebenfalls gueltig.
+
+### 1. 3D-Geometrie (CylinderMesh)
+- `radial_segments = 96`, `rings = 64`, `cap_top = false`,
+  `cap_bottom = false` (Nutzer-Vorgabe).
+- Als Kind der aktiven `Camera3D` (Position synchron, Rotation
+  folgt Flugrichtung; Laenge ~200 m, Radius ~15 m — WHY-Werte im
+  Code, an `WARP_FOV=82` anpassen damit der Tunnel den Sichtkegel
+  fuellt OHNE die Ship-Sicht zu verdecken).
+- `render_mode unshaded, blend_add, depth_draw_never, cull_front;`
+  (Innenseite sichtbar, additiv ueber dem Weltraum).
+- `depth_draw_never` HEISST: die Röhre geht HINTER Objekten durch —
+  Pruefen, ob `depth_draw_ok` noetiger ist, falls Planeten vor der
+  Röhre stehen muessen (im Bericht begruenden; Empfehlung:
+  depth_test_disabled + render_priority unter dem Skybox-Layer).
+
+### 2. Prozedurales Domain-Warping (gdshader, NEU warp_tunnel.gdshader)
+- 4-Oktaven-FBM (Simplex-Value-Noise reicht, KEIN externer Code/
+  Lizenz-Problem — GLSL-Standardbausteine selbst schreiben),
+  seamless in x.
+- ZWEIFACHE Domain-Warpung mit gegenlaeufigem Twist:
+  `uv.x + sin(uv.y*k + TIME*w)` und hohe Laeingeschwindigkeit
+  `uv.y - TIME*speed` — feine, fluessige Energie-Rippen.
+- Zusaetzlich hochfrequente, DUNNE Laengs-Filamente (Speed-Streaks)
+  entlang uv.y — die "warptunnel.mp4-Seel" (duenne helle Linien)
+  muss ERKENNBAR BLEIBEN in der neuen Look-Welt.
+- **Perf-Wache:** 4 Oktaven x 2 Domain-Warps ~ 48 Noise-Evaluations/
+  Pixel. `warp_fx_4k_sharp` STEUERT JETZT die Oktavenzahl
+  (true: 4, false: 2) — Bestands-Option wiederverwendet statt
+  neuer Key. IM BERICHT: geschätzte Kosten + Entscheidung.
+
+### 3. EVE-Cyan-Indigo-HDR-Farbrampe (ACES + Glow > 1.25 aktiv)
+- Tiefe Indigo-Taeler `vec3(0.01, 0.04, 0.12)`,
+  Elektrisch-Blau `vec3(0.06, 0.48, 0.98)`,
+  Cyan-Wellensaeme `vec3(0.28, 0.92, 1.0)`,
+  HDR-Spitzen `vec3(2.3, 2.7, 3.1) * flash_intensity` (ueber dem
+  glow_hdr_threshold — echter ACES-Bloom-Lichthof, space_environment
+  ist vorbereitet).
+- **NUTZER-ENTSCHEIDUNG 31.12.: Cyan-Indigo ersetzt das
+  6.71-blau-Weiss-Schema** (warptunnel.mp4 bleibt NUR die
+  Zeit-Referenz fuer die Huelle, NICHT die Farbvorgabe mehr).
+
+### 4. Doppelter Alpha-Falloff + Phasen-Kopplung
+- `smoothstep(0.0, 0.22, uv.y)` (ferner Fluchtpunkt) +
+  `smoothstep(1.0, 0.78, uv.y)` (kurz vor der Linse).
+- Intensitaet/Alpha der Röhre folgt der BESTEHENDEN HUELLKURVE
+  (Anstieg->Blitz->Cruise->Blitz 2->Abgang) — KEINE neue Timing-
+  Logik erfinden.
+- **Transparenz-Pflicht (Nutzer 6.71):** `alpha_cap` deckelt die
+  Röhre im Cruise-Bereich (Sonnensystem MUSS durchscheinen);
+  Flash-Peaks duerfen darueber (Design-Entscheidung 6.71.1 bleibt).
+- Phasen-Words ("Accelerating"->"Decelerating"): die Röhre lebt an
+  der Huelle, zusaetzliche Phase-Events NICHT noetig (Server-
+  Aenderungen verboten).
+
+### 5. Optionen/Menue/Selftest
+- KEINE neuen Option-Keys (3 bestehende wiederverwendet;
+  `4k_sharp` = Oktaven-Qualitaet).
+- Selftest: bestehende 12 Checks halten; Röhren-Checks ergaenzen
+  (Knoten existiert nach setup(), sichtbar bei Huelle > 0,
+  verborgen bei stop/enable-off). Textcheck auf den NEUEN Shader.
+
+## Verifikation (4-Takt, wie .clinerules)
+1. cargo fmt --all --check && check && clippy --all-targets
+   (0 Warnungen) && test --workspace — Baseline 302; handshake_
+   binary: UDP 5000 VORHER frei ("ss -ULPN", Präzedenz 6.66-6.69;
+   verwaiste Server killen ist erlaubt, Spiel-Sessions NICHT).
+2. cargo build --workspace (No-op erwartet, keine .rs) +
+   ./scripts/check_gdextension.sh -> "ok".
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:
+   + RAGESPACE_WARP_SELFTEST=1 -> Fehler: 0.
+   NACH JEDEM Godot-Lauf: git diff godot/project.godot (msaa_3d=2
+   + 6.8k-Kommentarblock muessen intakt bleiben, sonst checkout).
+4. VERSION.md Top-Entry ## v0.1.6.72 + ROADMAP Workflow-Notiz.
+
+## Manuell offen (Fenster-Lauf — Nutzer-Abnahme)
+1. Timed-Warp: Tunnel-Röhre sichtbar, Blitz 1 ~erste 2 s, Cruise
+   mit SONNENSYSTEM Durchschein, Blitz 2 + sanfter Abgang.
+2. Look: fluessige Cyan-Indigo-Rippen + DUNNE helle Filamente
+   (warptunnel.mp4-Echo) + weicher Bloom-Lichthof (ACES).
+3. F1: Deckkraft-Slider steuert die Röhre live; 4k_sharp aus ->
+   ruhigere GPU-Last.
+4. Fenster-Resize: Tunnel bleibt rund/foil.
+5. Perf: kein Ruckeln im Fenster-Lauf (im Bericht schätzen).
+
+## Restriktionen
+- Huelle-Clock (6.71.1) + 3 F1-Optionen + Selftest: INTEGRAET
+  bleiben (keine stillen Regressionen).
+- Kein Wire-Change; Server unangetastet; keine externen Shader-
+  Codes kopieren (Lizenz).
+- warp_fx.gd < 450 Z. (379 + Röhren-Host ca. +40); warp_tunnel.gd
+  NEU < 300 Z.; Shader-Datei ohne Limit.
+- Prompt-Datei am Ende per git mv nach docs/prompts/archive/.
+- KEIN Commit ohne explizite Anweisung (71.1-Aenderungen liegen
+  noch uncommitted im Tree — 6.72 baut AUF; ein Commit am Ende
+  fasst 71.1+72 zusammen, Vorschlag im Bericht).
+- Abschlussbericht: Commit-Vorschlag, Diff-Stat, Architektur-
+  Entscheidung (Screen-Layer behalten/entfernt + Begruendung),
+  Oktaven-Entscheidung, Gates-Exits, project.godot-Bestaetigung.
