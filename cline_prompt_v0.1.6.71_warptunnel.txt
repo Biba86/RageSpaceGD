@@ -1,0 +1,154 @@
+# Prompt v0.1.6.71 — Warp-Tunnel-Look wie warptunnel.mp4:
+# Video-Adaptiver Screen-Space-Shader (4K-scharf, transparent),
+# Huellekurve 0-2s Anstieg / 7-10s Abgang, Grafik-Optionen im F1-Menue
+
+## Nutzer-Wunsch (31.12.)
+"Im Projektordner liegt warptunnel.mp4 — so soll der Warp im Spiel
+aussehen, LEICHT TRANSPARENTE damit man noch das Sonnensystem
+erkennt. Shader hochaufloesend 4K+ und gestochen scharf.
+Grafikeinstellungen aenderbar im F1-Menue. Beachte GENAU den
+Anfang sec 0-2 und das Ende sec 7-10: so soll der Warp anfangen
+und enden."
+
+## VIDEO-ANALYSE (vorab gemessen — Helligkeits-Huellekurve, Mean
+## 0..65535, fps=4-Sampling)
+- sec 0.0-1.0: DUNKEL (8k->9k) — Warp startet fast schwarz
+- sec 1.0-1.75: ANSTIEG zum ERSTEN BLITZ (15k -> 52.6k) — der
+  "Beschleunigungs-Flash"
+- sec 2.0-7.5: CRUISE, mittlere Streak-Helligkeit (16k-22k,
+  leicht flackernd) — Sonnensystem MUSS hindurchschimmern
+- sec 7.5-8.25: ZWEITER BLITZ (21k -> 45.5k) — der Sprung-Moment
+- sec 8.5-10.0: ABKLINGEN (18.7k -> 10.6k) — sanft zurueck in den
+  Raum
+Optik: blau-WEISSE radiale Streaks vom Bildzentrum nach aussen,
+heller Kern, leichte Variety in Lange/Helligkeit (Referenz-Frame-
+Montage: /tmp/wt/montage.png, dort nachbaubar).
+
+## RESEARCH-ERGEBNIS (Online-Suche, 31.12.)
+1. godotshaders.com "Hyper space speed effect" (Feb 2024) —
+   Shadertoy-Port als canvas_item-Overlay; Seite nicht direkt
+   abrufbar (HTTP 454) — als STIL-Referenz, NICHT als Code-Quelle
+   (Lizenz unklar => NICHT kopieren).
+2. shadertoy.com/view/XlfGRj — Community-Hyperspace-Stil, gleiche
+   Kategorie.
+3. WICHTIGSTE BASIS: das PROJEKT hat bereits einen Screen-Space-
+   Streak-Shader (warp_fx.gd:74-99, v0.1.6.39, hint_screen_texture,
+   radiale Hash-Segmente) — der ist ALLEIN zu zu schwach/generisch.
+   DER FIX ERSETZT/ERWEITERT DIESEN SHADER — eigenes Implementieren
+   im Stil der Referenzen (blau-weiß, Dichte, Kern, Flackern) statt
+   externen Code zu portieren.
+
+## IST-ZUSTAND (verifiziert)
+- warp_fx.gd (259 Z.): Warp-FX fuer den server-authoritaeten
+  Timed-Warp — FOV-Kick, Speedlines, Vignette, Streak-Layer
+  (CanvasLayer 11, STREAK_SHADER_CODE, streak_intensity 0..1 wird
+  pro Frame aus der Warp-Telemetrie geglaettet).
+- controls_config.gd: Optionssingleton (user://controls.cfg),
+  DEFAULT_OPTIONS-Dictionary, get/set via options-Section — das F1-
+  Steuerungs-Menue zeigt Optionen bereits an (Muster
+  wheel_controls_throttle, main.gd:672).
+- main.gd setzt streak_intensity aus Warp-Telemetrie (Phase-Info
+  liegt vor: WarpPhase Spooling/Aligning/Done aus der Server-
+  Telemetrie).
+
+## FIX (GDScript-only; KEIN Wire-Change, PROTOCOL_ID bleibt 9)
+
+### 1. Neuer Streak-Shader ("Hyperraum" Look) in warp_fx.gd
+STREAK_SHADER_CODE ersetzen/erweitern:
+- BLAU-WEISSES Farbspektrum: Kern vec3(0.85,0.92,1.0), Aussenkante
+  kuehler blau vec3(0.35,0.55,1.0) — radialer Gradient statt
+  fixem Tint.
+- Dichte: Segment-Anzahl 96 -> ~200, ZWEITELAGERIG (feine +
+  grobe Streaks) fuer Variety.
+- Kern-Glow: zusaetzlicher radialer Glow am Bildzentrum
+  (smoothstep um radius ~0.1), der beim Blitz-Peak aufleuchtet.
+- 4K-CHAERFERFASSUNG: Alle Frequenzen auf SCREEN-Umgebungslaenge
+  umrechnen oder fix mit filter_linear_mipmap + hartem
+  smoothstep-Fenster (Kante < 1 px bei 3840x2160); KEINE
+  Pixelations-Artefakte bei 4K-Displays (Pruef-Hinweis: bei 4K
+  im Fenster testbar).
+- TRANSPARENZ (Kern des Wunsches): Maximal-Alpha der Strichel
+  gedeckelt (Vorschlag: Cruise alpha <= ~0.35, Kern-Glow <= 0.5
+  nur beim Blitz) — das Sonnensystem MUSS waehrend Cruise
+  durchscheinen. Uniform `alpha_cap` als Grafik-Option (s.u.).
+- screen_tex bleibt hint_screen_texture (Solar-System ist der
+  Screen-Inhalt dahinter).
+
+### 2. Huellekurven-Steuerung (sec 0-2 / 7-10 Original-Verlauf)
+Die Intensitaet folgt NICHT mehr nur der linear geglaetteten
+Telemetrie, sondern einer PHASEN-HUELLEKURVE (Neue Konstante +
+Form im _process der Streak-Logik):
+- Phase SPOOLING/ANFAHRT (0-17.5 % der Warpdauer): alpha rampet
+  0 -> BLITZ_PEAK (1.0) mit smoothstep — ENDE beim ersten Flash.
+- CRUISE (17.5-75 %): alpha pendelt um CRUISE_LEVEL (~0.5) mit
+  LEICHTER Flackern-Simulation (TIME-basierte Noise, Amplitude
+  +-10 %) und RESPEKTIERT alpha_cap (Transparenz-Wunsch).
+- BLITZ 2 (75-82.5 %): alpha -> 0.9 spike (kurz, dann Abgang).
+- ABKLINGEN (82.5-100 %): alpha -> 0 (ease-out).
+- Die Prozent-Punkte kommen aus der VERFAGBAREN Phase- duration
+  der Server-Telemetrie (start_effect/stop_effect-Zeitstempel
+  oder Phase-Wechsel-Events aus main.gd — im Code belegen, welche
+  Quelle genutzt wird; falls nur "warp aktiv" JA/NEO verfuegbar:
+  Feste Sekunden-Annahme 5s aus JUMP/Warp-Konfiguration mit WHY).
+- stop_effect() faellt WEITERHIN sofort auf 0 (Abbruch-Pfade
+  unangetastet).
+
+### 3. Grafik-Optionen im F1-Steuerungs-Menue (controls_config.gd)
+Neue DEFAULT_OPTIONS-Keys (alle in controls_config.gd +
+Anzeige im F1-Menue nach dem bestehenden Options-Muster):
+- "warp_fx_enabled" (bool, default true) — kompletter
+  Streak-Layer AN/AUS.
+- "warp_fx_alpha_cap" (float 0.1..1.0, default 0.35) —
+  Transparenz-Slider "Warp-Effekt Deckkraft" (Solar-System-Sicht-
+  barkeit).
+- "warp_fx_4k_sharp" (bool, default true) —haerte der Kanten
+  (bei false: weichere Filterung fuer schwache GPUs).
+UI-Labels in ALLENLocales (de/en via bestehendes Locale-System
++ cockpit_locale_fallback.gd Paritaet 4/4, Präzedenz 6.66/6.69).
+Wird die Option live geaendert, muss der Shader NAECHSTER FRAME
+wirken (kein Neustart des Effekts noetig — uniforms live).
+
+## Dateigroessen-/Limit-Check
+- warp_fx.gd waechst von 259 auf geschaetzt ~330-380 Z. — Limit
+  450 beachten; falls es knapp wird: Shader-Code nach
+  godot/shaders/warp_streak.gdshader auslagern (Muster:
+  resource-Datei + preload) — BEVORZUGT, weil der Shader dann
+  editierbar wird.
+
+## Tests
+- Selftest-Harness: warp_hud_selftest.gd existiert — Pruefen ob
+  FX-Checks ergaenzbar (Layer-Existenz, alpha_cap-Uniform gesetzt,
+  Huellekurve-Werte an 4 Stützzeiten rein rechnerisch: t=0 -> ~0,
+  t=17.5% -> ~1, t=50% -> cruise um cap, t=100% -> 0).
+- Huellekurve als PURE Funktion extrahieren (warp_fx_hull(t_frac)
+  -> float), damit headless-testbar.
+
+## Verifikation (4-Takt, GDScript-BERUEHRT)
+1. Rust fmt/check/clippy/test (Baseline 302; handshake_binary:
+   UDP 5000 frei — ss -ULPN!).
+2. ./scripts/check_gdextension.sh -> "ok" (kein .rs-Change).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:.
+4. VERSION.md Top-Entry ## v0.1.6.71 + ROADMAP Workflow-Notiz
+   cline_prompt_v0.1.6.71_warptunnel.txt + 6.10-Notiz.
+
+## Manuell offen (Fenster-Lauf — Abnahme)
+1. Timed-Warp starten: Anstieg 0->Flash in den ersten ~2s, Cruise
+   mit SEEGBAREM Sonnensystem durch die Streaks, zweiter Blitz
+   gegen Ende, sanfter Abgang (Referenz: warptunnel.mp4).
+2. F1-Menue: alle drei Optionen vorhanden, Aenderung wirkt SOFORT.
+3. alpha_cap runter -> Sonnensystem deutlicher sichtbar.
+4. warp_fx_enabled AUS -> klassischer 6.8l-Look ohne Streaks (oder
+   wie implementiert — vermerken).
+5. 4K-Display/Fenster gross: Streaks gestochen scharf, keine
+   Pixelatre.
+
+## Restriktionen
+- KEIN externer Shader-Code kopiert (Lizenz unklar) — eigenständige
+  Implementierung im Stil der Referenzen.
+- Server-/Wire-Aenderungen verboten; Approach/Camera/Jump-Screen
+  unangetastet.
+- AM ENDE: Prompt-Datei nach docs/prompts/archive/ verschieben
+  (git mv, Präzedenz) — und NICHTS committen außer was der Nutzer
+  anweist (Comms nur auf explizite Anweisung).
+- Abschlussbericht: Commit-Hash (falls committet), Diff-Stat,
+  Huellekurven-Formel, Options-Keys, Gates-Exits, 4K-Begruendung.
