@@ -1,0 +1,121 @@
+# Prompt v0.1.6.71.1 — Warp-FX: Hüllkurve timing-justiert (progress-
+# Offset) + optional: filter_linear_mipmap-artifact-Check
+
+## Nutzer-Befund (31.12., Video warpfx.webm 37s)
+"Warp sieht NICHT aus wie warptunnel.mp4." — Eigenanalyse:
+1. **Timing-Versatz:** Die Hüllkurven-Spikes feuern bei sec ~21
+   (Soll: 1–1.75) und sec ~62 (Soll: 7.5–8.25) — das ist ~10 s zu
+   spaet. `progress` aus Server-Telemetrie ist NICHT zeitlich
+   synchron zur Warphasen-Gesamtdauer.
+2. **Farbe/Muster:** Der Screenshot (sec 10, Cruise) zeigt LILA/
+   PINK-MAGENTA-Flecke + Mosaik, NICHT die erwarteten blau-weißen
+   dünnen Radial-Streaks. Keine Radialstruktur erkennbar.
+
+## IST-ZUSTAND (verifiziert aus Frame-Analyse)
+- Helligkeits-Kurve (fps=2-Mean): sec 0–20 ~12500 (kein Anstieg),
+  sec 21–27 Spike ~19000, sec 28–61 ~12600–13000, sec 62–74 Spike
+  ~17000.
+- Video-Referenz (warptunnel.mp4): Anstieg 0→1.75 s (Blitz 1),
+  Cruise 2–7.5 s, Blitz 2 bei 7.5–8.25 s, Abgang bis 10 s.
+- **Diskrepanz:** 10-s-Versatz => `progress` ist NICHT linear zur
+  Zeit, sondern distanz-normiert (1 − rest/distance). Bei langen
+  Warps (>500 AU) dauert die Distanz-normierte Hüllkurve länger als
+  10 s, bei kurzen (<50 AU) kürzer.
+
+## ROOT-CAUSE (zu verifizieren durch Cline)
+`main.gd::_on_warp_telemetry` setzt `streak_progress = progress`
+(server-seitig `1 − rest_m/distance_m`). Das ist **distanz-normiert**,
+nicht **zeit-normiert**. Die Video-Hüllkurve erwartet aber
+**Zeit-Anteile** (0–17.5 % = erste 1.75 s von 10 s Gesamtdauer).
+
+**Loesungs-Optionen (Cline waehlt + begruendet):**
+
+### Option A: Zeit-basierte Normalisierung (empfohlen für Video-Treue)
+- `main.gd` misst die **tatsaechliche Warpdauer** (Timestamp bei
+  start_effect() → Timestamp bei stop_effect() ODER Arrival).
+- `streak_progress := elapsed_s / total_warp_s` (0..1, zeit-normiert).
+- Hüllkurve wird EXAKT wie Video-Sekunden gemappt (0–1.75 s →
+  0–0.175 etc.).
+- **Vorteil:** 1:1 Video-Treue, unabhaengig von Distanz.
+- **Nachteil:** `total_warp_s` muss zuerst gemessen werden (erster
+  Warp = Schaetzung, z. B. 10 s Default mit WHY; ab zweitem Warp
+  exakt).
+
+### Option B: Distanz-basiert BEHALTEN, aber Hüllkurve skalieren
+- Die Server-`progress` bleibt (distanz-normiert), ABER:
+  `elapsed_fraction := (server_now - warp_start_s) / estimated_total_s`
+  wird parallel berechnet (aehnlich Option A, nur dass progress die
+  Kurve treibt, nicht elapsed).
+- **Nachteil:** aufwaendiger, immer noch Schaetzung noetig.
+
+### Option C: Hüllkurve an Server-Phasen-Events koppeln
+- Falls der Server **Phasen-Wechsel** meldet (aligning → accelerating
+  → cruising → decelerating), kann `warp_fx.gd` auf diese Events
+  huerden und die Hüllkurve segment-weise triggern.
+- **Vorteil:** keine Schaetzung; **Nachteil:** erfordert Server-Änderung
+  ODER dass der Client die Phase-Events aus der Telemetrie extrahiert.
+
+**CLINE ENTSCHEIDET** welche Option am saubersten ist (im Bericht
+begründen) — Option A wird empfohlen, falls `start_effect/stop_effect`
+in main.gd ausreichend Hook-Punkte bieten.
+
+## ZWEITER BEFUND: Filter_linear_mipmap-artifact
+Der sec-10-Frame zeigt lila Mosaik statt sauberer Streaks. Moegliche
+Ursachen:
+1. **filter_linear_mipmap am screen_tex** (Shader Zeile 15): auf
+   manchen Treibern (X11/Vulkan) erzeugt das Blocky-Sampling-Artefakte
+   beim Mip-Wechsel. Fix: auf `filter_linear` (ohne mipmap) umstellen.
+2. **resolution-Uniform** Default 1920×1080 — falls Fenster kleiner/
+   größer, distortiert der Tunnel (aspect-Fehler). Pruefen, ob
+   warp_fx.gd die resolution-Uniform bei Viewport-Aenderung setzt.
+3. **Skybox-Farbe durchschimmert:** Der Nebel (lila) dominiert den
+   Screen-Inhalt hinter dem Overlay → `behind * 0.12` faerbt die
+   Streaks lila statt blau-weiß. **Loesung:** `behind`-Anteil
+   reduzieren (0.12 → 0.05 ODER ganz weglassen, nur bei sehr
+   hellem Hintergrund sichtbar).
+
+**CLINE PRUEFT ALLE DREI** und fixt was zutrifft (im Bericht
+dokumentieren welche Ursache war).
+
+## FIX (GDScript-only, kein Wire-Change)
+1. **Timing-Offset fixen** (Option A/B/C — Cline waehlt).
+2. **Shader-Filter pruefen:** `filter_linear_mipmap` → ggf.
+   `filter_linear` (Test: Mosaik weg?).
+3. **resolution-Uniform-Check:** Viewport-Aenderung → Uniform-Update
+   (guard in warp_fx.gd::_process, aehnlich wie alpha_cap).
+4. **behind-Anteil reduzieren** falls Skybox-Farbe dominiert.
+5. **Falls Option A:** `start_effect()` setzt `_warp_start_ms :=
+   Time.get_ticks_msec()`; `_process` berechnet
+   `elapsed_s := (now - start) / 1000.0`; `total_warp_s` wird beim
+   ersten stop_effect() gemerkt (Default 10.0 mit WHY-Kommentar:
+   "Nutzer-Referenz warptunnel.mp4 = 10 s; ab zweitem Warp exakt
+   gemessen").
+
+## Tests
+- Huelle-Kurve-Test bleibt (Stuetzzeiten unveraendert — nur Input
+  t_frac ist jetzt zeit-normiert statt distanz-normiert).
+- NEU: Selftest-Check dass `_warp_start_ms` bei start_effect()
+  gesetzt wird (wenn Option A).
+
+## Verifikation (4-Takt)
+1. Rust fmt/check/clippy/test (Baseline 302; UDP 5000 frei).
+2. check_gdextension.sh → "ok" (kein .rs-Change).
+3. godot --headless --path godot --quit-after 300 → 0 ERROR:.
+4. VERSION.md v0.1.6.71.1 + ROADMAP Workflow-Notiz.
+
+## Manuell offen (Fenster-Lauf — Abnahme)
+1. Timed-Warp: Anstieg→Blitz 1 in den ERSTEN ~2 s (nicht erst bei
+   sec 21!), Cruise mit sichtbarem Sonnensystem, Blitz 2 gegen
+   Ende (~7-8 s bei 10-s-Warp), sanfter Abgang.
+2. Streaks sind BLAU-WEISS, nicht lila (Skybox-Farbe ueberdeckt
+   nicht mehr).
+3. Keine Blocky-Mosaik-Artefakte (filter_linear_mipmap-Test).
+4. F1-Optionen weiterhin live wirksam.
+
+## Restriktionen
+- KEINE Server-/Wire-Aenderungen (Client-seitige Loesung bevorzugt).
+- project.godot-Check nach jedem Godot-Lauf (msaa_3d=2 + Kommentar-
+  block intakt).
+- Prompt-Datei am Ende per git mv ins Archiv.
+- Abschlussbericht: Commit-Hash (falls committet), Diff-Stat,
+  gewaehlte Option (A/B/C) + Begruendung, Filter-Befund, Gates.
