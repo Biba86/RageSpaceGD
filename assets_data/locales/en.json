@@ -47,6 +47,7 @@
   "hud.speed_au": "%s AU/s",
   "hud.speed_km": "%.1f km/s",
   "hud.speed_m": "%.0f m/s",
+  "hud.speed_pct": "%d %%",
   "hud.tactical_locked": "LOCKED",
   "hud.tactical_range": "Range",
   "hud.thrust": "Thrust",

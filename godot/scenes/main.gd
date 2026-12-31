@@ -315,6 +315,12 @@ var _current_grid_id: String = ""
 ## Statusbalken); leer = noch kein eigener Schiffseintrag gesehen.
 var _own_hp: Dictionary = {}
 
+## v0.1.6.69 (Prompt 6.69): Template-Limitspeed (m/s) fuer das HUD-Velocity-
+## Prozent. Template-ID ist konstant pro Verbindung, der Bridge-Aufruf wird
+## daher nur bei Template-Wechsel erneut ausgefuehrt (Snapshot laeuft 30 Hz).
+var _own_template_id := ""
+var _own_max_speed_m_s := 0.0
+
 ## v0.4.2: lokales Bergbau-Flag (B-Taste toggelt; die Autoritaet hat der
 ## Server — das Flag dient nur der Tasten-Logik).
 var _mining_active: bool = false
@@ -842,9 +848,15 @@ func _on_world_snapshot(snapshot: Dictionary) -> void:
 		celestial_renderer.set_observer_position_f64(observer_m)
 	if space_structure_renderer != null:
 		space_structure_renderer.set_observer_position_f64(observer_m)
-	# v0.1.6.12 (Prompt 6.7): Cockpit-HUD mit Snapshot + lokalem
-	# Throttle-Spiegel (W/S) speisen.
-	cockpit_hud.feed_snapshot(snapshot, own_entity_id, _throttle)
+	# v0.1.6.69 (Prompt 6.69): Cockpit-HUD mit Snapshot + Template-
+	# Limitspeed fuer das Velocity-Prozent speisen. Template-ID aus dem
+	# eigenen Snapshot-Eintrag (`ship_template_id`); Bridge-Lookup pro
+	# Template gecached (Snapshot = 30 Hz, wiederholten Lookup vermeiden).
+	var own_template_id := str(_own_hp.get("ship_template_id", ""))
+	if own_template_id != _own_template_id:
+		_own_template_id = own_template_id
+		_own_max_speed_m_s = network.get_ship_max_speed_m_s(own_template_id)
+	cockpit_hud.feed_snapshot(snapshot, own_entity_id, _own_max_speed_m_s)
 
 	# Kamera-Ziel: eigenes Schiff bevorzugen (entity_id == Client-ID),
 	# sonst das erste im Snapshot (Einzelspieler-Szenario).

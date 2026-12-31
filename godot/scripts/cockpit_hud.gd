@@ -88,7 +88,6 @@ var _slot_plates: Array = []
 var _slot_labels: Array = [] ## je Platte ein zentrales Label (Inhalt folgt mit dem Server-Fitting-Spiegel)
 var _bar_boxes: Array = [] ## VBox je Trapez-Spalte (links/rechts)
 var _scaled_labels: Array = [] ## {"label","base","min_w"} — Schrift skaliert mit s
-var _throttle := 0.0
 var _pulse_t := 0.0
 var _hull_frac := -1.0
 
@@ -369,10 +368,9 @@ func _refresh_static() -> void:
 
 
 ## main.gd speist pro WorldSnapshot (30 Hz): eigene Balken, Zentrum und
-## Sensors-Panel (cockpit_sensors.gd); `throttle` ist der lokale Schub-
-## Spiegel (W/S) — seit 6.13 nur noch fuer das Zentrum (PWR ist Platzhalter).
-func feed_snapshot(snapshot: Dictionary, own_entity_id: int, throttle: float) -> void:
-	_throttle = throttle
+## Sensors-Panel (cockpit_sensors.gd); `max_speed_m_s` ist das Template-
+## Limitspeed fuer das Velocity-Prozent im Zentrum (6.69; PWR Platzhalter).
+func feed_snapshot(snapshot: Dictionary, own_entity_id: int, max_speed_m_s: float) -> void:
 	_refresh_static()
 	var ships: Array = snapshot.get("ships", [])
 	var own: Dictionary = _find_ship(ships, own_entity_id)
@@ -380,7 +378,7 @@ func feed_snapshot(snapshot: Dictionary, own_entity_id: int, throttle: float) ->
 		_sensors_mod.clear()
 		return
 	_update_own_bars(own)
-	_update_center(own)
+	_update_center(own, max_speed_m_s)
 	var target: Dictionary = _find_ship(ships, int(snapshot.get("locked_target", -1)))
 	if target.is_empty():
 		_sensors_mod.clear()
@@ -403,11 +401,17 @@ func _update_own_bars(own: Dictionary) -> void:
 	_apply_bar(_bars["hull"], _hull_frac)
 	# PWR/SYS: keine Applys — Platzhalter (6.13), die Balken bleiben leer.
 
-func _update_center(own: Dictionary) -> void:
+func _update_center(own: Dictionary, max_speed_m_s: float) -> void:
 	var velocity: Vector3 = own.get("velocity", Vector3.ZERO)
 	_vel_label.text = "%s  %s" % [LOCALES.t("hud.velocity"), FORMAT_UTILS.format_speed(velocity.length())]
 	var phase := clampi(int(own.get("cruise_state", 0)), 0, 3)
-	_thrust_label.text = "%s %d %%  -  %s" % [LOCALES.t("hud.thrust"), int(round(absf(_throttle) * 100.0)), LOCALES.t("hud." + THRUST_STATUS_KEYS[phase])]
+	# v0.1.6.69 (Nutzer 31.12.): Prozent = Velocity relativ zum Template-
+	# Limitspeed, NICHT die rohe Schubachse. Cruise-Boost (speed_multiplier)
+	# bewusst ignoriert (Normallimit). max_speed 0 (unbek. Template) => 0 %.
+	var vel_pct := 0.0
+	if max_speed_m_s > 0.0:
+		vel_pct = clampf(velocity.length() / max_speed_m_s * 100.0, 0.0, 100.0)
+	_thrust_label.text = "%s  -  %s" % [LOCALES.t("hud.speed_pct", [int(round(vel_pct))]), LOCALES.t("hud." + THRUST_STATUS_KEYS[phase])]
 
 ## Verbindung getrennt (main._clear_ships): echte Balken auf null (PWR/SYS
 ## bleiben Platzhalter), Sensors leer.

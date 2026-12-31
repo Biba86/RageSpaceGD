@@ -318,8 +318,9 @@ mod tests {
     // explizite Importe; die Namen stehen nicht in `mod.rs`-Scope.
     use super::approach::{
         approach_desired_rate, approach_rotation_axis, approach_step, approach_thrust_scale,
-        arrival_check, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
+        arrival_check, arrive_brake_velocity, Approach, ApproachStep, APPROACH_ARRIVAL_ANGLE_DEG,
         APPROACH_STABLE_AXIS_ANGLE_DEG, APPROACH_STOP_DISTANCE_M, APPROACH_THROTTLE_FRAC,
+        ARRIVE_BRAKE_S,
     };
     use super::dispatch::{handle_raw_message, world_positions, MessageContext};
     use super::snapshot::step_all_ship_physics;
@@ -336,8 +337,9 @@ mod tests {
     // `use super::*` aus `net.rs` sichtbar) — gleiches Muster wie die
     // `combat/mod.rs`-Tests.
     use ragespace_shared::{
-        encode, physics::BRAKE_STOP_SECONDS, ClientMessage, FlightInput, ShipPhysicsState,
-        TargetRef,
+        encode,
+        physics::{step_ship_physics, BRAKE_STOP_SECONDS},
+        ClientMessage, FlightInput, ShipPhysicsState, TargetRef,
     };
     use renet::RenetServer;
     use std::net::UdpSocket;
@@ -1324,6 +1326,60 @@ mod tests {
             approach_step(&state, DVec3::new(0.0, 0.0, -900.0), &template, 1.0 / 30.0),
             ApproachStep::Arrived
         ));
+    }
+
+    /// v0.1.6.69 (Nutzer 31.12.): EVE-Approach = Anflug UND HALTEN —
+    /// auf dem Arrived-Tick legt der Caller (Runner-Zweig 4a-beta) den
+    /// Bremsstoß [`arrive_brake_velocity`] auf die State-Velocity
+    /// (`approach_step` bleibt eine pure Funktion); danach steht das
+    /// Schiff sofort und die Physik hält den Stand — kein Weitergleiten
+    /// wie im alten Trägheitsdämpfer-Zustand (der aus 250 m/s ~2,9 s
+    /// brauchte). Ankunftsschwelle unverändert (Bedingung 1: <= 500 m).
+    #[test]
+    fn arrive_brake_bringt_das_schiff_auf_arrived_zum_stehen() {
+        let template = test_ship_template();
+        let dt = 1.0 / 30.0;
+        let mut state = ShipPhysicsState::new();
+        // Limit-Tempo (250 m/s) direkt auf das Ziel; das Ziel liegt auf
+        // der 500-m-Ankunftsschwelle — Bedingung 1 gilt allein (Rest-
+        // geschwindigkeit ist hier egal), der alte Zustand ließ das
+        // Schiff mit voller Geschwindigkeit weitergleiten.
+        state.position = DVec3::ZERO;
+        state.velocity = Vec3::new(0.0, 0.0, -template.max_speed_m_s);
+        let target = DVec3::new(0.0, 0.0, -APPROACH_STOP_DISTANCE_M);
+
+        // Wie der Runner-Zweig 4a-beta: approach_step endet mit Arrived,
+        // der Caller bremst (approach_step bleibt pure).
+        assert!(
+            matches!(
+                approach_step(&state, target, &template, dt),
+                ApproachStep::Arrived
+            ),
+            "Ziel liegt auf der 500-m-Schwelle — Arrived erwartet"
+        );
+        state.velocity = arrive_brake_velocity(state.velocity);
+        assert_eq!(
+            state.velocity.length(),
+            0.0,
+            "Bremsstoß muss das Schiff auf Arrived zum Stehen bringen"
+        );
+
+        // Physik hält den Stand (Null-Input = Bremszustand): Position
+        // driftet über ARRIVE_BRAKE_S nicht weiter (kein Gleiten).
+        let ticks = (ARRIVE_BRAKE_S / dt).ceil() as usize;
+        for _ in 0..ticks {
+            step_ship_physics(&mut state, &template, &FlightInput::default(), dt, 1.0);
+        }
+        assert_eq!(
+            state.velocity.length(),
+            0.0,
+            "Anflug endet — Schiff steht (kein Weitergleiten)"
+        );
+        assert_eq!(
+            state.position,
+            DVec3::ZERO,
+            "Position driftet nach dem Stopp nicht weiter"
+        );
     }
 
     /// v0.1.6.65 (Prompt 6.65): Kontinuierlicher Winkelrate-Deckel —

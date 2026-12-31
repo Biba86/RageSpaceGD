@@ -60,6 +60,9 @@
 //!   v0.1.6.61 (Prompt 6.61): `align_to_position(x, y, z)` (Anflug-
 //!   autopilot auf eine absolute Welt-Position — Doppelklick in den
 //!   Leerraum der Weltraum-Szene; Wire `TargetRef::Position`).
+//!   v0.1.6.69 (Prompt 6.69): `get_ship_max_speed_m_s(template_id)`
+//!   (Limitspeed-Basis für das HUD-Velocity-Prozent; derselbe
+//!   OnceLock-Katalog wie `get_ship_slot_counts`).
 //! * **Frame-Loop:** `INode::process(delta)` treibt [`NetClient::update`] —
 //!   `NetClient` besitzt bewusst keine eigenen Threads/Timer (siehe
 //!   `net.rs`); das Godot-Frametempo ist der Ticker.
@@ -738,6 +741,20 @@ impl NetworkNode {
             }
         }
         counts
+    }
+
+    /// v0.1.6.69 (Prompt 6.69): Maximale Geschwindigkeit (m/s) eines
+    /// Schiffstemplates — Basis für das HUD-Velocity-Prozent (Nutzer
+    /// 31.12.: „Prozent = Velocity relativ zum Limitspeed"). Derselbe
+    /// `OnceLock`-Katalog wie [`Self::get_ship_slot_counts`]; unbekannt
+    /// => 0.0 (HUD zeigt dann 0 % — keine Division durch Null).
+    /// Kein Wire-Change (Protokoll byte-identisch).
+    #[func]
+    pub fn get_ship_max_speed_m_s(&self, template_id: String) -> f32 {
+        module_catalog()
+            .ship(&template_id)
+            .map(|ship| ship.max_speed_m_s)
+            .unwrap_or(0.0)
     }
 
     /// v0.5.3 (Prompt 5.4): Alle beim Katalog-Laden gefundenen Mods als

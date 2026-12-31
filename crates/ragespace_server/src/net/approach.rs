@@ -19,8 +19,8 @@
 //!
 //! # Ankunft (siehe [`arrival_check`])
 //!
-//! Der Anflug endet (Eintrag entfernt; das Schiff bremst danach per
-//! Trägheitsdämpfer aus), wenn
+//! Der Anflug endet (Eintrag entfernt; seit v0.1.6.69 endet er MIT
+//! hartem Bremsstoß, siehe [`arrive_brake_velocity`]), wenn
 //!
 //! 1. die Distanz zum Ziel <= [`APPROACH_STOP_DISTANCE_M`] (500 m), oder
 //! 2. die Distanz <= [`APPROACH_FAR_ARRIVAL_DISTANCE_M`] (2500 m) UND
@@ -162,8 +162,8 @@ pub(super) enum ApproachStep {
     /// Das Schiff soll in diesem Tick mit diesem Input fliegen
     /// (Injektion in `pending_flight_inputs` VOR dem Physik-Schritt).
     Flying(FlightInput),
-    /// Anflug beendet (Ankunft) — Eintrag wird entfernt; das Schiff
-    /// bremst danach per Trägheitsdämpfer aus.
+    /// Anflug beendet (Ankunft) — Eintrag wird entfernt; der Caller
+    /// bremst nach Arrived mit [`arrive_brake_velocity`] hart.
     Arrived,
 }
 
@@ -181,6 +181,23 @@ pub(super) fn arrival_check(distance_m: f64, rel_speed_mps: f32, angle_rad: f32)
     distance_m <= APPROACH_FAR_ARRIVAL_DISTANCE_M
         && rel_speed_mps <= APPROACH_ARRIVAL_REL_SPEED_MPS
         && angle_rad <= APPROACH_ARRIVAL_ANGLE_DEG.to_radians()
+}
+
+/// v0.1.6.69 (Nutzer 31.12.): Stopp-Fenster (s) des Arrived-Bremsstoßes
+/// („EVE-Approach = Anflug UND HALTEN"). WHY: Der alte Zustand ließ das
+/// Schiff mit Restgeschwindigkeit gleiten (Trägheitsdämpfer ≈ 2,9 s aus
+/// 250 m/s); der Nutzer will „Anflug endet MIT HALTEN" — der Stoß ist
+/// auf die Verzögerung `|v| / ARRIVE_BRAKE_S` ausgelegt (Stopp in 0,2 s);
+/// Ankunftsschwellen/Abbruch-Pfade unverändert.
+pub(super) const ARRIVE_BRAKE_S: f32 = 0.2;
+
+/// v0.1.6.69: Bremsstoß für den Arrived-Tick — PUR; der Caller (Runner)
+/// wendet ihn an, damit [`approach_step`] pure bleibt. `move_towards`
+/// klemmt auf Null (kein Überschwingen); der Impuls trägt auf dem
+/// Arrived-Tick den vollen Betrag (Ein-Tick-Stopp ⊂ [`ARRIVE_BRAKE_S`]).
+pub(super) fn arrive_brake_velocity(velocity: Vec3) -> Vec3 {
+    let stop_decel_mps2 = velocity.length() / ARRIVE_BRAKE_S;
+    velocity.move_towards(Vec3::ZERO, stop_decel_mps2 * ARRIVE_BRAKE_S)
 }
 
 /// Ein Autopilot-Tick: Rotationsregelung (Stopp-Gesetz <= 90°/s,

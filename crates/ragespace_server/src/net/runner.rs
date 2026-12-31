@@ -27,7 +27,7 @@ use crate::combat::{CombatWorld, ZoneLocation, DEFAULT_SYSTEM_ID, DEFAULT_ZONE_I
 use crate::grid_state::GridState;
 use crate::warp_runtime::{WarpRuntime, WarpShipState};
 
-use super::approach::{approach_step, Approach, ApproachStep};
+use super::approach::{approach_step, arrive_brake_velocity, Approach, ApproachStep};
 use super::dispatch::{handle_client_messages, world_positions, MessageContext};
 use super::sending::{broadcast_admin_message, send_warp_telemetry};
 use super::snapshot::{broadcast_world_snapshot, step_all_ship_physics};
@@ -364,7 +364,8 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
         //         damit das Schiff mit der regulären 6-DOF-Physik zum
         //         Ziel fliegt (Trägheitsdämpfer + max. Geschwindigkeit
         //         wirken automatisch mit). Ankunft entfernt den Eintrag;
-        //         das Schiff bremst danach per Trägheitsdämpfer aus.
+        //         seit v0.1.6.69 endet sie MIT hartem Bremsstoß (Nutzer-
+        //         Wunsch: EVE-Approach = Anflug UND HALTEN, kein Gleiten).
         //         Mutually exclusive zur Warp-Runtime (Command-Handler
         //         lehnt ab / Warp-Start verwirft).
         let approach_dt = TICK_DURATION.as_secs_f32();
@@ -382,10 +383,18 @@ pub fn run(cfg: ServerRunConfig) -> Result<(), Box<dyn std::error::Error>> {
                     pending_flight_inputs.insert(*client_id, input);
                 }
                 ApproachStep::Arrived => {
+                    // v0.1.6.69 (Prompt 6.69 / Nutzer 31.12.): Der Caller
+                    // bringt die Velocity mit dem Bremsstoß auf Null
+                    // (approach_step bleibt PUR); Ankunftsschwellen
+                    // unverändert — nur der Stopp kommt dazu.
+                    let distance_m = (approach.target_position_m - state.position).length();
+                    if let Some(braked_state) = ship_states.get_mut(client_id) {
+                        braked_state.velocity = arrive_brake_velocity(braked_state.velocity);
+                    }
                     info!(
                         client_id,
-                        distance_m = (approach.target_position_m - state.position).length(),
-                        "Anflug beendet (Ankunft) — manuelle Flugkontrolle"
+                        distance_m,
+                        "Anflug beendet (Ankunft, harter Stopp) — manuelle Flugkontrolle"
                     );
                     arrived_approaches.push(*client_id);
                 }
