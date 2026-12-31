@@ -13,6 +13,13 @@
 3. "Steuerungsänderung: W beschleunigen, Schub 0-100 in 3 s bei
    gedrückter Taste; S bremsen, 100-0 in 3 s — wie eine analoge
    Achse."
+4. **Nutzer-Nachtrag (wichtig):** "weiter halten -> Ruewaertsschub,
+   ist falsch — KEIN Rueckwaertsschub möglich." S ist eine REINE
+   BREMSE. Throttle-Grenzen damit [-1,1] -> [0,1]; kein negatives
+   Vorzeichen ueber den Flug-Input-Weg mehr.
+5. **Hold beim Loslassen:** Throttle bleibt auf aktueller Stufe
+   stehen (keine Feder rueck auf 0); Reset nur bei Disconnect/
+   Neuladen.
 
 ## IST-ZUSTAND (verifiziert)
 - Throttle-Rampe existiert bereits: flight_input_controller.gd:82-86
@@ -34,27 +41,52 @@
 WHY-Kommentar ergaenzen: "Nutzer-Entscheidung 31.12.: volle Achse
 0->100 % in 3 s (analoges Gefuehl)".
 
-**HOLDEN (Nutzer-Nachtrag 31.12. — wichtig, aendert das
-Rueckfall-Verhalten):** W&S sind echte Achsen-Buttons: Beim
-LOSSLASSEN bleibt der Throttle AUF DER AKTUELLEN STUFE stehen
-(kein Abfall auf 0) — S durchlaeuft 0 bei weiterem Halten und geht
-erst DANACH in Ruewaertsschub (Achsenbereich [-1,1] bleibt).
+**HALTEN (Nutzer-Nachtrag 31.12.):** W&S sind echte Achsen-Buttons:
+Beim LOSSLASSEN bleibt der Throttle AUF DER AKTUELLEN STUFE stehen
+(kein Abfall auf 0). Reset nur noch bei Disconnect/Neuladen.
+
+**KEIN RUECKWAERTSSCHUB (Nutzer-Nachtrag 31.12.): S ist REINE
+BREMSE.** Der Throttle-Achsbereich geht von [-1,1] auf **[0,1]**:
+- flight_input_controller.gd: S-Rampe `maxf(_throttle - RATE*delta,
+  -1.0)` -> Untergrenze **0.0**. W-Rampe bleibt bis 1.0.
+- main.gd:657 (Mausrad-Modus): `clampf(..., -1.0, 1.0)` ->
+  `clampf(..., 0.0, 1.0)` (Mausrad runter = bremsen/ runter auf 0,
+  niemals negativ).
+- Kommentarblock main.gd:161-168 ("rampen in [-1, 1]", "faellt auf
+  0 zurueck") AN DEN neuen Zustand anpassen (0..1, Hold, reine
+  Bremse) — WHY-Kommentare mit Nutzer-Datum 31.12.
+- PRUEF-PFLICHT (im Bericht beantworten): Der Wire traegt einen
+  Schub-VEKTOR (`FlightInput.thrust`, messages.rs:59), nicht den
+  rohen Throttle. Der Server sieht nur thrust.z. Da negative z-Werte
+  (vorwaertsschub-Vorzeichen) sonstueber den Server-Pfad liefen,
+  pruefen, ob irgendwo am Client thrust.z NEGATIV erzeugt wurde
+  (Rueckwaertsschub ueber throttle<0) und ob Server-/Physik-Pfade
+  (-Z = vorwaerts laut messages.rs:52) davon ausgingen. Wenn der
+  Server einen negativen Schub als Rueckwaertsschub interpretiert,
+  bleibt dieser Server-Pfad UNVERAENDERT (KI/Autopilot/Andock
+  koennten ihn nutzen) — nur der CLIENT sendet nie mehr negatives
+  Vorzeichen ueber W/S. IM BERICHT explizit dokumentieren.
+- HUD/Anzeige: cockpit_hud Throttle-Anzeige (feed_snapshot, main.gd:
+  834) pruefen — zeigt sie negativ Werte an (z. B. als Balken
+  unter/null), muss sie auf 0..1 skaliert werden (nur falls noetig,
+  minimal; sonst Vermerk "unveraendert ok").
 
 Dafuer ist der Reset in flight_input_controller.gd:92-93
 (`if not thrust_input and not wheel_controls_throttle:
 _main._throttle = 0.0`) ENTFERNEN. Pruefen, ob der Reset noch fuer
 andere Pfade gebraucht wird (z. B. Disconnect-/Neulade-Reset in
-main.gd: `_throttle = 0.0` dort BLEIBEN — nur der PER-FRAME-Reset
-faellt weg). WHY-Kommentar an der Stelle: "Nutzer-Entscheidung
-31.12.: Throttle haelt beim Loslassen (analoge Achse); Reset nur
-noch bei Disconnect/Neuladen".
+main.gd:603 und :958 — `_throttle = 0.0` dort BLEIBEN — nur der
+PER-FRAME-Reset faellt weg). WHY-Kommentar an der Stelle: "Nutzer-
+Entscheidung 31.12.: Throttle haelt beim Loslassen (analoge Achse),
+S ist reine Bremse (kein Rueckwaertsschub); Reset nur noch bei
+Disconnect/Neuladen".
 
 Kein Signatur-/Struktur-Change. Bestehende Game-Feel-Checks:
 Tasten-Wdh (throttle_up/down), Mausrad-Modus (wheel_controls_throttle
-setzt ABSOLUT — nicht ramppen, unveraendert lassen), Joystick
-(setzt direkt, unveraendert). Hinweis im Bericht: Engine-Kill (X)
-und Warp-Start koennen den Throttle server-seitig beeinflussen —
-dort unveraendert lassen (gewollte Physik, nicht Achse).
+setzt ABSOLUT — jetzt 0..1), Joystick (setzt direkt — clampf auf
+0..1 statt -1..1, Zeile flight_input_controller.gd:90 pruefen!).
+Hinweis im Bericht: Engine-Kill (X) und Warp-Start koennen den
+Throttle server-seitig beeinflussen — dort unveraendert lassen.
 
 ### 2. Kamera-Lag: Cap 2 m + symmetrische Rate
 In camera_orbit_controller.gd:
@@ -101,12 +133,13 @@ In camera_orbit_controller.gd:
 ## Manuell offen (User-Fensterlauf — Abnahme; Game NEU starten)
 1. W halten: Schub rampet SPUERBAR ueber ~3 s auf 100 % (nicht mehr
    in 1,4 s).
-2. S halten: 100 % -> 0 in ~3 s (weiter halten -> Ruewaert, wie
-   bisher).
+2. S halten: vom aktuellen Wert -> 0 in ~3 s. **KEIN Ruewaertsschub**
+   (bei 0 bleibt 0, weiter halten aendert nichts).
 2b. NEU: W oder S LOSLASSEN -> Throttle BLEIBT AUF STUFE stehen
    (kein Abfall auf 0); gegengegensteuern oder neu anfahren.
 2c. Reset nur noch bei Disconnect/Neuladen (Engine-Kill X und
    Warp-Start unveraendert).
+2d. Mausrad-Modus: runter bremst bis 0, geht nie ins Negative.
 3. Kamera beim Beschleunigen: zieht LANGSAM bis max. ~2 m hinter
    die Hinterkante; beim Loslassen/Bremsen faehrt SIE GLEICH
    SCHNELL zurueck (kein Ruckel-Snap).
