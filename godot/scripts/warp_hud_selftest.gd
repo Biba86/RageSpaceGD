@@ -29,9 +29,24 @@ extends RefCounted
 ## Nachkommastellen; km/s-/m/s-Zweige unveraendert; format_distance als
 ## Gegenprobe unveraendert. (9) Pruef-Nebenaufgabe 6.66: die 50-m/s-Tempo-
 ## Quantisierung ist bei AU-Groezahlen ein Anzeige-No-op.
+## (10) Huellekurve (v0.1.6.71, Prompt warptunnel): warp_fx_hull als PURE
+## Funktion — die 4 Stuetzzeiten des Prompts (t=0 => ~0, t=17.5 % => ~1,
+## t=50 % => Cruise um Cap, t=100 % => 0) + Cap-Semantik + Flacker-
+## Grenze +-10 % + monotone Anstiegs-Rampe.
+## (11) FX-Layer (v0.1.6.71): Wegwerf-warp_fx-Instanz headless — Layer/
+## Rect/Material/Shader existieren, der Shader-Quelltext deklariert die
+## alpha_cap/sharp_4k-Uniforms, die Layer-Sichtbarkeit folgt Huelle +
+## Live-Option warp_fx_enabled.
 ##
 ## Kein `class_name` (headless-freundlich).
 
+
+## v0.1.6.71 (Prompt warptunnel): Checks (10)/(11) unten. Der Preload von
+## warp_fx.gd ist ZYKELFREI (warp_fx -> controls_config -> locales; das
+## Zirkel-Verbot oben gilt nur fuer warp_hud.gd selbst) — gleiches Muster
+## wie der CONTROLS-Zugriff in controls_menu.gd.
+const WARP_FX := preload("res://scripts/warp_fx.gd")
+const CONTROLS := preload("res://scripts/controls_config.gd")
 
 ## Die getestete Warp-HUD-Instanz (via setup()).
 var _hud = null
@@ -116,7 +131,7 @@ func run() -> int:
 	# km/s-Zweig "660.0 km/s" (weit unter der AU-Schwelle); 629 m/s =>
 	# "629 m/s"; exakt an der Schwelle => "0.001 AU/s".
 	var fu = _hud.FORMAT_UTILS
-	var three_au_mps := 448_793_612_100.0 # 3 AU/s = overview_panel.WARP_STREAK_REF_MPS
+	var three_au_mps := 448_793_612_100.0 # 3 AU/s (altes Warp-Cruise-Tempo, vormals WARP_STREAK_REF_MPS in main.gd)
 	var au_cruise_str: String = fu.format_speed(three_au_mps)
 	errors += _check(au_cruise_str == "3 AU/s", "FORMAT: 3 AU/s => '3 AU/s' (adaptiv, ist '%s')" % au_cruise_str)
 	var au_small_str: String = fu.format_speed(660_000_000.0) # 660.000 km/s = 0,0044 AU/s
@@ -132,6 +147,50 @@ func run() -> int:
 	# Quantum. 3 AU/s ist ein exaktes 50er-Vielfaches => identisches Resultat.
 	errors += _check(_hud._quantize_speed(three_au_mps) == three_au_mps, "QUANT: 3 AU/s bleibt bei 50-m/s-Quantisierung exakt gleich (No-op)")
 	errors += _check(absf(_hud._quantize_speed(three_au_mps + 23.0) - (three_au_mps + 23.0)) <= _hud.QUANTUM_SPEED_MPS, "QUANT: Fehler <= 50 m/s << 0,001-AU/s-Anzeigestufe")
+	# (10) Huellekurve (v0.1.6.71, Prompt warptunnel): warp_fx_hull als
+	# PURE Funktion — die 4 Stuetzzeiten des Prompts + Cap-Semantik +
+	# Flacker-Grenze (bei t_sec = 0 deterministisch: Flicker-Produkt = 0).
+	errors += _check(absf(WARP_FX.warp_fx_hull(0.0)) <= 0.001, "HULL: t=0 => ~0")
+	errors += _check(absf(WARP_FX.warp_fx_hull(0.175) - 1.0) <= 0.01, "HULL: t=17.5% => ~1 (erster Blitz)")
+	errors += _check(absf(WARP_FX.warp_fx_hull(0.5, 0.0, 0.35) - 0.35) <= 0.01, "HULL: t=50% => Cruise um Cap (0.35)")
+	errors += _check(WARP_FX.warp_fx_hull(1.0) == 0.0, "HULL: t=100% => 0")
+	errors += _check(absf(WARP_FX.warp_fx_hull(0.5, 0.0, 1.0) - 0.5) <= 0.01, "HULL: ungekapptes Cruise = CRUISE_LEVEL (0.5)")
+	var flicker_ok := true
+	for flicker_t in [0.37, 1.1, 2.9, 5.5]:
+		var fv: float = WARP_FX.warp_fx_hull(0.5, flicker_t, 1.0)
+		flicker_ok = flicker_ok and fv >= 0.45 - 0.001 and fv <= 0.55 + 0.001
+	errors += _check(flicker_ok, "HULL: Cruise-Flackern bleibt in +-10 % um 0.5")
+	var ramp_ok := true
+	for ramp_t in [0.04, 0.08, 0.12, 0.16]:
+		ramp_ok = ramp_ok and WARP_FX.warp_fx_hull(ramp_t) < WARP_FX.warp_fx_hull(ramp_t + 0.01)
+	errors += _check(ramp_ok, "HULL: Anstiegs-Rampe ist monoton steigend")
+	# (11) FX-Layer (v0.1.6.71): Wegwerf-Instanz headless (GPUParticles3D-
+	# Instanziierung ist headless-bewiesen sicher — das Headless-Gate baut
+	# warp_fx ja bereits zurueck); alpha_cap/sharp_4k-Uniforms ueber den
+	# Shader-QUELLTEXT geprueft (ein Datei-Shader exponiert .code nicht).
+	var fx = WARP_FX.new()
+	var fx_cam := Camera3D.new() # Referenz halten — wird separat befreit (unten)
+	fx.setup(fx_cam)
+	errors += _check(fx._streak_layer != null and fx._streak_rect != null and fx._streak_mat != null and fx._streak_mat.shader != null, "FX: Streak-Layer/Rect/Material/Shader gebaut")
+	var shader_src := ""
+	var shader_file := FileAccess.open("res://shaders/warp_streak.gdshader", FileAccess.READ)
+	if shader_file != null:
+		shader_src = shader_file.get_as_text()
+	errors += _check(shader_src.contains("uniform float alpha_cap") and shader_src.contains("uniform float sharp_4k"), "FX: Shader deklariert alpha_cap/sharp_4k-Uniforms")
+	errors += _check(fx._streak_layer.visible == false, "FX: Layer startet verborgen")
+	fx.streak_progress = 0.5
+	fx._process(0.016)
+	errors += _check(fx._streak_layer.visible == true, "FX: Layer sichtbar bei Cruise-Intensitaet")
+	CONTROLS.set_option("warp_fx_enabled", false)
+	fx._process(0.016)
+	errors += _check(fx._streak_layer.visible == false, "FX: Option AUS verbirgt den Layer (live)")
+	CONTROLS.set_option("warp_fx_enabled", true)
+	# Wegwerf-Instanz sofort freigeben (Node.free) — INKLUSIVE der losen
+	# Kamera (Eltern der Partikel/Licht; fx.free erreicht sie nicht),
+	# sonst leiden am Prozess-Exit RIDs (DummyShader/DummyMaterial/
+	# Instance/Camera im Gate-Log).
+	fx.free()
+	fx_cam.free()
 	print("[WARP-SELFTEST] Fehler: %d" % errors)
 	return errors
 

@@ -84,11 +84,10 @@ const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 ## Muster wie tactical_overlay.gd (6.7); Datenquelle warp_telemetry_received.
 const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
 const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
-## v0.1.6.39 (Roadmap 6.8l): Referenz-Tempo fuer die Warp-Streak-Intensitaet
-## — das Cruise-Tempo des Default-WarpProfils (3 AU/s, `warp_speed_au_s` in
-## crates/ragespace_server/src/warp_runtime/cost.rs) in m/s (3 * AU_M mit
-## AU_M = 149597870700.0). Cruising => Intensitaet ~1.
-const WARP_STREAK_REF_MPS: float = 448793612100.0
+## v0.1.6.71 (Prompt warptunnel): WARP_STREAK_REF_MPS (3-AU/s-Referenz-
+## tempo der alten streak_intensity-Skala, v0.1.6.39) ENTFALLEt — die
+## Streak-Intensitaet folgt jetzt der Huellekurve warp_fx_hull() (warp_fx.
+## gd) ueber dem Gesamtfortschritt streak_progress, nicht mehr dem Tempo.
 ## v0.1.6.31: Permanenter RMB-Regression-Selftest fuer das Zeilen-
 ## Kontextmenue (Env RAGESPACE_RMB_SELFTEST=1; siehe overview_rmb_selftest.gd).
 const OVERVIEW_RMB_SELFTEST_SCRIPT: GDScript = preload("res://scripts/overview_rmb_selftest.gd")
@@ -1179,24 +1178,24 @@ func _on_warp_result(success: bool, message: String) -> void:
 ## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt) und schaltet die
 ## Warp-FX. Aktive Phasen (aligning..dropout) = FX an; idle/done = FX aus.
 ## start_effect/stop_effect sind idempotent, daher pro Snapshot sicher.
-## v0.1.6.39 (Roadmap 6.8l): zusaetzlich die Streak-Intensitaet aus Phase +
-## Tempo ableiten (siehe warp_fx.gd::streak_intensity).
+## v0.1.6.71 (Prompt warptunnel): die Streak-Intensitaet folgt NICHT mehr
+## dem Tempo, sondern der Huellekurve warp_fx_hull() (warp_fx.gd) ueber
+## dem Gesamtfortschritt — t_frac-Quelle ist das `progress`-Feld dieser
+## Telemetrie (server-seitig (1 - rest_m/distance_m), Dropout = 1.0; die
+## einzige Dauer-Normalisierung am Wire — WHY bei warp_fx_hull()).
 func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, progress: float) -> void:
 	if warp_hud != null:
 		warp_hud.feed(phase, speed_mps, remaining_m, progress)
 	if warp_fx == null:
 		return
 	var active := phase != "idle" and phase != "done" and phase != ""
-	# v0.1.6.39: Aligning ist Vor-Warp (keine Streaks); alles andere =
-	# Tempo/Referenz-Tempo (3 AU/s) geklemmt auf 0..1 — die echte
-	# Server-Tempo-Kurve liefert den natuerlichen Ramp-up
-	# (Accelerating) und Abklang (Decelerating); `progress` ist als
-	# Rampe unbrauchbar, weil global ueber den ganzen Warp.
-	# idle/done laufen ueber stop_effect() zurueck auf 0.
-	var streak := 0.0
+	# v0.1.6.71: Aligning ist Vor-Warp (keine Streaks, t_frac = 0 wie
+	# bisher); alles andere speist den Gesamtfortschritt als Huellen-
+	# Parameter. idle/done laufen ueber stop_effect() zurueck auf 0.
+	var streak_progress := 0.0
 	if active and phase != "aligning":
-		streak = clampf(speed_mps / WARP_STREAK_REF_MPS, 0.0, 1.0)
-	warp_fx.streak_intensity = streak
+		streak_progress = clampf(progress, 0.0, 1.0)
+	warp_fx.streak_progress = streak_progress
 	if active:
 		warp_fx.start_effect()
 	else:

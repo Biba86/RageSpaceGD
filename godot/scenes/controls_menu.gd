@@ -199,6 +199,12 @@ func _build_options(table: VBoxContainer) -> void:
 	# Mausrad = Schub.
 	table.add_child(_build_toggle_option(
 		"wheel_controls_throttle", LOCALES.t("controls.opt.wheel_controls_throttle")))
+	# v0.1.6.71 (Prompt warptunnel): Warp-FX-Grafikoptionen — Live-Wirkung
+	# via Shader-Uniforms in warp_fx.gd::_process (naechster Frame;
+	# Persistenz wie bei allen Optionen ueber den Speichern-Button).
+	table.add_child(_build_toggle_option("warp_fx_enabled", LOCALES.t("controls.opt.warp_fx_enabled")))
+	table.add_child(_build_float_option("warp_fx_alpha_cap", LOCALES.t("controls.opt.warp_fx_alpha_cap"), 0.10, 1.00, 0.05))
+	table.add_child(_build_toggle_option("warp_fx_4k_sharp", LOCALES.t("controls.opt.warp_fx_4k_sharp")))
 	# Sprache (v0.1.5.5, Prompt 5.6): live + persistiert in user://controls.cfg.
 	# Das Signal wird nach `selected` verbunden — programmatisches Setzen
 	# lost `item_selected` nicht aus, absichernd keine Round-Trips.

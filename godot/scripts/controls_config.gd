@@ -73,6 +73,15 @@ const DEFAULT_OPTIONS := {
 	"invert_y": false,
 	"wheel_controls_throttle": false,
 	"joy_deadzone": 0.15,
+	# v0.1.6.71 (Prompt warptunnel): Warp-FX-Grafikoptionen — Live-Wirkung
+	# via Shader-Uniforms in warp_fx.gd::_process (naechster Frame, kein
+	# Effekt-Neustart); Persistenz laeuft wie bei allen Optionen ueber
+	# load/save (DEFAULT_OPTIONS-Iteration). HINWEIS: die Datei liegt mit
+	# ~477 Z. ueber dem 450-Z.-Regelwert — dokumentierte Altlast-
+	# Ausnahme (Nutzer-Bindung 1, Präzedenz main.gd); ROADMAP-Vermerk.
+	"warp_fx_enabled": true,
+	"warp_fx_alpha_cap": 0.35,
+	"warp_fx_4k_sharp": true,
 	# v0.1.5.5 (Prompt 5.6): UI-Sprache ("de"/"en") — live + persistiert.
 	"language": DEFAULT_LANGUAGE,
 }

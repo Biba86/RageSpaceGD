@@ -7,12 +7,24 @@ extends Node
 ## .tscn-Edit.
 ##
 ## v0.1.6.39 (Roadmap 6.8l): zusaetzlich Screen-Space-Streaks — eigener
-## CanvasLayer (Layer 11, ueber der Vignette) mit Full-Rect-ColorRect +
-## Inline-Shader (hint_screen_texture): radiale Strichel, die von der Mitte
-## nach außen fließen. Gesteuert ueber streak_intensity (0..1-Ziel aus der
-## Warp-Telemetrie; _process glättet exponentiell), stop_effect() setzt auf
-## 0 zurueck. Bewusst KEINE 3D-Dome-/Kugel-Geometrie (der 6.8k-Dome-
-## Versuch wurde zurueckgewiesen) — reine Screen-Space-Kosten.
+## CanvasLayer (Layer 11, ueber der Vignette) mit Full-Rect-ColorRect:
+## radiale Strichel, die von der Mitte nach außen fließen. Bewusst KEINE
+## 3D-Dome-/Kugel-Geometrie (der 6.8k-Dome-Versuch wurde zurueckgewiesen)
+## — reine Screen-Space-Kosten.
+##
+## v0.1.6.71 (Prompt warptunnel): eigener "Hyperraum"-Look wie
+## warptunnel.mp4 — der Shader liegt jetzt in godot/shaders/
+## warp_streak.gdshader (blau-weiß, 4K-scharf, alpha_cap-Transparenz,
+## Kern-Glow beim Blitz); die Intensitaet folgt der Huellekurve
+## warp_fx_hull() ueber dem Gesamtfortschritt des Warps (0-17.5 %
+## Anstieg bis Blitz 1, 17.5-75 % Cruise-Flackern respektiert
+## alpha_cap, 75-82.5 % Blitz 2, 82.5-100 % Abgang) statt dem Tempo;
+## drei Live-Grafikoptionen (warp_fx_enabled/warp_fx_alpha_cap/
+## warp_fx_4k_sharp) werden pro Frame aus controls_config.gd in die
+## Shader-Uniforms geschrieben (naechster Frame, kein Effekt-Neustart).
+## Contract: main.gd setzt streak_progress (0..1), NICHT mehr das alte
+## streak_intensity-Schema (Tempo/Referenz). stop_effect() setzt beide
+## Groessen auf 0 zurueck (Abbruch-Pfade unangetastet).
 ##
 ## FOV-Kick: dieser Kick ist der EINZIGE FOV-Schreibzugriff im Projekt (kein
 ## Konflikt mit _update_chase_camera/_update_orbit_camera, die nur Position/
@@ -22,6 +34,13 @@ extends Node
 ## funktionieren auch ohne Rendering).
 ##
 ## Kein `class_name` (headless-freundlich).
+
+## v0.1.6.71 (Prompt warptunnel): Options-Singleton (statisches Skript —
+## gleiches Zugriffsmuster wie controls_menu.gd) + der ausgelagerte
+## Streak-Shader (Resource-Datei + Preload, im Prompt "BEVORZUGT":
+## editierbar ohne Code-Touch, haelt diese Datei unter dem 450-Z.-Limit).
+const CONTROLS := preload("res://scripts/controls_config.gd")
+const STREAK_SHADER := preload("res://shaders/warp_streak.gdshader")
 
 ## Ziel-FOV waehrend des Warps (Grad) — ROADMAP 6.8c "65° -> 82°"; die Basis
 ## kommt aus der Kamera (Capture/Restore), das Ziel ist hart 82°.
@@ -67,39 +86,58 @@ const STREAK_SMOOTH_S := 0.15
 ## Full-Screen-Draw im Idle).
 const STREAK_HIDE_BELOW := 0.003
 
-## Inline-Shader-Quelle (canvas_item): pro Winkelsegment ein gehashtes
-## Tempo/Alpha, nach außen fließende Strichel (fract(radius*k - TIME*speed));
-## der Sichtkegel bleibt frei, der Screen-Rand blendet aus. Die Strichel
-## werden vom Screen-Inhalt dahinter (Panorama/Sternfeld) eingefärbt.
-const STREAK_SHADER_CODE := """
-shader_type canvas_item;
+## Huellekurven-Steuerung (v0.1.6.71, Prompt warptunnel): Intensitaets-
+## Huelle ueber dem GESAMT-fortschritt des Warps — die Prozent-Punkte
+## sind die an warptunnel.mp4 gemessene Helligkeits-Huelle (10-s-
+## Referenz): 0-17.5 % Anstieg bis Blitz 1, 17.5-75 % Cruise mit
+## +-10 %-Flackern, 75-82.5 % Blitz 2, 82.5-100 % Abgang. Quelle von
+## t_frac: das `progress`-Feld der Server-Telemetrie (WHY bei
+## warp_fx_hull()). Der fruehere Inline-Shader (STREAK_SHADER_CODE,
+## v0.1.6.39) entfällt — der Shader liegt in
+## godot/shaders/warp_streak.gdshader (Preload STREAK_SHADER).
+const HULL_RAMP_END := 0.175 # 0-1.75 s Video-Referenz: Anstieg -> Blitz 1
+const HULL_CRUISE_END := 0.75 # 7.5 s: Ende des Cruise-Segments
+const HULL_FLASH_END := 0.825 # 8.25 s: Ende des Blitz-2-Segments
+const BLITZ_PEAK := 1.0 # Peak der Anstiegs-Rampe (erster Flash)
+const CRUISE_LEVEL := 0.5 # Cruise-Alpha ungekappt
+const CRUISE_FLICKER_AMP := 0.10 # +-10 % Flacker-Amplitude
+const CRUISE_FLICKER_F1 := 7.3 # Flacker-Frequenzen (rad/s)
+const CRUISE_FLICKER_F2 := 3.1 # — Produkt zweier Sinus => unregelm.
+const CRUISE_FLICKER_PHASE := 1.7 # Phasenverschiebung des zweiten
+const HULL_FLASH2_PEAK := 0.9 # Spike des zweiten Blitzes (Sprung-Moment)
 
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
-uniform float intensity : hint_range(0.0, 1.0) = 0.0;
-
-void fragment() {
-	vec2 centered = SCREEN_UV - vec2(0.5);
-	float radius = length(centered);
-	float angle = atan(centered.y, centered.x);
-	// Pro Winkelsegment ein eigener Hash => unterschiedliche Strichel.
-	float segment = floor((angle / TAU) * 96.0);
-	float hash = fract(sin(segment * 12.9898) * 43758.5453);
-	// Strichel, die von der Mitte nach außen fließen.
-	float dash = fract(radius * 5.0 - TIME * (0.8 + 1.6 * hash));
-	float dash_shape = smoothstep(0.0, 0.2, dash) * (1.0 - smoothstep(0.45, 0.95, dash));
-	// Sichtkegel frei halten; zum Screen-Rand hin ausblenden.
-	float band = smoothstep(0.16, 0.42, radius);
-	float edge = 1.0 - smoothstep(0.52, 0.80, radius);
-	// intensity 0 => alpha 0 (vollstaendig transparent; der Layer ist
-	// unterhalb der Schwelle ohnehin verborgen — kein Früh-Return nötig,
-	// GDShader verbietet `return` in fragment()).
-	float alpha = intensity * band * edge * dash_shape * (0.06 + 0.22 * hash);
-	// Vom Screen-Inhalt dahinter einfärben + additive Aufhellung.
-	vec3 behind = texture(screen_tex, SCREEN_UV).rgb;
-	vec3 tint = behind * 0.5 + vec3(0.40, 0.50, 0.70);
-	COLOR = vec4(tint, alpha);
-}
-"""
+## Huelle-Kurve (PURE Funktion — headless-testbar, Checks (10) in
+## warp_hud_selftest.gd). t_frac = Gesamtfortschritt 0..1, t_sec =
+## Wanduhr-Zeit fuer das Flackern (bei 0.0 deterministisch — das
+## Flicker-Produkt ist exakt 0), alpha_cap = Cruise-Deckel. Rueckgabe
+## 0..1; t_frac ausserhalb [0,1] => 0 (idle/done/Abbruch).
+##
+## Quelle von t_frac (Prompt: "verfuegbare Phase-Duration der Server-
+## Telemetrie"): das `progress`-Feld der Warp-Telemetrie
+## (crates/ragespace_server/src/warp_runtime/tick.rs:276:
+## (1.0 - rest_m/distance_m).clamp(0,1), Dropout = 1.0, monoton) —
+## die einzige server-seitige Dauer-Normalisierung am Wire. WHY NICHT
+## die Prompt-Fallback-Option "feste Sekunden-Annahme": Warps laufen
+## distanzabhaengig ueber viele Sekunden; progress skaliert die Kurve
+## auf JEDE Warpdauer. Approximation: distanz- statt zeit-normiert —
+## im cruise-dominierten Abschnitt (der laengste) ist beides
+## ~proportional. alpha_cap deckelt NUR das Cruise-Segment (Prompt:
+## "RESPEKTIERT alpha_cap"); die Blitz-Peaks (1.0/0.9) sind bewusst
+## UNGEDECKELT — Design-Entscheidung v0.1.6.71 (kurze Flash-Momente;
+## das Cruise-Cap 0.35 ist die lange sonnensystem-sichtbare Phase).
+static func warp_fx_hull(t_frac: float, t_sec: float = 0.0, alpha_cap: float = 1.0) -> float:
+	if t_frac <= 0.0 or t_frac >= 1.0:
+		return 0.0
+	if t_frac <= HULL_RAMP_END:
+		return BLITZ_PEAK * smoothstep(0.0, HULL_RAMP_END, t_frac)
+	if t_frac < HULL_CRUISE_END:
+		var flicker := 1.0 + CRUISE_FLICKER_AMP * sin(t_sec * CRUISE_FLICKER_F1) * sin(t_sec * CRUISE_FLICKER_F2 + CRUISE_FLICKER_PHASE)
+		return minf(CRUISE_LEVEL * flicker, alpha_cap)
+	if t_frac < HULL_FLASH_END:
+		var u_flash := (t_frac - HULL_CRUISE_END) / (HULL_FLASH_END - HULL_CRUISE_END)
+		return lerpf(minf(CRUISE_LEVEL, alpha_cap), HULL_FLASH2_PEAK, smoothstep(0.0, 0.45, u_flash))
+	var u_decay := (t_frac - HULL_FLASH_END) / (1.0 - HULL_FLASH_END)
+	return HULL_FLASH2_PEAK * (1.0 - u_decay) * (1.0 - u_decay)
 
 ## Kamera-Referenz (einmalig via setup()).
 var _camera: Camera3D = null
@@ -112,15 +150,22 @@ var _particles: GPUParticles3D = null
 var _light: OmniLight3D = null
 var _vignette_layer: CanvasLayer = null
 var _vignette_rect: TextureRect = null
-## v0.1.6.39: Streak-Intensität (0..1-Ziel) — main.gd setzt sie pro Warp-
-## Telemetrie; _process() glättet sie in den Shader. stop_effect() setzt
-## Ziel + Glättung auf 0 und verbirgt den Layer.
-var streak_intensity := 0.0
+## v0.1.6.71: Gesamtfortschritt des Warps (0..1) — main.gd speist ihn aus
+## dem `progress`-Feld der Server-Telemetrie; _process() rechnet daraus
+## per Huellekurve warp_fx_hull() das Intensitaets-Ziel und glättet es in
+## die Shader-Uniforms. stop_effect() setzt ihn + die geglättete
+## Intensität auf 0 und verbirgt den Layer. (Ersetzt das alte
+## streak_intensity-Tempo/Referenz-Schema aus v0.1.6.39 — WHY bei
+## warp_fx_hull().)
+var streak_progress := 0.0
 var _streak_layer: CanvasLayer = null
 var _streak_rect: ColorRect = null
 var _streak_mat: ShaderMaterial = null
 ## Geglättete Intensität (der gerenderte Wert).
 var _streak_smooth := 0.0
+## Zuletztgesetzte resolution-Uniform (Aenderungs-Guard in _process;
+## losgelöste Recte im Selftest haben Size 0 => Guard ueberspringt).
+var _last_resolution := Vector2.ZERO
 
 
 ## Einmaliges Verdrahten durch main.gd: Kamera referenzieren + FX bauen.
@@ -172,9 +217,10 @@ func _build_fx() -> void:
 	_vignette_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_vignette_layer.add_child(_vignette_rect)
 	_vignette_layer.visible = false
-	# Screen-Space-Streaks (v0.1.6.39): CanvasLayer + Full-Rect-ColorRect mit
-	# Inline-Shader; Intensität 0 => Layer verborgen (kein Full-Screen-Draw
-	# im Idle — _process schaltet).
+	# Screen-Space-Streaks (v0.1.6.39, v0.1.6.71): CanvasLayer +
+	# Full-Rect-ColorRect mit ausgelagertem Shader (STREAK_SHADER);
+	# Intensität 0 => Layer verborgen (kein Full-Screen-Draw im Idle —
+	# _process schaltet).
 	_streak_layer = CanvasLayer.new()
 	_streak_layer.layer = STREAK_LAYER
 	_streak_layer.name = "WarpStreaks"
@@ -184,9 +230,7 @@ func _build_fx() -> void:
 	_streak_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_streak_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_streak_mat = ShaderMaterial.new()
-	var streak_shader := Shader.new()
-	streak_shader.code = STREAK_SHADER_CODE
-	_streak_mat.shader = streak_shader
+	_streak_mat.shader = STREAK_SHADER
 	_streak_rect.material = _streak_mat
 	_streak_layer.add_child(_streak_rect)
 	_streak_layer.visible = false
@@ -206,13 +250,26 @@ func _build_vignette_texture() -> GradientTexture2D:
 	return tex
 
 
-## v0.1.6.39: glättet die Streak-Intensität pro Frame (Telemetrie trifft nur
-## ~5 Hz) und treibt den Shader; unter dem Schwellwert bleibt der Layer
-## verborgen (kein Full-Screen-Draw im Idle).
+## v0.1.6.39 + v0.1.6.71: treibt die Streaks pro Frame — liest die drei
+## Grafikoptionen LIVE aus controls_config.gd (Wirkung ab dem nächsten
+## Frame via Uniforms, kein Effekt-Neustart — Prompt warptunnel), rechnet
+## das Intensitäts-Ziel aus der Huellekurve warp_fx_hull(streak_progress,
+## ...) und glättet exponentiell in die Uniforms (Telemetrie trifft nur
+## ~5 Hz ein). Unter dem Schwellwert bleibt der Layer verborgen (kein
+## Full-Screen-Draw im Idle).
 func _process(delta: float) -> void:
 	if _streak_mat == null:
 		return
-	var target := clampf(streak_intensity, 0.0, 1.0)
+	# Option "warp_fx_enabled" AUS verbirgt nur den Streak-Layer —
+	# FOV/Speedlines/Vignette bleiben (Prompt "Manuell offen" 4 vermerkt
+	# das Verhalten: klassischer Look ohne Streaks).
+	if not bool(CONTROLS.get_option("warp_fx_enabled")):
+		_streak_smooth = 0.0
+		_streak_layer.visible = false
+		return
+	var cap := clampf(float(CONTROLS.get_option("warp_fx_alpha_cap")), 0.1, 1.0)
+	var sharp := 1.0 if bool(CONTROLS.get_option("warp_fx_4k_sharp")) else 0.0
+	var target := warp_fx_hull(streak_progress, Time.get_ticks_msec() * 0.001, cap)
 	var k := 1.0 - exp(-delta / STREAK_SMOOTH_S)
 	_streak_smooth = lerpf(_streak_smooth, target, k)
 	if _streak_smooth < STREAK_HIDE_BELOW and target <= STREAK_HIDE_BELOW:
@@ -220,7 +277,15 @@ func _process(delta: float) -> void:
 		_streak_layer.visible = false
 		return
 	_streak_layer.visible = true
+	# resolution-Uniform nur bei Änderung setzen (aspect-korrigierte
+	# Radialkoordinaten im Shader; Size 0 = losgelöster Rect im Selftest).
+	var vp_size := _streak_rect.size
+	if vp_size.x > 0.0 and vp_size.y > 0.0 and vp_size != _last_resolution:
+		_last_resolution = vp_size
+		_streak_mat.set_shader_parameter("resolution", vp_size)
 	_streak_mat.set_shader_parameter("intensity", _streak_smooth)
+	_streak_mat.set_shader_parameter("alpha_cap", cap)
+	_streak_mat.set_shader_parameter("sharp_4k", sharp)
 
 
 ## Warp-Effekte einschalten (idempotent): FOV captured + auf WARP_FOV gesetzt,
@@ -240,8 +305,9 @@ func start_effect() -> void:
 
 
 ## Warp-Effekte ausschalten (idempotent): FOV zurueck auf die Basis, Partikel
-## aus, Glow aus, Vignette versteckt; v0.1.6.39: Streak-Intensität (Ziel +
-## geglättet) auf 0 und Streak-Layer verborgen.
+## aus, Glow aus, Vignette versteckt; v0.1.6.39: Streak auf 0;
+## v0.1.6.71: streak_progress + geglättete Intensität auf 0 und
+## Streak-Layer verborgen (Abbruch-Pfade unangetastet).
 func stop_effect() -> void:
 	if _camera == null or not _active:
 		return
@@ -252,7 +318,7 @@ func stop_effect() -> void:
 		_light.light_energy = 0.0
 	if _vignette_layer != null:
 		_vignette_layer.visible = false
-	streak_intensity = 0.0
+	streak_progress = 0.0
 	_streak_smooth = 0.0
 	if _streak_layer != null:
 		_streak_layer.visible = false

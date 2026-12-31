@@ -11,8 +11,15 @@ extends RefCounted
 ## Einmalige Kopie pro Sprache (wird von locales.gd per merge gefuettert).
 static var _applied: Dictionary = {}
 
+## v0.1.6.71 (Prompt warptunnel): zusaetzlich die Labels der drei
+## Warp-FX-Grafikoptionen (controls.opt.warp_fx_*) — Paritaet 4/4 mit
+## de.json/en.json wie hud.speed_pct (6.66/6.69-Präzedenz). Sortierung
+## bleibt ASCII-alphabetisch (controls.* vor hud.*).
 const TABLES := {
 	"de": {
+		"controls.opt.warp_fx_4k_sharp": "Warp-Streaks 4K-scharf",
+		"controls.opt.warp_fx_alpha_cap": "Warp-Effekt Deckkraft",
+		"controls.opt.warp_fx_enabled": "Warp-Effekt (Streaks) aktiv",
 		"hud.bar_armor": "ARM",
 		"hud.bar_hull": "HUL",
 		"hud.bar_power": "PWR",
@@ -47,6 +54,9 @@ const TABLES := {
 		"hud.warp.system_change": "Systemwechsel: %s",
 	},
 	"en": {
+		"controls.opt.warp_fx_4k_sharp": "Warp streaks 4K sharp",
+		"controls.opt.warp_fx_alpha_cap": "Warp effect opacity",
+		"controls.opt.warp_fx_enabled": "Warp effect (streaks) enabled",
 		"hud.bar_armor": "ARM",
 		"hud.bar_hull": "HUL",
 		"hud.bar_power": "PWR",
