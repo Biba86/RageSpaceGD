@@ -147,8 +147,15 @@ wirken (kein Neustart des Effekts noetig — uniforms live).
   Implementierung im Stil der Referenzen.
 - Server-/Wire-Aenderungen verboten; Approach/Camera/Jump-Screen
   unangetastet.
+- **project.godot SCHUTZ (Präzedenz 6.8k/6.69):** Der Editor
+  verwirft beim Neuspeichern den HQ-Kommentarblock (msaa_3d-WHY).
+  Nach JEDEM Godot-Lauf (Headless-Gate, Selftest) pruefen:
+  `git diff godot/project.godot` — falls nur der Kommentarblock
+  fehlt: `git checkout -- godot/project.godot`. msaa_3d=2 MUSS
+  am Ende des Prompts gesetzt sein (Sternfeld-AA, Nutzer-Abnahme).
 - AM ENDE: Prompt-Datei nach docs/prompts/archive/ verschieben
   (git mv, Präzedenz) — und NICHTS committen außer was der Nutzer
   anweist (Comms nur auf explizite Anweisung).
 - Abschlussbericht: Commit-Hash (falls committet), Diff-Stat,
-  Huellekurven-Formel, Options-Keys, Gates-Exits, 4K-Begruendung.
+  Huellekurven-Formel, Options-Keys, Gates-Exits, 4K-Begruendung
+  + Bestätigung project.godot-Intaet (msaa_3d=2 + Kommentarblock).
