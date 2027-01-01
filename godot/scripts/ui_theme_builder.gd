@@ -65,7 +65,7 @@ static func button_style(state: String) -> StyleBoxFlat:
 			sb.border_color = TOKENS.ACCENT
 		"disabled":
 			sb.bg_color = TOKENS.BG_BUTTON_DISABLED
-			sb.border_color = TOKENS.CORNER_BRACKET
+			sb.border_color = TOKENS.BUTTON_BORDER_DISABLED
 		"focus":
 			sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
 			sb.border_color = TOKENS.ACCENT_SOFT

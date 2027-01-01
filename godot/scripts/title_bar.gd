@@ -42,8 +42,10 @@ func setup(title: String) -> void:
 
 
 ## Setzt den Titel-Text (die Chrome reicht LOCALES.t(...) — bleibt locale-frei).
+## v0.1.6.80: UpperCase-Darstellung im Band (Referenz "ÜBERSICHT"); der
+## Locale-Wert selbst bleibt normal geschrieben (uebersetzbar).
 func set_title(text: String) -> void:
-	_title_label.text = text
+	_title_label.text = text.to_upper()
 
 
 ## Platziert die Buttons rechts im Band (bei jeder Groessenderung aufrufen):
@@ -58,6 +60,7 @@ func layout(panel_w: float) -> void:
 	_min_button.position = Vector2(close_x - BUTTON_GAP, y)
 	_pin_button.size = BUTTON_SIZE
 	_pin_button.position = Vector2(close_x - BUTTON_GAP * 2.0, y)
+	queue_redraw()
 
 
 ## Gepinnt: Pin-Button faerbt Bernstein (Zustand sichtbar); sonst stillos.
@@ -71,11 +74,55 @@ func set_pinned(pinned: bool) -> void:
 		_pin_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 
 
+## Pin-Klammerfassung (v0.1.6.80): prozedurale "[ ]"-Striche um den Pin-
+## Button (Referenz zeigt den Pin in einer Klammer-Markierung). Reine
+## Zeichnung im eigenen _draw() — keine zusaetzliche Node (der Button-Zaehl-
+## vertrag des Selbsttests bleibt 3), keine Input-Flaeche; die Geometrie
+## folgt _pin_button.position/size und damit automatisch Resize/Relayout.
+const BRACKET_GAP := 5.0
+const BRACKET_HALF_H := 8.0
+const BRACKET_TICK := 4.0
+
+
+## Klammer-Polylinien um den Pin-Button (Selbsttest-Vertrag, reiner
+## Geometriepfad): je Klammer eine Polyline [Tick-oben -> Senkrechte ->
+## Tick-unten]; die Ticks zeigen nach innen (zum Pin).
+func _pin_bracket_polys() -> Array[PackedVector2Array]:
+	var out: Array[PackedVector2Array] = []
+	if _pin_button == null:
+		return out
+	var bx := _pin_button.position.x
+	var bw := _pin_button.size.x
+	var cy := _pin_button.position.y + _pin_button.size.y * 0.5
+	var top := cy - BRACKET_HALF_H
+	var bot := cy + BRACKET_HALF_H
+	var left_x := bx - BRACKET_GAP
+	var right_x := bx + bw + BRACKET_GAP
+	var left := PackedVector2Array()
+	left.append(Vector2(left_x + BRACKET_TICK, top))
+	left.append(Vector2(left_x, top))
+	left.append(Vector2(left_x, bot))
+	left.append(Vector2(left_x + BRACKET_TICK, bot))
+	var right := PackedVector2Array()
+	right.append(Vector2(right_x - BRACKET_TICK, top))
+	right.append(Vector2(right_x, top))
+	right.append(Vector2(right_x, bot))
+	right.append(Vector2(right_x - BRACKET_TICK, bot))
+	out.append(left)
+	out.append(right)
+	return out
+
+
+func _draw() -> void:
+	var col := Color(TOKENS.TEXT_TITLE, 0.8)
+	for poly in _pin_bracket_polys():
+		draw_polyline(poly, col, 2.0)
+
+
 ## Titel-Label im Band (links, TEXT_TITLE); der Rechts-Versatz
 ## (TITLE_BUTTON_RESERVE) haelt es aus den drei Buttons heraus.
 func _build_title(title: String) -> void:
 	_title_label = Label.new()
-	_title_label.text = title
 	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_label.add_theme_font_size_override("font_size", TOKENS.FONT_SIZE)
 	_title_label.add_theme_color_override("font_color", TOKENS.TEXT_TITLE)
@@ -86,6 +133,7 @@ func _build_title(title: String) -> void:
 	_title_label.offset_bottom = TOKENS.BAND_H
 	_title_label.offset_left = TOKENS.LABEL_PADDING
 	_title_label.offset_right = -TOKENS.TITLE_BUTTON_RESERVE
+	set_title(title)
 
 
 ## Drei Referenz-Buttons (Pin | Minimize | Close); jeder emittiert seine

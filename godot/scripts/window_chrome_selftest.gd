@@ -11,8 +11,9 @@ extends RefCounted
 ## Fix-State-Roundtrip, Drag/Resize-Simulation, Buttons im Titelband
 ## (Pin | Minimize | Close), Tooltip-Optik (Szenario 7), Drag-Clamp +
 ## Rechts-Snap (8), Pin/✕ end-to-end (9), Minimize-Collapse + Button-Anzahl
-## (10) und Tabelle-im-Rahmen (11). Szenario 6 (Asset-Pfad) entfiel in
-## v0.1.6.78 mit der Verallgemeinerung der Chrome (Asset-Pfad raus).
+## (10), Tabelle-im-Rahmen (11), acht-Richtungs-Resize (12) und der
+## SVG-Textur-Rahmen (13, v0.1.6.83). Szenario 6 (Asset-Pfad) entfiel
+## in v0.1.6.78 mit der Verallgemeinerung der Chrome.
 ## v0.1.6.54: Das Ende ist wieder OFFEN (Re-Open + Model-Reset) — im
 ## kombinierten Lauf mit RAGESPACE_RMB_SELFTEST braucht dessen Zeilen-Wartung
 ## ein sichtbares Panel (feed_snapshot fuettert nur bei Sichtbarkeit).
@@ -192,6 +193,101 @@ func run() -> int:
 		_chrome.set_panel_size(CHROME.MIN_SIZE.x, CHROME.MIN_SIZE.y)
 		await _chrome.get_tree().process_frame
 		errors += _check_table_inside(_panel, "Chrome: Tabelle im Rahmen (Min)")
+	# Szenario 12 (v0.1.6.79): Resize aus acht Richtungen (Submodul
+	# window_resize_handles.gd). (a) Pure Anker-Mathematik fuer alle acht
+	# Richtungen (Gegenstueck bleibt fest), (b) MIN/MAX- + Viewport-Clamps,
+	# (c) Pin sperrt alle acht Hitbereiche (Filter + Live-Block), (d)
+	# Minimize blendet alle aus / Restore aktiviert sie wieder, (e) Struktur:
+	# Hitbereiche UNTER dem Titelband (Buttons nie abgefangen), (f) Live-Pfad
+	# ueber das Modul-Signal (Anker-Startrect + feste Position).
+	var R12 := CHROME.RESIZE_HANDLES
+	var dirs12 := [R12.DIR_LEFT, R12.DIR_RIGHT, R12.DIR_TOP, R12.DIR_BOTTOM, R12.DIR_TOP_LEFT, R12.DIR_TOP_RIGHT, R12.DIR_BOTTOM_LEFT, R12.DIR_BOTTOM_RIGHT]
+	var start12 := Rect2(400.0, 300.0, 400.0, 300.0)
+	var vp12 := Vector2(2000.0, 2000.0)
+	for case12 in [["LEFT", R12.DIR_LEFT, Vector2(-80.0, 0.0), Rect2(320.0, 300.0, 480.0, 300.0)], ["RIGHT", R12.DIR_RIGHT, Vector2(80.0, 0.0), Rect2(400.0, 300.0, 480.0, 300.0)], ["TOP", R12.DIR_TOP, Vector2(0.0, -60.0), Rect2(400.0, 240.0, 400.0, 360.0)], ["BOTTOM", R12.DIR_BOTTOM, Vector2(0.0, 60.0), Rect2(400.0, 300.0, 400.0, 360.0)], ["TOP_LEFT", R12.DIR_TOP_LEFT, Vector2(-80.0, -60.0), Rect2(320.0, 240.0, 480.0, 360.0)], ["TOP_RIGHT", R12.DIR_TOP_RIGHT, Vector2(80.0, -60.0), Rect2(400.0, 240.0, 480.0, 360.0)], ["BOTTOM_LEFT", R12.DIR_BOTTOM_LEFT, Vector2(-80.0, 60.0), Rect2(320.0, 300.0, 480.0, 360.0)], ["BOTTOM_RIGHT", R12.DIR_BOTTOM_RIGHT, Vector2(80.0, 60.0), Rect2(400.0, 300.0, 480.0, 360.0)]]:
+		var got12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, case12[2], case12[1], vp12)
+		errors += _check(got12 == case12[3], "Chrome: Resize-Anker %s (Gegenstueck fest)" % case12[0])
+	# Clamps: MIN links/oben (Delta nach innen), MAX (raus), Viewport links @0 / rechts @vp.
+	var cl12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(350.0, 0.0), R12.DIR_LEFT, vp12)
+	errors += _check(cl12.size.x == CHROME.MIN_SIZE.x and cl12.end.x == 800.0, "Chrome: Resize MIN-Clamp (links)")
+	var ct12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(0.0, 350.0), R12.DIR_TOP, vp12)
+	errors += _check(ct12.size.y == CHROME.MIN_SIZE.y and ct12.end.y == 600.0, "Chrome: Resize MIN-Clamp (oben)")
+	var cx12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(2000.0, 2000.0), R12.DIR_BOTTOM_RIGHT, vp12)
+	errors += _check(cx12.size == CHROME.MAX_SIZE, "Chrome: Resize MAX-Clamp (BR)")
+	var vpc12 := Vector2(1000.0, 800.0)
+	var vl12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(-900.0, 0.0), R12.DIR_LEFT, vpc12)
+	errors += _check(vl12.position.x == 0.0 and vl12.end.x == 800.0, "Chrome: Resize Viewport-Clamp (links @0)")
+	var vr12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(2000.0, 0.0), R12.DIR_RIGHT, vpc12)
+	errors += _check(vr12.end.x == 1000.0, "Chrome: Resize Viewport-Clamp (rechts @vp)")
+	# Pin sperrt alle acht Hitbereiche (Filter) und blockiert den Live-Resize.
+	var size12 := Vector2(_chrome._panel_w, _chrome._panel_h)
+	_chrome._toggle_pin()
+	var locked12 := true
+	for dir12 in dirs12:
+		if _chrome._resize_handles.get_handle(dir12).mouse_filter != Control.MOUSE_FILTER_IGNORE:
+			locked12 = false
+	errors += _check(locked12 and _chrome._grip.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Chrome: Pin sperrt alle 8 Hitbereiche")
+	_simulate_handle(R12.DIR_BOTTOM_RIGHT, Vector2(50.0, 50.0), Vector2(60.0, 60.0))
+	errors += _check(Vector2(_chrome._panel_w, _chrome._panel_h) == size12, "Chrome: Pin blockiert Live-Resize")
+	_chrome._toggle_pin()
+	var freed12 := true
+	for dir12 in dirs12:
+		if _chrome._resize_handles.get_handle(dir12).mouse_filter != Control.MOUSE_FILTER_STOP:
+			freed12 = false
+	errors += _check(freed12, "Chrome: Unpin gibt alle 8 Hitbereiche frei")
+	# Minimize blendet alle Hitbereiche aus; Restore blendet sie wieder ein.
+	_chrome._toggle_minimize()
+	errors += _check(not _chrome._resize_handles.visible, "Chrome: Minimize blendet Hitbereiche aus")
+	_chrome._toggle_minimize()
+	errors += _check(_chrome._resize_handles.visible, "Chrome: Restore blendet Hitbereiche ein")
+	# Struktur: Hitbereiche unter dem Titelband => Buttons werden nie abgefangen.
+	var kids12: Array = _chrome.get_children()
+	errors += _check(kids12.find(_chrome._resize_handles) < kids12.find(_chrome._title_bar), "Chrome: Hitbereiche unter dem Titelband")
+	# Live-Pfad ueber das Modul-Signal: BOTTOM-Drag — Oberkante bleibt fest.
+	var rect12: Rect2 = _chrome._current_rect()
+	_simulate_handle(R12.DIR_BOTTOM, rect12.position + Vector2(rect12.size.x * 0.5, rect12.size.y), Vector2(0.0, 40.0))
+	errors += _check(_chrome._current_rect().position == rect12.position and _chrome._resize_start_rect == rect12, "Chrome: Live-Resize unten (Anker-Startrect)")
+
+	# Szenario 13 (v0.1.6.83): SVG-Textur-Rahmen (UI-Design-Grundlage
+	# Schritt 5) — 9-Slice-Layer (frame_skin/frame_min) + Hellpunkte,
+	# Minimiert-Umschaltung der Layer-Sichtbarkeit, UpperCase-Titel und
+	# die gezeichnete Pin-Klammerfassung (keine zusaetzliche Node, keine
+	# Input-Flaeche, resize-stabil um den Pin verankert).
+	# Synthetische Instanz wie Szenario 5 (unabhaengig vom Live-Panel).
+	var proc13 = CHROME.new()
+	_chrome.add_child(proc13)
+	proc13.setup("abc", 520.0, CHROME.BASE_H)
+	var skin13: NinePatchRect = proc13.get_node_or_null("frame_skin")
+	var min_skin13: NinePatchRect = proc13.get_node_or_null("frame_min")
+	var light_top13: Control = proc13.get_node_or_null("frame_edge_light_top")
+	var light_bottom13: Control = proc13.get_node_or_null("frame_edge_light_bottom")
+	var ramp13: Control = proc13.get_node_or_null("frame_ramp")
+	var patch_ok13: bool = skin13 != null and min_skin13 != null \
+		and light_top13 != null and light_bottom13 != null and ramp13 != null
+	if patch_ok13:
+		patch_ok13 = skin13.texture != null and min_skin13.texture != null \
+			and skin13.region_rect == TOKENS.FRAME_REGION \
+			and min_skin13.region_rect == TOKENS.MIN_REGION \
+			and skin13.patch_margin_left == TOKENS.FRAME_NINEPATCH_MARGIN \
+			and absf(skin13.offset_left + 48.0) < 0.01 \
+			and skin13.visible and not min_skin13.visible \
+			and light_top13.visible and light_bottom13.visible and ramp13.visible
+	errors += _check(patch_ok13, "Chrome13: 9-Slice-Layer (Textur, Regionen, Margen, 48-px-Bleed, Initial-Sichtbarkeit)")
+	errors += _check(ramp13 != null and absf(ramp13.offset_left - 64.0) < 0.01, "Chrome13: Rampe im Mittelsegment (x64..W-64)")
+	proc13._toggle_minimize()
+	var min_swap13: bool = not skin13.visible and min_skin13.visible \
+		and not light_top13.visible and not light_bottom13.visible and not ramp13.visible
+	proc13._toggle_minimize()
+	var restore_swap13: bool = skin13.visible and not min_skin13.visible \
+		and light_top13.visible and light_bottom13.visible and ramp13.visible
+	errors += _check(min_swap13 and restore_swap13, "Chrome13: Minimiert-Swap Skin <-> Band-Zeile (+ Rampe/Hellpunkte)")
+	var tb13 = proc13._title_bar
+	errors += _check(tb13.get_child_count() == 4 and tb13._pin_bracket_polys().size() == 2, "Chrome13: Pin-Klammer gezeichnet, keine zusaetzliche Node")
+	errors += _check(_pin_flank_ok(tb13), "Chrome13: Klammer flankt Pin (klar zum Min-Button)")
+	proc13.set_panel_size(700.0, 700.0)
+	errors += _check(tb13._pin_button.position.x > 500.0 and _pin_flank_ok(tb13), "Chrome13: Klammer resize-stabil um den Pin")
+	_chrome.remove_child(proc13)
+	proc13.free()
 
 	# WHY Re-Open + Model-Reset statt close_window() (v0.1.6.54): Szenario 9
 	# laesst das Panel bewusst zu — im Einzel-Lauf ist das gleichgueltig, im
@@ -251,6 +347,26 @@ func _buttons_inside_band(chrome) -> bool:
 	return true
 
 
+## Szenario 13: die Pin-Klammer-Polylinien flanken den Pin-Button (linke
+## Klammer links vom Pin, rechte rechts) und bleiben klar zum Minimize-
+## Button (reiner Geometriepfad, resize-unabhaengig).
+func _pin_flank_ok(tb) -> bool:
+	var polys: Array = tb._pin_bracket_polys()
+	if polys.size() != 2:
+		return false
+	var lmax := -1e9
+	var rmin := 1e9
+	var rmax := -1e9
+	for p in polys[0]:
+		lmax = maxf(lmax, p.x)
+	for p in polys[1]:
+		rmin = minf(rmin, p.x)
+		rmax = maxf(rmax, p.x)
+	var pin: Control = tb._pin_button
+	var mn: Control = tb._min_button
+	return lmax <= pin.position.x and rmin >= pin.position.x + pin.size.x and rmax < mn.position.x
+
+
 ## Szenario 7 (v0.1.6.21): Tooltip-Checks fuer die Schnellaktionen. (1)
 ## Helper-Konstanten = Design-Vertrag, (2) make_stylebox() erfuellt ihn
 ## (Flaeche #1d2c3a, 1-px-Rand #8ce4ff, Radius 2, Innenabstand 6), (3)
@@ -296,6 +412,18 @@ func _simulate_grip(delta: Vector2) -> void:
 	_chrome._on_grip_input(_mb(true))
 	var motion := InputEventMouseMotion.new()
 	motion.global_position = _chrome._grip.get_global_mouse_position() + delta
+	_chrome._input(motion)
+	_chrome._input(_mb(false))
+
+
+## Simuliert einen Resize ueber einen der acht Hitbereiche (v0.1.6.79): Press
+## via gui_input des Submoduls (Signalpfad -> Chrome), absolute Motion, Release.
+func _simulate_handle(direction: int, press: Vector2, delta: Vector2) -> void:
+	var mb := _mb(true)
+	mb.global_position = press
+	_chrome._resize_handles.get_handle(direction).gui_input.emit(mb)
+	var motion := InputEventMouseMotion.new()
+	motion.global_position = press + delta
 	_chrome._input(motion)
 	_chrome._input(_mb(false))
 

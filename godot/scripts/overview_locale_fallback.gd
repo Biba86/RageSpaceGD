@@ -13,7 +13,7 @@ static var _applied: Dictionary = {}
 
 const TABLES := {
 	"de": {
-		"overview.title": "Übersicht (O)",
+		"overview.title": "Übersicht",
 		"overview.tab_all": "Alle",
 		"overview.tab_combat": "Kampf",
 		"overview.tab_mining": "Bergbau",
@@ -68,7 +68,7 @@ const TABLES := {
 		"overview.bookmark_removed": "Bookmark entfernt: %s",
 	},
 	"en": {
-		"overview.title": "Overview (O)",
+		"overview.title": "Overview",
 		"overview.tab_all": "All",
 		"overview.tab_combat": "Combat",
 		"overview.tab_mining": "Mining",

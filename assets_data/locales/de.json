@@ -215,7 +215,7 @@
   "admin.health_uptime": "uptime:",
   "admin.health_ticks": "ticks:",
   "admin.health_clients": "clients:",
-  "overview.title": "Übersicht (O)",
+  "overview.title": "Übersicht",
   "overview.tab_all": "Alle",
   "overview.tab_combat": "Kampf",
   "overview.tab_mining": "Bergbau",

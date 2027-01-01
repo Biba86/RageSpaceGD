@@ -1,145 +1,158 @@
 extends RefCounted
-## Prozeduraler Fenster-Rahmen (UI-Design-Grundlage Schritt 2, v0.1.6.78:
-## aus overview_frame_builder.gd verallgemeinert — das Titel-Label owned
-## jetzt die window_chrome.gd, der Builder zeichnet nur noch das Band).
-## Historie: Prompt 6.11 Follow-up, v0.1.6.11; v0.1.6.22: ZIELENSENSOREN-
-## Look; v0.1.6.76: Neubau nach `godot/assets/ui/overview_frame.webp`.
+## Fenster-Rahmen als 9-Slice-Textur (UI-Design-Grundlage Schritt 5,
+## v0.1.6.83): ersetzt den prozeduralen StyleBox-Stack (Glow-Lagen,
+## Sheen-Ringe, Innenkanten, Eck-Akzente, Titelband-Panel) durch die
+## SVG-Assets `overview_frame_skin.svg` (640x700: Eck-Panzerung, Halo,
+## Titelband, flache Body-Fuellung, Bevel-Sheen-Ring) +
+## `overview_frame_edge_lights.svg` (120x4, oben/unten).
+## 9-Slice-Geometrie: NinePatch-Margen 112 px => Panzerung/Band-Enden/
+## Halo bleiben in den Fix-Zellen; nur die flache Mittelzone
+## (112..528 x 112..588) wird beim Resize gestreckt. Der Minimiert-
+## Zustand nutzt denselben Skin mit Region (48,48,544,54) (Frame-Basis +
+## Band = 54 px), nur horizontal gestreckt (Hoehe == Region-Hoehe).
 ##
-## 9-Slice-Pruefung (v0.1.6.76): das Referenz-WebP ist NICHT als
-## NinePatch-Textur tauglich — Titeltext, Pin/Close-Icons und das
-## Zeilenraster sind ins Bild eingebrannt und wuerden beim Strecken der
-## Mittelzone verzerren (Prompt-Auflage: keine verzerrten Ecken, kein
-## Strecken des ganzen Bildes). Der Rahmen wird deshalb prozedural im
-## Stil des Referenz-Bildes aufgebaut:
-##
-##   1. Aussenglow   — weicher Cyan-Halo ausserhalb der harten Kante
-##   2. Body-Panel   — dunkle Flaeche + 2-px-Aussenkante (#296f9c)
-##   3. Bevel-Sheen  — 6-px-halftransparentes Lichtband (#5796b7)
-##   4. Innenkante   — 1 px hell (#79b7d4, Referenz y=103/104)
-##   5. Eck-Akzente  — 45-Grad-Fase-Highlight + Eckwinkel-Aeste
-##   6. Titelband    — fest 44 px (skaliert NICHT mit der Fenster-Hoehe)
-##
-## Alle Farben/Geometrien stammen aus ui_tokens.gd (zentrale Tokens,
-## Pixel-Abtastung des Referenz-Bildes). Muster: locales.gd /
-## tooltip_style.gd (RefCounted + static funcs per preload, kein
-## `class_name`). Aufgerufen aus window_chrome.gd::setup.
+## Layer (Reihenfolge = Z-Ordnung): frame_skin, frame_min (initial
+## versteckt), frame_ramp (Fortsetzung der Band-Trenner-Rampe),
+## 2x Kanten-Hellpunkte. Alle Layer mouse_filter IGNORE; die Layer-
+## Namen sind Selbsttest-Vertrag (window_chrome_selftest.gd Szenario 13).
+## Muster: locales.gd / tooltip_style.gd (RefCounted + static funcs per
+## preload, kein `class_name`). Aufgerufen aus window_chrome.gd.
 
 const TOKENS := preload("res://scripts/ui_tokens.gd")
 
-
-## Baut den prozeduralen Rahmen als Kinder von panel_box (Reihenfolge =
-## Z-Reihenfolge: Glow, Body, Sheen, Innenkante, Ecken, Titelband) und
-## gibt das Body-Panel zurueck (Full-Rect, mouse_filter IGNORE).
-static func build(panel_box: Control) -> Control:
-	var glow := _layer(panel_box)
-	var glow_sb := StyleBoxFlat.new()
-	glow_sb.bg_color = Color(TOKENS.FRAME_GLOW, 0.04)
-	glow_sb.border_color = Color(TOKENS.FRAME_GLOW, 0.07)
-	glow_sb.set_border_width_all(int(TOKENS.GLOW_W))
-	glow_sb.set_corner_radius_all(int(TOKENS.FRAME_RADIUS) + 3)
-	glow.add_theme_stylebox_override("panel", glow_sb)
-	glow.offset_left = -TOKENS.GLOW_W
-	glow.offset_top = -TOKENS.GLOW_W
-	glow.offset_right = TOKENS.GLOW_W
-	glow.offset_bottom = TOKENS.GLOW_W
-	var body := _layer(panel_box)
-	var body_sb := StyleBoxFlat.new()
-	body_sb.bg_color = TOKENS.BG_CONTENT
-	body_sb.border_color = TOKENS.FRAME_OUTER_LINE
-	body_sb.set_border_width_all(int(TOKENS.BORDER_OUTER_W))
-	body_sb.set_corner_radius_all(int(TOKENS.FRAME_RADIUS))
-	body.add_theme_stylebox_override("panel", body_sb)
-	var sheen := _layer(panel_box)
-	_inset(sheen, TOKENS.BORDER_OUTER_W)
-	var sheen_sb := StyleBoxFlat.new()
-	sheen_sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	sheen_sb.border_color = Color(TOKENS.FRAME_SHEEN, 0.16)
-	sheen_sb.set_border_width_all(int(TOKENS.BORDER_SHEEN_W))
-	sheen_sb.set_corner_radius_all(int(TOKENS.FRAME_RADIUS))
-	sheen.add_theme_stylebox_override("panel", sheen_sb)
-	var inner := _layer(panel_box)
-	_inset(inner, TOKENS.BORDER_OUTER_W + TOKENS.BORDER_SHEEN_W)
-	var inner_sb := StyleBoxFlat.new()
-	inner_sb.bg_color = Color(0.0, 0.0, 0.0, 0.0)
-	inner_sb.border_color = Color(TOKENS.FRAME_INNER_LINE, 0.55)
-	inner_sb.set_border_width_all(int(TOKENS.BORDER_INNER_W))
-	inner_sb.set_corner_radius_all(int(TOKENS.FRAME_RADIUS))
-	inner.add_theme_stylebox_override("panel", inner_sb)
-	var corners := Control.new()
-	corners.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel_box.add_child(corners)
-	corners.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	corners.draw.connect(_draw_corner_accents.bind(corners))
-	_build_title_band(panel_box)
-	return body
-
-## Full-Rect-Layer-Kind: add_child VOR den Offsets (Node-zuerst-Regel),
-## mouse_filter IGNORE (der Rahmen faengt keinen Input).
-static func _layer(panel_box: Control) -> Panel:
-	var p := Panel.new()
-	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel_box.add_child(p)
-	p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return p
+## SVG-Body-Versatz (Body-Rect startet bei (48,48) auf der 640x700-Flaeche):
+## frame_skin ragt so weit ausserhalb der Fenster-Rect, dass Halo/Corner-
+## Bloom (Bleed) vollstaendig sichtbar bleiben.
+const BLEED := 48.0
 
 
-## Insets ein Full-Rect-Layer auf allen Seiten um `w` px.
-static func _inset(layer: Control, w: float) -> void:
-	layer.offset_left += w
-	layer.offset_top += w
-	layer.offset_right -= w
-	layer.offset_bottom -= w
+## Aufbau: haengt die Rahmen-Layer als Kinder von panel_box ein.
+## set_minimized: Skin <-> Band-Zeile tauschen; Rampe + Hellpunkte nur im
+## Normalzustand sichtbar (clip_contents ist ueberall aus => ohne
+## explizites Verstecken ragten sie ueber die 54-px-Zeile hinaus).
+static func build(panel_box: Control) -> void:
+	_build_skin(panel_box)
+	_build_min_skin(panel_box)
+	_build_band_ramp(panel_box)
+	_build_edge_lights(panel_box)
 
 
-## Eck-Akzente nach Referenz: je Ecke eine 45-Grad-Fase (helles
-## Highlight, Referenz-Diagonalscan i=42) + zwei Eckwinkel-Aeste
-## (CORNER_EDGE) entlang beider Kanten hinter der Fase.
-static func _draw_corner_accents(layer: Control) -> void:
-	var s := layer.size
-	var inset := TOKENS.BORDER_OUTER_W + TOKENS.BORDER_INNER_W + 2.0
-	var arm_from := TOKENS.CORNER_CHAMFER + 4.0
-	var arm_to := arm_from + TOKENS.CORNER_ARM
-	for corner in [[0, 0], [1, 0], [0, 1], [1, 1]]:
-		var sx: int = corner[0]
-		var sy: int = corner[1]
-		var ox := s.x if sx == 1 else 0.0
-		var oy := s.y if sy == 1 else 0.0
-		var dx := -1.0 if sx == 1 else 1.0
-		var dy := -1.0 if sy == 1 else 1.0
-		layer.draw_line(
-			Vector2(ox + dx * TOKENS.CORNER_CHAMFER, oy),
-			Vector2(ox, oy + dy * TOKENS.CORNER_CHAMFER),
-			TOKENS.CHAMFER_HI, 2.0
-		)
-		layer.draw_line(
-			Vector2(ox + dx * arm_from, oy + dy * inset),
-			Vector2(ox + dx * arm_to, oy + dy * inset),
-			TOKENS.CORNER_EDGE, 2.0
-		)
-		layer.draw_line(
-			Vector2(ox + dx * inset, oy + dy * arm_from),
-			Vector2(ox + dx * inset, oy + dy * arm_to),
-			TOKENS.CORNER_EDGE, 2.0
-		)
+## Normalzustand: voller Skin, 48 px ausserhalb der Fenster-Rect,
+## NinePatch-Margen 112 (Panzerung + Band-Enden bleiben fix).
+static func _build_skin(panel_box: Control) -> void:
+	var skin := _make_ninepatch("frame_skin", TOKENS.FRAME_TEXTURE)
+	if skin == null:
+		return
+	skin.region_rect = TOKENS.FRAME_REGION
+	skin.patch_margin_left = TOKENS.FRAME_NINEPATCH_MARGIN
+	skin.patch_margin_right = TOKENS.FRAME_NINEPATCH_MARGIN
+	skin.patch_margin_top = TOKENS.FRAME_NINEPATCH_MARGIN
+	skin.patch_margin_bottom = TOKENS.FRAME_NINEPATCH_MARGIN
+	panel_box.add_child(skin)
+	skin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	skin.offset_left = -BLEED
+	skin.offset_top = -BLEED
+	skin.offset_right = BLEED
+	skin.offset_bottom = BLEED
 
 
-## Titelband: fest 44 px hoch (oben, volle Breite), EIGENES Kind von
-## panel_box (nicht im Content) — die Chrome legt ihre Drag-Leiste
-## darueber (MOUSE_FILTER_STOP), das Band selbst ignoriert die Maus.
-## Flaeche BG_TITLE (Referenz TITEL-PROFIL), untere Kante 1 px dunkle
-## Aussenkanten-Trennung. Das Titel-Label lebt seit v0.1.6.78 in der
-## window_chrome.gd (der Titel ist je Fenster setzt — hier bleibt der
-## Builder frei von Locale-Abhaengigkeit).
-static func _build_title_band(panel_box: Control) -> void:
-	var band := Panel.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = TOKENS.BG_TITLE
-	sb.border_color = TOKENS.FRAME_OUTER_LINE
-	sb.border_width_bottom = 1
-	sb.corner_radius_top_left = int(TOKENS.FRAME_RADIUS)
-	sb.corner_radius_top_right = int(TOKENS.FRAME_RADIUS)
-	band.add_theme_stylebox_override("panel", sb)
-	band.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel_box.add_child(band)
-	band.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	band.offset_bottom = TOKENS.BAND_H
+## Minimiert-Zustand: 54-px-Band-Zeile aus derselben Textur (Region
+## (48,48,544,54): Frame-Basis + Titelband). Margin 64 (Panzerung) nur
+## horizontal — Hoehe == Region-Hoehe => Vertikal identitaet. Initial
+## versteckt (build() laeuft im Normalzustand).
+static func _build_min_skin(panel_box: Control) -> void:
+	var min_skin := _make_ninepatch("frame_min", TOKENS.FRAME_TEXTURE)
+	if min_skin == null:
+		return
+	min_skin.region_rect = TOKENS.MIN_REGION
+	min_skin.patch_margin_left = TOKENS.MIN_NINEPATCH_MARGIN
+	min_skin.patch_margin_right = TOKENS.MIN_NINEPATCH_MARGIN
+	panel_box.add_child(min_skin)
+	min_skin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	min_skin.visible = false
+
+
+## Rampe unter dem Band-Trenner: setzt die SVG-Linien (y102/104 =>
+## Fenster-y 54..58) fort. Limitiert auf das Mittelsegment x64..W-64 —
+## die Eck-Panzerungs-Arme (64 px breit, bis Fenster-y 64) bleiben frei.
+static func _build_band_ramp(panel_box: Control) -> void:
+	var ramp := Control.new()
+	ramp.name = "frame_ramp"
+	ramp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel_box.add_child(ramp)
+	ramp.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	ramp.offset_left = float(TOKENS.MIN_NINEPATCH_MARGIN)
+	ramp.offset_right = -float(TOKENS.MIN_NINEPATCH_MARGIN)
+	ramp.offset_top = TOKENS.BAND_TOP + TOKENS.BAND_H
+	ramp.offset_bottom = TOKENS.BAND_TOP + TOKENS.BAND_H + 4.0
+	ramp.draw.connect(_draw_band_ramp.bind(ramp))
+
+
+static func _draw_band_ramp(ramp: Control) -> void:
+	var s := ramp.size
+	ramp.draw_rect(Rect2(0.0, 0.0, s.x, 2.0), TOKENS.BAND_RAMP_TOP)
+	ramp.draw_rect(Rect2(0.0, 2.0, s.x, 2.0), TOKENS.BAND_RAMP_BOTTOM)
+
+
+## Kanten-Hellpunkte (120x4): oben + unten, horizontal zentriert, ~4 px
+## ausserhalb der Fenster-Kante. Punkt-Anker (0.5/0.0 bzw. 0.5/1.0) +
+## Offsets => folgen jeder Groessenderung ohne Layout-Code.
+static func _build_edge_lights(panel_box: Control) -> void:
+	var tex: Texture2D = _load(TOKENS.EDGE_LIGHTS_TEXTURE)
+	if tex == null:
+		return
+	for top_side in [true, false]:
+		var light := TextureRect.new()
+		light.name = "frame_edge_light_top" if top_side else "frame_edge_light_bottom"
+		light.texture = tex
+		light.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel_box.add_child(light)
+		light.anchor_left = 0.5
+		light.anchor_right = 0.5
+		light.anchor_top = 0.0 if top_side else 1.0
+		light.anchor_bottom = 0.0 if top_side else 1.0
+		light.offset_left = -float(tex.get_width()) * 0.5
+		light.offset_right = float(tex.get_width()) * 0.5
+		if top_side:
+			light.offset_top = -4.0
+			light.offset_bottom = 0.0
+		else:
+			light.offset_top = 0.0
+			light.offset_bottom = 4.0
+## Minimiert-Umschaltung (Chrome: _toggle_minimize): Skin <-> Band-Zeile;
+## Rampe + Hellpunkte nur im Normalzustand sichtbar.
+static func set_minimized(panel_box: Control, minimized: bool) -> void:
+	var skin := panel_box.get_node_or_null("frame_skin") as Control
+	if skin != null:
+		skin.visible = not minimized
+	var min_skin := panel_box.get_node_or_null("frame_min") as Control
+	if min_skin != null:
+		min_skin.visible = minimized
+	for aux_name in ["frame_ramp", "frame_edge_light_top", "frame_edge_light_bottom"]:
+		var aux := panel_box.get_node_or_null(aux_name) as Control
+		if aux != null:
+			aux.visible = not minimized
+
+
+## NinePatchRect mit geladener Textur (Name + mouse_filter IGNORE);
+## null bei fehlendem Import (siehe _load) — der Rahmen faellt dann
+## unsichtbar aus, der Rest der UI bleibt funktionsfaehig.
+static func _make_ninepatch(layer_name: String, texture_path: String) -> NinePatchRect:
+	var tex: Texture2D = _load(texture_path)
+	if tex == null:
+		return null
+	var patch := NinePatchRect.new()
+	patch.name = layer_name
+	patch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	patch.texture = tex
+	patch.draw_center = true
+	return patch
+
+
+## ResourceLoader mit Diagnose (6.6e-Muster): die SVGs muessen einmal per
+## `godot --headless --path godot --import` importiert worden sein.
+static func _load(path: String) -> Texture2D:
+	var tex: Texture2D = ResourceLoader.load(path)
+	if tex == null:
+		push_warning("RageSpace: Textur-Import fehlt (%s) — `godot --headless --path godot --import` ausfuehren." % path)
+	return tex

@@ -1,18 +1,20 @@
 extends Control
-## Generische Fenster-Chrome (UI-Design-Grundlage Schritt 2, v0.1.6.78) —
+## Generische Fenster-Chrome (UI-Design-Grundlage Schritt 2, v0.1.6.79) —
 ## wiederverwendbare Komponente fuer Ingame-Fenster (erster Konsument:
 ## overview_panel.gd, naechster Kandidat: fitting_window.gd): prozeduraler
 ## Rahmen (game_frame_builder.gd), 44-px-Titelband mit Titel-Label + den drei
 ## Referenz-Fenster-Buttons Pin | Minimize | Close (Submodul title_bar.gd;
 ## Minimize klappt das Fenster auf das Titelband zusammen — v0.1.6.77-Verhalten),
-## Drag-Leiste, Resize-Grip, Content-Container, Default-Platzierung (rechts
-## 1 % / oben 10 %), Pin-Fix-State (Viewport-%, session-weit) und
-## Fokus/Z-Reihenfolge (bring_to_front).
+## Drag-Leiste, acht Resize-Hitbereiche an Kanten + Ecken (Submodul
+## window_resize_handles.gd; Griff unten rechts = sichtbare Orientierung),
+## Content-Container, Default-Platzierung (rechts 1 % / oben 10 %), Pin-Fix-
+## State (Viewport-%, session-weit) und Fokus/Z-Reihenfolge (bring_to_front).
 ##
 ## Nutzung: new() -> add_child() -> setup(title, width, height); der Konsument
 ## fuellt `content` und verbindet `close_requested`. Drag/Resize-Motion laeuft
 ## in _input() (Node-Ebene); Drag wird gegen den Viewport geclampt und rastet
-## am rechten Rand ein (EDGE_SNAP_PX). Selbst-Test: window_chrome_selftest.gd.
+## am rechten Rand ein (EDGE_SNAP_PX); Resize haelt die gegenueberliegende
+## Kante/Ecke fest (MIN/MAX- + Viewport-Clamps). Selbst-Test: window_chrome_selftest.gd.
 ## Kein `class_name` (headless-freundlich, Muster wie overview_panel.gd).
 
 signal close_requested
@@ -24,6 +26,8 @@ const UI_THEME := preload("res://scripts/ui_theme_builder.gd")
 ## Titelband-Submodul: Label + die drei Referenz-Fenster-Buttons
 ## Pin | Minimize | Close (Platzierung + Glyphen; Zustand owns die Chrome).
 const TITLE_BAR := preload("res://scripts/title_bar.gd")
+## Resize-Hitbereich-Submodul (v0.1.6.79): acht Kanten-/Ecken-Flaechen + Cursors; Geometrie owns die Chrome.
+const RESIZE_HANDLES := preload("res://scripts/window_resize_handles.gd")
 
 const BAND_H := TOKENS.BAND_H
 const BASE_H := 640.0
@@ -44,6 +48,7 @@ const EDGE_SNAP_PX := 10.0
 var content: MarginContainer = null
 var _title_bar = null
 var _strip: Control
+var _resize_handles
 var _grip: Panel
 ## Live-Fenster-Groesse (auf MIN_SIZE/MAX_SIZE geclampt).
 var _panel_w := 500.0
@@ -57,8 +62,9 @@ var _minimized := false
 var _restore_h := BASE_H
 var _dragging := false
 var _resizing := false
+var _resize_dir := 0
 var _resize_start_mouse := Vector2.ZERO
-var _resize_start_size := Vector2.ZERO
+var _resize_start_rect := Rect2()
 ## Startgroesse der Default-Platzierung (setup()-Args).
 var _default_w := 500.0
 var _default_h := BASE_H
@@ -69,10 +75,10 @@ var _manual := false
 
 
 ## Einmalige Verdrahtung durch den Konsument: baut Rahmen, Content-Container,
-## Strip, Titelband-Submodul (Label + Buttons) und Grip und clampet die
-## Startgroesse. Reihenfolge: Strip VOR Titelband => die Buttons liegen ueber
-## der Drag-Leiste (der Klick geht nie unter; das Label ist IGNORE und laesst
-## Drag-Klicks durch zur Leiste).
+## Strip, Resize-Submodul, Titelband-Submodul (Label + Buttons) und clampet die
+## Startgroesse. Reihenfolge: Strip VOR Handles VOR Titelband => die Buttons
+## liegen ueber allen Hitflaechen (Klick geht nie unter); das Label ist IGNORE
+## und laesst Drag-Klicks durch zur Leiste.
 func setup(title: String, width: float, height: float) -> void:
 	_default_w = width
 	_default_h = height
@@ -84,8 +90,8 @@ func setup(title: String, width: float, height: float) -> void:
 	GAME_FRAME.build(self)
 	_build_content()
 	_build_strip()
+	_build_resize_handles()
 	_build_title_bar(title)
-	_build_grip()
 	set_panel_size(width, height)
 
 
@@ -253,17 +259,16 @@ func _on_viewport_resized() -> void:
 		_place_rect(_default_rect_for(vp))
 
 
-## Platziert Leiste, Titelband-Submodul und Grip: festes 44-px-Band, Buttons
-## rechtsbuendig (Pin | Minimize | Close — Positionen liefert title_bar.layout).
+## Platziert Leiste, Titelband-Submodul und die acht Resize-Hitbereiche:
+## festes 44-px-Band; Buttons/Handles via title_bar.layout/_resize_handles.layout.
 func _apply_child_layout() -> void:
 	_strip.position = Vector2.ZERO
 	_strip.size = Vector2(_panel_w, BAND_H)
 	_title_bar.layout(_panel_w)
-	_grip.position = Vector2(_panel_w - GRIP_SIZE, _panel_h - GRIP_SIZE)
-	_grip.size = Vector2(GRIP_SIZE, GRIP_SIZE)
+	_resize_handles.layout(_panel_w, _panel_h)
 
 # ---------------------------------------------------------------------------
-# Aufbau: Content, Drag-Leiste, Titelband-Submodul, Resize-Grip
+# Aufbau: Content, Drag-Leiste, Resize-Hitbereiche, Titelband-Submodul
 # ---------------------------------------------------------------------------
 
 ## Titelband-Submodul (title_bar.gd): Label + Fenster-Buttons Pin | Minimize |
@@ -299,25 +304,19 @@ func _build_strip() -> void:
 	add_child(_strip)
 
 
-func _build_grip() -> void:
-	_grip = Panel.new()
-	_grip.mouse_filter = Control.MOUSE_FILTER_STOP
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.5, 0.83, 1.0, 0.12)
-	sb.set_corner_radius_all(2)
-	_grip.add_theme_stylebox_override("panel", sb)
+## Acht Resize-Hitbereiche (v0.1.6.79): Submodul ZWISCHEN Strip und Titelband
+## einhaengen (Buttons bleiben darueber => nie abgefangen). Hover-Toene owns
+## das Submodul; nur der Press-Pfad des Griffs bleibt Chrome-Vertrag.
+func _build_resize_handles() -> void:
+	_resize_handles = RESIZE_HANDLES.new()
+	add_child(_resize_handles)
+	_resize_handles.setup()
+	_resize_handles.resize_requested.connect(_begin_resize)
+	_grip = _resize_handles.get_grip()
 	_grip.gui_input.connect(_on_grip_input)
-	_grip.mouse_entered.connect(_on_grip_hover.bind(true))
-	_grip.mouse_exited.connect(_on_grip_hover.bind(false))
-	add_child(_grip)
-
-
-func _on_grip_hover(entered: bool) -> void:
-	var sb: StyleBoxFlat = _grip.get_theme_stylebox("panel")
-	sb.bg_color = Color(0.5, 0.83, 1.0, 0.30) if entered else Color(0.5, 0.83, 1.0, 0.12)
 
 # ---------------------------------------------------------------------------
-# Input: Drag (Leiste) + Resize (Grip); Motion/Release faengt _input()
+# Input: Drag (Leiste) + Resize (acht Richtungen); Motion/Release faengt _input()
 # ---------------------------------------------------------------------------
 
 func _on_strip_input(event: InputEvent) -> void:
@@ -332,18 +331,52 @@ func _on_strip_input(event: InputEvent) -> void:
 
 
 func _on_grip_input(event: InputEvent) -> void:
-	if _pinned:
-		# Pin: Fenster verankert — Groesse darf nicht still vom Fix-State abweichen.
-		return
 	var mb := event as InputEventMouseButton
-	if mb == null or mb.button_index != MOUSE_BUTTON_LEFT:
-		return
-	if mb.pressed:
-		bring_to_front()
-		_resize_start_mouse = _grip.get_global_mouse_position()
-		_resize_start_size = Vector2(_panel_w, _panel_h)
-		_resizing = true
+	if mb != null and mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+		_begin_resize(RESIZE_HANDLES.DIR_BOTTOM_RIGHT, _grip.get_global_mouse_position())
 		accept_event()
+
+
+## Resize-Start fuer eine der acht Richtungen (v0.1.6.79): Anker-Switch wie
+## Drag + Startrect notieren; Pin/Minimize sperren (IGNORE bzw. ausgeblendet).
+func _begin_resize(direction: int, start_mouse: Vector2) -> void:
+	if _pinned or _minimized:
+		return
+	bring_to_front()
+	_float_panel_box()
+	_resize_dir = direction
+	_resize_start_rect = _current_rect()
+	_resize_start_mouse = start_mouse
+	_resizing = true
+
+
+## v0.1.6.79: Resize-Ziel fuer eine der acht Richtungen (pure Funktion): die
+## gegenueberliegende Kante/Ecke bleibt fest; Clamps wirken pro Achse.
+func _anchored_resize_rect(start_rect: Rect2, start_mouse: Vector2, mouse: Vector2, dir: int, vp: Vector2) -> Rect2:
+	var delta := mouse - start_mouse
+	var w := start_rect.size.x
+	var h := start_rect.size.y
+	if dir & RESIZE_HANDLES.DIR_LEFT:
+		w -= delta.x
+	elif dir & RESIZE_HANDLES.DIR_RIGHT:
+		w += delta.x
+	if dir & RESIZE_HANDLES.DIR_TOP:
+		h -= delta.y
+	elif dir & RESIZE_HANDLES.DIR_BOTTOM:
+		h += delta.y
+	w = clampf(w, MIN_SIZE.x, MAX_SIZE.x)
+	h = clampf(h, MIN_SIZE.y, MAX_SIZE.y)
+	# Viewport-Clamps pro Achse: fixe Kante bleibt fix, ruhende Achse unangetastet.
+	if vp.x > 0.0 and (dir & RESIZE_HANDLES.DIR_RIGHT) != 0: w = minf(w, vp.x - start_rect.position.x)
+	elif vp.x > 0.0 and (dir & RESIZE_HANDLES.DIR_LEFT) != 0: w = minf(w, start_rect.end.x)
+	if vp.y > 0.0 and (dir & RESIZE_HANDLES.DIR_BOTTOM) != 0: h = minf(h, vp.y - start_rect.position.y)
+	elif vp.y > 0.0 and (dir & RESIZE_HANDLES.DIR_TOP) != 0: h = minf(h, start_rect.end.y)
+	# Position erst NACH allen Groessen-Clamps ableiten (fixe Kante = Anker).
+	var x := start_rect.position.x
+	var y := start_rect.position.y
+	if dir & RESIZE_HANDLES.DIR_LEFT: x = start_rect.end.x - w
+	if dir & RESIZE_HANDLES.DIR_TOP: y = start_rect.end.y - h
+	return Rect2(x, y, w, h)
 
 
 ## Node-Ebenen-Fang: haelt Drag/Resize am Leben, wenn der Zeiger das Widget verlaesst.
@@ -358,14 +391,11 @@ func _input(event: InputEvent) -> void:
 			_move_panel_box_clamped(global_position + drag_motion.relative)
 			_manual = true
 			accept_event()
-	elif _resizing:
+	elif _resizing and event is InputEventMouseMotion:
 		var resize_motion := event as InputEventMouseMotion
-		if resize_motion != null:
-			var delta := resize_motion.global_position - _resize_start_mouse
-			var target := _clamp_resize_target(_resize_start_size + delta, global_position, _viewport_size())
-			set_panel_size(target.x, target.y)
-			_manual = true
-			accept_event()
+		_place_rect(_anchored_resize_rect(_resize_start_rect, _resize_start_mouse, resize_motion.global_position, _resize_dir, _viewport_size()))
+		_manual = true
+		accept_event()
 	var release := event as InputEventMouseButton
 	if release != null and release.button_index == MOUSE_BUTTON_LEFT and not release.pressed:
 		_dragging = false
@@ -386,31 +416,35 @@ func _toggle_pin() -> void:
 		_fixed_state = {}
 		_manual = true
 	_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE if _pinned else Control.MOUSE_FILTER_STOP
-	# Pin blockiert ab 6.11 auch den Resize (6.10: "Resize bleibt aktiv").
-	_grip.mouse_filter = Control.MOUSE_FILTER_IGNORE if _pinned else Control.MOUSE_FILTER_STOP
+	# Pin sperrt ab v0.1.6.79 ALLE acht Resize-Hitbereiche (Grip inbegriffen).
+	_resize_handles.set_enabled(not _pinned)
 	_title_bar.set_pinned(_pinned)
 	pin_toggled.emit(_pinned)
 
 
 ## Minimize (Referenz-Button 2/3, v0.1.6.77): klappt das Fenster auf das
-## 44-px-Titelband zusammen (Content + Grip ausgeblendet, Leiste bleibt
-## drag-faehig); der zweite Klick stellt die vorige Hoehe wieder her.
+## 44-px-Titelband zusammen (Content + Resize-Hitbereiche ausgeblendet,
+## Leiste bleibt drag-faehig); der zweite Klick stellt die Hoehe wieder her.
 ## Pin/Resize/Clamp und der Fix-State bleiben unveraendert (bestehendes
 ## Fensterhalten).
 func _toggle_minimize() -> void:
 	if _minimized:
 		_minimized = false
 		content.visible = true
-		_grip.visible = true
+		_resize_handles.visible = true
 		set_panel_size(_panel_w, _restore_h)
 	else:
 		_restore_h = _panel_h
 		_minimized = true
 		content.visible = false
-		_grip.visible = false
+		_resize_handles.visible = false
 		_panel_h = BAND_H
 		_apply_panel_box()
 		_apply_child_layout()
+	# v0.1.6.83: Skin <-> Minimiert-Band-Zeile (frame_skin/frame_min
+	# sichtbar); Rampe + Hellpunkte nur im Normalzustand (sie ragten sonst
+	# ueber die 54-px-Zeile hinaus — clip_contents ist ueberall aus).
+	GAME_FRAME.set_minimized(self, _minimized)
 
 
 ## Close: setzt Drag/Resize zurueck und emittiert das Signal (Konsument entscheidet).
