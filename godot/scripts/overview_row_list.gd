@@ -18,6 +18,9 @@ extends VBoxContainer
 
 const LOCALES := preload("res://scripts/locales.gd")
 const MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
+## v0.1.6.76 (UI-Design-Grundlage): zentrale Theme-Builder-Tokens fuer
+## die Zeilen-Zustaende (normal/hover/selected) + Kontextmenue-Optik.
+const UI_THEME_SCRIPT := preload("res://scripts/ui_theme_builder.gd")
 
 ## v0.1.6.16 (Prompt 6.6d): Die Zeilenliste teilt ihre Live-Breite der
 ## Panel-Kopfzeile mit (Spalten bleiben beim Fenster-Resize deckungsgleich).
@@ -105,6 +108,10 @@ var _row_nodes: Dictionary = {}
 ## Zeile, fuer die das Kontextmenue geoeffnet wurde.
 var _menu_row: Dictionary = {}
 var _popup: PopupMenu
+## v0.1.6.76: visuelle Zeilen-Zustaende — gehovert + ausgewaehlt; beide
+## fliessen in _restyle_rows() (Token-Styleboxes, kein modulate-Tint).
+var _style_hover := ""
+var _style_selected := ""
 
 
 ## Einmalige Verdrahtung durch das Panel (in dessen _build_ui).
@@ -170,11 +177,32 @@ func refresh() -> void:
 		_empty_label.visible = _model.visible_rows.is_empty()
 
 
-## Auswahl-Hervorhebung der Zeilen (ruft das Panel bei jeder Auswahl).
+## Auswahl-Hervorhebung der Zeilen (ruft das Panel bei jeder Auswahl) —
+## v0.1.6.76: Token-Stylebox je Zustand statt modulate-Tint.
 func style_selected(row_id: String) -> void:
+	_style_selected = row_id
+	_restyle_rows()
+
+
+## Visuelles Hover (mouse_entered/exited am Zeilen-Panel) — getrennt von
+## der Modell-Hover-Pause (_on_row_hover), damit der Style dem Pointer
+## folgt ohne die Re-Sort-Logik anzufassen.
+func _on_row_visual_hover(row_id: String, entering: bool) -> void:
+	_style_hover = row_id if entering else ""
+	_restyle_rows()
+
+
+## Setzt je Zeile die Stylebox des aktuellen Zustands: selected vor
+## hover, hover vor normal (Styleboxen sind cached geteilt).
+func _restyle_rows() -> void:
 	for node_id in _row_nodes:
 		var panel: Control = _row_nodes[node_id]["panel"]
-		panel.modulate = Color(0.55, 0.85, 1.0) if node_id == row_id else Color.WHITE
+		var kind := "normal"
+		if node_id == _style_selected:
+			kind = "selected"
+		elif node_id == _style_hover:
+			kind = "hover"
+		panel.add_theme_stylebox_override("panel", UI_THEME_SCRIPT.row_style(kind))
 
 
 ## Eine Zeile: Glyphe | Distanz | Name | Typ | Tempo. LMB waehlt,
@@ -187,6 +215,9 @@ func _make_row_nodes(row: Dictionary) -> Dictionary:
 	panel.gui_input.connect(_on_row_input.bind(row_id))
 	panel.mouse_entered.connect(_panel._on_row_hover.bind(row_id))
 	panel.mouse_exited.connect(_panel._on_row_hover.bind(""))
+	# v0.1.6.76: visueller Zeilen-Hover (Token-Stylebox).
+	panel.mouse_entered.connect(_on_row_visual_hover.bind(row_id, true))
+	panel.mouse_exited.connect(_on_row_visual_hover.bind(row_id, false))
 	var hbox := HBoxContainer.new()
 	hbox.add_theme_constant_override("separation", COL_SEP)
 	panel.add_child(hbox)
@@ -332,6 +363,8 @@ func _ensure_popup() -> void:
 	add_child(_popup)
 	_popup.id_pressed.connect(_on_menu_action)
 	_popup.popup_hide.connect(_on_menu_popup_hide)
+	# v0.1.6.76: Token-Optik (Popups erben das Control-Theme nicht).
+	UI_THEME_SCRIPT.style_popup(_popup)
 
 
 ## Das Popup ist weg (Klick ausserhalb / Auswahl / hide) — das Orbit-Gate

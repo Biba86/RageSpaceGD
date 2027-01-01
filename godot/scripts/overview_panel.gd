@@ -12,10 +12,10 @@ extends Control
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
-## Rahmen (v0.1.6.22): der SVG-Vektor-Rahmen ist verworfen; der Look kommt
-## vom prozeduralen Builder (overview_frame_builder.gd) im
-## ZIELENSENSOREN-Stil — dunkelblaue Fläche + 1-px-Akzentrand (#155382 @58 %
-## / #29c5ff, gespiegelt aus cockpit_hud.gd PANEL_FILL/ACCENT).
+## Rahmen (v0.1.6.22, v0.1.6.76): prozeduraler Builder
+## (overview_frame_builder.gd) im Look von overview_frame.webp —
+## 9-Slice des WebP ist verworfen (Title/Icons/Raster eingebrannt ⇒
+## Verzerrung; s. Builder-Kopf). Theme-Grundlage: ui_theme_builder.gd.
 ## Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
@@ -33,6 +33,9 @@ const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_ch
 const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_chrome_selftest.gd")
 const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
 const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
+## v0.1.6.76 (UI-Design-Grundlage): zentrale Tokens + Theme-Builder.
+const UI_TOKENS_SCRIPT := preload("res://scripts/ui_tokens.gd")
+const UI_THEME_SCRIPT := preload("res://scripts/ui_theme_builder.gd")
 
 ## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel wurde erfolgreich angefordert — main.gd
 ## reicht den Zeilen-Namen an das zentrierte Warp-HUD weiter (Zeile
@@ -233,8 +236,8 @@ func is_context_menu_open() -> bool:
 	return _model != null and _model.menu_open
 
 
-## Rahmen (v0.1.6.22): prozedural im ZIELENSENSOREN-Look (Fill + 1-px-
-## Akzentrand); der SVG-Asset-Pfad ist verworfen. mouse_filter IGNORE.
+## Rahmen (v0.1.6.76): prozedural im Look von overview_frame.webp (siehe
+## overview_frame_builder.gd — 9-Slice des Webp verworfen). mouse_filter IGNORE.
 func _build_frame() -> void:
 	_panel_box = Control.new()
 	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -250,22 +253,24 @@ func _build_frame() -> void:
 	_frame_bg = OVERVIEW_FRAME_BUILDER_SCRIPT.build(_panel_box)
 
 
-## Content: Titelzeile (nur Asset-Pfad), Tabs, Auswahl-Box, Kopfzeile,
-## Zeilenliste. Haengt als FULL_RECT-Kind an der zentrierten _panel_box
-## (Bugfix v0.1.6.9: bisher an der Fullscreen-Wurzel => Layout oben-links).
-## Insets: Asset-Pfad meidet den eingebrannten Titelbalken (im Crop bis
-## y~186 => ~100 px bei Panel-Hoehe 541); Prozedural: oben 52 px (44-px-
-## Band + 8 Puffer, fix).
+## Content (v0.1.6.76 Margen aus ui_tokens.gd): Tabs, Auswahl-Box,
+## Kopfzeile, Zeilenliste. Haengt als FULL_RECT-Kind an der zentrierten
+## _panel_box (Bugfix v0.1.6.9: bisher an der Fullscreen-Wurzel ⇒ Layout
+## oben-links). Oben = 44-px-Band + 8 Puffer (fix, an Chrome-Marge gebunden).
 func _build_ui() -> void:
+	# v0.1.6.76: gemeinsames Theme (cached) — Label-/Button-Zustaende +
+	# PanelContainer-Standard (Zeilen) kommen aus den zentralen Tokens.
+	var theme := UI_THEME_SCRIPT.build()
 	var content := MarginContainer.new()
+	content.theme = theme
 	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	# Godot 4: MarginContainerInsets laufen ueber Theme-Konstanten (wie in
 	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
 	# Oben = 44-px-Titelband + 8 px Puffer (fix).
-	content.add_theme_constant_override("margin_left", 14)
+	content.add_theme_constant_override("margin_left", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_SIDE))
 	content.add_theme_constant_override("margin_top", 52)
-	content.add_theme_constant_override("margin_right", 14)
-	content.add_theme_constant_override("margin_bottom", 12)
+	content.add_theme_constant_override("margin_right", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_SIDE))
+	content.add_theme_constant_override("margin_bottom", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_BOTTOM))
 	_panel_box.add_child(content)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
