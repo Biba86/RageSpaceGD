@@ -30,3 +30,6 @@ ragespace_world.db
 *.mp4
 *.webm
 *.exr
+Weltraum_Skybox_16K.exr
+*.exr
+.godot/
