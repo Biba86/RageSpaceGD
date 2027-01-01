@@ -1,104 +1,218 @@
 shader_type canvas_item;
 
-// Warp-Streaks (v0.1.6.71, Prompt warptunnel; v0.1.6.72 Recoupling):
-// radiale "Hyperraum"-Strichel vom Bildzentrum nach aussen — 4K-scharf
-// und transparent (alpha_cap), damit das Sonnensystem durchscheint.
-// v0.1.6.72 (Prompt eve_tunnel, Nutzer-Entscheidung 31.12.): das
-// blau-weisse Schema weicht Cyan-Indigo (Rampe wie warp_tunnel.gdshader);
-// der Layer BLEIBT als dezenter Kern-Screen-Layer zur 3D-Roehre — er
-// traegt Kern-Glow + Bildmitte, die Roehre die Tunnelwaende (MISCHUNG).
+// Warp-Streaks Layer-C-NEUBAU (v0.1.6.74, Prompt cinematic_plasma §2):
+// Echte perspektivische Lichtpartikel mit kontinuierlichen Bewegungsbahnen
+// — KEINE Winkelsonnenraster-Zellen mehr. Der 6.71/72-Hash layer_teilte
+// den Umfang in `floor((angle/TAU)*segments)` diskrete Zellen und hash-te
+// PRO ZELLE => sichtbare Barcode-/Kamm-Periodik (Nutzer-Befund). Diese
+// Fassung entfernt die Winkelperiodik STRUKTURELL: jede der ~48 Partikel
+// hat eine EINZARTIGE Hash-Winkel-Position (kein Gitter), eine eigene
+// Tiefe und ein eigenes Tempo, und zieht einen langen zusammenhaengenden
+// Schweif (Perspektive: nah = lang + heiß, fern = kurz + kuehl).
 //
-// 4K-Schaerfe: REIN ANALYTISCHES Muster (Hash + smoothstep-Fenster,
-// keine Bitmap-Textur) => aufloesungsunabhaengig — Dash-Kanten bleiben
-// bei 3840x2160 subpixel-scharf (200 Winkelsegmente ~ 68 px Breite bei
-// 4K, Dichte 9 Zyklen ueber die halbe Bildhoehe ~ 240 px pro Dash).
-// screen_tex sampelt mit filter_linear OHNE Mipmaps (v0.1.6.71.1, Prompt
-// warptunnel_timing): die Screen-Textur hat KEINE Mipmap-Kette —
-// filter_linear_mipmap liess den Treiber bei falschem LOD sampeln =>
-// blockige Mosaik-Flecken (Nutzer-Befund warpfx.webm). sharp_4k steuert
-// das harte (0.10) vs. weiche (0.26) smoothstep-Fenster fuer schwache
-// GPUs (Option warp_fx_4k_sharp).
+// Pflicht-Ergaenzungen (Nutzer-Freigabe 6.74 §2): lange zusammenhaengende
+// Streifen, unterschiedliche Tiefen/Geschwindigkeiten, helle cyan-weiße
+// Kerne, weiche laengliche Schweife, KEINE periodischen Unterbrechungen
+// (Tiefes-Wrap per Depth-Fade unsichtbar gemacht), kein Raster/Kamm,
+// keine erkennbare Winkelperiodik.
+//
+// Dieser Screen-Layer traegt ZUSAETZLICH das Energie-Portal (Layer D,
+// portal_intensity — offener Wirbel, Zentrum frei) und die Kern-Blitze
+// (Layer E: flash1 weiss-cyan Eintritt / flash2 weiss-violett Austritt).
+// alpha_cap deckelt das Cruise-Alpha (Sonnensystem durchscheint); der
+// Combined-Blitz gibt cap_eff auf 1.0 frei (6.71.1-Design). Blend:
+// canvas_item Standard (COLOR = vec4(col, alpha)) — der 3D-Rohr-Layer
+// (warp_tunnel.gdshader, blend_add) übernimmt die additative Wand.
+//
+// 4K-Schaerfe: rein ANALYTISCH (Hash + Distanz-Fenster, keine Bitmap).
+// Pixel-AB am Schweif/Kern aus `resolution` (kein fwidth — das war auf
+// CanvasItem unzuverlaessig); sharp_4k haertet das Kern-Fenster.
+// debug_seed: fixe Seeds fuer reproduzierbare Screenshots (Debug-Preview).
 
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
-
-// Huelle-Kurve 0..1 (warp_fx.gd::warp_fx_hull, pro Frame geglaettet).
 uniform float intensity : hint_range(0.0, 1.0) = 0.0;
 
-// Cruise-Deckel (Grafik-Option warp_fx_alpha_cap): Strichel-Alpha im
-// Cruise-Bereich wird darauf begrenzt — Sonnensystem-Sichtbarkeit.
-// Flash-Peaks duerfen darueber hinaus (Design-Entscheidung v0.1.6.71).
+// Cruise-Deckel (Grafik-Option warp_fx_alpha_cap): Streifen-Alpha im
+// Cruise-Bereich darauf begrenzt — Sonnensystem-Sichtbarkeit.
 uniform float alpha_cap : hint_range(0.0, 1.0) = 0.35;
 
-// 1.0 = harte Dash-Kanten (4K-scharf); 0.0 = weichere Filterung.
+// 1.0 = harte Kern-Kanten (4K-scharf); 0.0 = weichere Filterung.
 uniform float sharp_4k : hint_range(0.0, 1.0) = 1.0;
 
-// Viewport-Groesse in Pixeln (setzt warp_fx.gd bei Aenderung) —
-// aspect-korrigierte Radialkoordinaten halten den Tunnel auf jedem
-// Display kreisruend (1.0 = halbe Bildhoehe).
+// Viewport-Groesse in Pixeln (setzt warp_fx.gd) — aspect-korrigierte
+// Radialkoordinaten halten den Tunnel auf jedem Display kreisruend.
 uniform vec2 resolution = vec2(1920.0, 1080.0);
+
+// v0.1.6.74 Layer-Gewichte (warp_visual_weights.gd Mode A / Mode B
+// Timeline). portal/streak/flash1/flash2 + warp_phase speist warp_fx.gd
+// pro Frame (STREAK_WEIGHT_KEYS).
+uniform float portal_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform float streak_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform float flash1_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform float flash2_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform float warp_phase : hint_range(0.0, 1.0) = 0.0;
+// Fixe Seeds fuer reproduzierbare Screenshots (Debug-Preview §6); 0.0 =
+// natuerliche Hash-Seeds (TIME-getrieben).
+uniform float debug_seed = 0.0;
+
+// --- v0.1.6.74 Debug-Preview-Uniforms (additiv; Defaults = 6.74-Look) ---
+uniform float streak_count = 48.0;   // aktive Partikelanzahl (1..PARTICLES)
+uniform float streak_length = 1.0;   // Schweif-Längen-Skalierung
+uniform float streak_speed = 1.0;    // Bewegungs-Tempo-Multiplikator
+uniform float hdr_emission = 1.0;    // HDR-Kern-Helligkeit (C_CORE)
+uniform float debug_time = -1.0;     // >= 0: feste Animationszeit (Scrub/Step)
+
+// --- Perspektiv-Konstanten (Layer-C) ---
+const float DEPTH_SPAN = 6.0;   // Tiefen-Fenster (z 0..DEPTH_SPAN, zyklisch)
+const float Z_NEAR = 0.22;      // Naehere-Achse (vermeidet /0 am Nahesten)
+const float PROJ = 0.34;        // R*FOCAL — projected radius = PROJ/(z+Z_NEAR)
+const float TRAIL_SCREEN = 0.30; // Schweif-Laenge in Bild-Radius-Einheiten
+const float HALO_MAX = 0.22;    // Halo-Weite + Early-Out-Schwelle
+const int PARTICLES = 48;       // Ausgangswert (kein festes Limit, §2)
+
+// --- Farbring (EVE-Cyan-Indigo, wie warp_tunnel.gdshader) ---
+const vec3 C_CORE = vec3(0.82, 0.96, 1.00);  // cyan-weisser Kern (HDR)
+const vec3 C_CYAN = vec3(0.30, 0.86, 1.00);  // Cyan-Mittel
+const vec3 C_BLUE = vec3(0.16, 0.48, 1.00);  // Blau kuehler Schweif
+const vec3 C_VIOLET = vec3(0.44, 0.26, 0.95); // Violett (kaltes Schweif-Ende)
+const vec3 C_INDOGO = vec3(0.05, 0.07, 0.17); // Hintergrund-Schleier
 
 float hash11(float p) {
 	return fract(sin(p * 12.9898) * 43758.5453);
 }
 
-// Eine Strichel-Lage: Winkelsegmente, pro Segment ein Hash => Variety in
-// Dichte/Tempo/Helligkeit. Dashes fließen vom Zentrum nach aussen
-// (fract(radius*dichte - TIME*tempo)). window = harte Kantenbreite,
-// duty = Dash-Anteil des Zyklus (der Rest ist Luecke).
-float streak_layer(float radius, float angle, float segments, float density, float speed, float seed, float window, float duty) {
-	float seg = floor((angle / TAU) * segments);
-	float h1 = hash11(seg * 1.73 + seed);
-	float h2 = hash11(seg * 3.17 + seed + 17.0);
-	float dash = fract(radius * density - TIME * speed * (0.5 + h1));
-	float shape = smoothstep(0.0, window, dash) * (1.0 - smoothstep(duty, duty + window, dash));
-	return shape * (0.35 + 0.65 * h2);
+
+// Projektion: Bild-Radius aus Tiefe z (Perspektive). Nah (z->0) =>
+// grosser Radius (raus aus dem Bild), fern (z->DEPTH_SPAN) => near the core.
+float project_radius(float z) {
+	return PROJ / (z + Z_NEAR);
+}
+
+// Ein Partikel (Layer C): Rueckgabe vec4(rgb = Farbe*Distanzprofil,
+// a = Deckung). Radialer Schweif bei Winkel theta von rs_tail..rs_head,
+// runde Kopfkugel an rs_head. Guenstiger radialer Early-Out skips ferne
+// Pixel. KEINE Winkelsonnenraster-Zellen (§2): theta ist ein einzigartiger
+// Hash pro Partikel (kein Gitter => keine Barcode-/Kamm-Periodik).
+vec4 streak_particle(vec2 p, float r, int idx, float drive, float seed, float anim_t) {
+	float fi = float(idx);
+	float h_ang = hash11(fi * 1.17 + seed * 13.0 + 0.5);
+	float h_dep = hash11(fi * 2.31 + seed * 7.0 + 3.1);
+	float h_vel = hash11(fi * 3.71 + seed * 5.0 + 11.0);
+	float h_tem = hash11(fi * 5.13 + seed * 3.0 + 23.0);
+
+	float theta = h_ang * TAU;            // einzigartige Winkel-Position
+	float speed = 0.55 + 0.90 * h_vel;    // unterschiedliche Geschw. (§2)
+
+	// Kontinuierliche Bewegungsbahn: z laeuft von DEPTH_SPAN (fern) nach
+	// 0 (nah) und wrappt. drive = globaler Antrieb (Intensität).
+	float z = mod(h_dep * DEPTH_SPAN - anim_t * speed * (2.0 + 4.0 * drive) * streak_speed, DEPTH_SPAN);
+	float rs_head = project_radius(z);
+	float trail = TRAIL_SCREEN * (0.45 + 0.75 * h_vel) * (0.4 + 0.6 * drive) * streak_length;
+	float rs_tail = max(rs_head - trail, 0.0);
+
+	// Depth-Fade: am fernen Ende EINblenden, am nahen Ende AUSblenden =>
+	// der mod()-Wrap ist unsichtbar (keine periodischen Unterbrechungen).
+	float fade = (1.0 - smoothstep(DEPTH_SPAN * 0.72, DEPTH_SPAN, z)) * smoothstep(0.0, 0.55, z);
+
+	// Guenstiger Early-Out (kein Trig): Radius-Abstand vom Schweif-Segment.
+	float radial_off = max(0.0, max(r - rs_head, rs_tail - r));
+
+	vec4 result = vec4(0.0);
+	if (radial_off <= HALO_MAX) {
+		// Radial-Segment in Karteesia (Winkel theta): A = Schweif-ende,
+		// B = Kopf. Punkt-zu-Strecke-Distanz vom Pixel p.
+		float ct = cos(theta);
+		float st = sin(theta);
+		vec2 A = rs_tail * vec2(ct, st);
+		vec2 B = rs_head * vec2(ct, st);
+		vec2 ab = B - A;
+		float ab_len2 = max(dot(ab, ab), 0.0001);
+		float t = clamp(dot(p - A, ab) / ab_len2, 0.0, 1.0);
+		float dist = length(p - (A + t * ab));
+		float head_dist = length(p - B);
+
+		// Kern (cyan-weiss, HDR) + Halo (blau->violett nach Temperatur).
+		// Weiche Gauß-Falloffs => von Haus aus pixel-antialiased.
+		float core_w = mix(0.020, 0.011, sharp_4k);
+		float halo_w = mix(0.080, 0.058, sharp_4k);
+		float core = exp(-(dist * dist) / (core_w * core_w)) + exp(-(head_dist * head_dist) / (core_w * core_w * 2.5));
+		float halo = exp(-(dist * dist) / (halo_w * halo_w));
+
+		// Temperatur: heiss (cyan-weiss) nah/schnell, kuehl (violett) fern.
+		float temp = clamp(h_tem * 0.55 + (rs_head / 1.5) * 0.45, 0.0, 1.0);
+		vec3 halo_col = mix(C_VIOLET, mix(C_BLUE, C_CYAN, temp), temp);
+
+		vec3 pc = (C_CORE * core * 1.8 * hdr_emission + halo_col * halo * 0.85) * fade;
+		float contrib = clamp(core + halo * 0.7, 0.0, 1.0) * fade;
+		result = vec4(pc, contrib);
+	}
+	return result;
 }
 
 void fragment() {
-	// Aspect-korrigierte Radialkoordinaten (resolution-Uniform):
-	// 1.0 = halbe Bildhoehe => zirkulärer Tunnel auf jedem Display.
+	// Aspect-korrigierte Radialkoordinaten (1.0 = halbe Bildhoehe).
 	vec2 p = (SCREEN_UV - vec2(0.5)) * vec2(resolution.x / max(resolution.y, 1.0), 1.0);
-	float radius = length(p);
-	float angle = atan(p.y, p.x);
+	float r = length(p);
+	float seed = debug_seed;
+	float drive = clamp(intensity + streak_intensity, 0.0, 1.0);
+	// Debug-Preview: feste Animationszeit (debug_time >= 0), sonst TIME.
+	float anim_t = debug_time >= 0.0 ? debug_time : TIME;
 
-	// Zweilagig (Prompt: "Segment-Anzahl 96 -> ~200, ZWEITELAGERIG"):
-	// feine + grobe Strichel fuer Variety in Lange/Helligkeit.
-	float fine = streak_layer(radius, angle, 200.0, 9.0, 1.9, 0.0, mix(0.26, 0.10, sharp_4k), mix(0.55, 0.35, sharp_4k));
-	float coarse = streak_layer(radius, angle, 90.0, 4.0, 1.1, 41.0, mix(0.30, 0.16, sharp_4k), mix(0.60, 0.42, sharp_4k));
+	// Stationäre Layer (Streaks + Portal + Schleier) — werden von
+	// alpha_cap gedeckelt (Sonnensystem-Sichtbarkeit).
+	vec3 steady_col = vec3(0.0);
+	float steady_a = 0.0;
 
-	// Sichtkegel frei halten; zum Screen-Rand hin ausblenden.
-	float band = smoothstep(0.22, 0.55, radius);
-	float edge = 1.0 - smoothstep(0.95, 1.45, radius);
+	// --- Layer C: perspektivische Lichtpartikel (Streaks) ---
+	if (streak_intensity > 0.001) {
+		vec3 s_col = vec3(0.0);
+		float s_a = 0.0;
+		for (int i = 0; i < PARTICLES; i++) {
+			if (float(i) >= streak_count) {
+				break;
+			}
+			vec4 pc = streak_particle(p, r, i, drive, seed, anim_t);
+			s_col += pc.rgb;
+			s_a += pc.a;
+		}
+		steady_col += s_col * streak_intensity;
+		steady_a += s_a * streak_intensity;
+	}
 
-	// Kern-Glow am Bildzentrum — leuchtet NUR beim Blitz-Peak auf
-	// (Prompt: "Kern-Glow <= 0.5, nur beim Blitz"; Halo ~radius 0.11,
-	// halb so gross wie der Sichtkegel-Freihalt bei 0.22).
-	float flash = smoothstep(0.60, 0.95, intensity);
-	float glow = (1.0 - smoothstep(0.0, 0.22, radius)) * flash * 0.5;
+	// --- Layer D: Energie-Portal (offener Wirbel, Zentrum frei) ---
+	if (portal_intensity > 0.001) {
+		float ang = atan(p.y, p.x);
+		float swirl = sin(ang * 3.0 + anim_t * 2.2 - r * 9.0);
+		float ring = smoothstep(0.015, 0.09, r) * (1.0 - smoothstep(0.16, 0.34, r));
+		float p_shape = ring * (0.55 + 0.45 * swirl);
+		vec3 p_col = mix(vec3(0.10, 0.42, 1.0), vec3(0.42, 0.90, 1.0), 0.5 + 0.5 * swirl);
+		steady_col += p_col * p_shape * portal_intensity * 1.3;
+		steady_a += p_shape * portal_intensity * 0.85;
+	}
 
-	// Transparenz (Kern des Wunsches): Strichel-Alpha im Cruise-Bereich
-	// auf alpha_cap deckeln; cap_eff -> 1.0 beim Blitz, damit die
-	// Flash-Peaks (1.0/0.9, laut Huellekurve ungedeckelt) wirken duerfen.
-	float cap_eff = mix(alpha_cap, 1.0, flash);
-	float streaks = fine * 0.75 + coarse * 0.45;
-	float alpha = min(intensity * streaks, cap_eff) * band * edge;
+	// --- Hintergrund-Schleier (selectiv, statt Per-Partikel-Schwarz) ---
+	float veil_a = intensity * 0.10 * (1.0 - 0.5 * smoothstep(0.0, 1.0, r));
+	steady_col += C_INDOGO * veil_a;
+	steady_a += veil_a;
 
-	// Cyan-indigener radialer Gradient (v0.1.6.72 Nutzer-Recoupling —
-	// ersetzt das 6.71-blau-weisse Schema; Farbwerte aus der Roehren-
-	// Rampe in warp_tunnel.gdshader: Cyan-Wellensaum vec3(0.28,0.92,
-	// 1.0) im Kern — Kern-Blau 1.02 => am Blitz-Peak (x1.25) leicht
-	// ueber dem Glow-Threshold => dezenter Kern-Bloom; elektrisch-
-	// indigo Kueherton vec3(0.06,0.30,0.80) an der Aussenkante)
-	// + GANZ dezenter Anteil des Screen-Inhalts dahinter
-	// (Sonnensystem) als Farbstimmung. v0.1.6.71.1: Anteil 0.12 -> 0.05
-	// (Nutzer-Befund warpfx.webm) — der Anteil wird ZUSAETZLICH zum
-	// Alpha-Blend ueber den echten Hintergrund addiert; bei lila
-	// Skybox/Nebel ueberdeckte er das Blau-Weiss der Streaks. Kein
-	// `return` in fragment() (GDShader-Verbot) — intensity 0 => alpha 0
-	// ergibt sich aus min().
-	vec3 behind = texture(screen_tex, SCREEN_UV).rgb;
-	vec3 grad = mix(vec3(0.32, 0.90, 1.02), vec3(0.06, 0.30, 0.80), smoothstep(0.15, 1.05, radius));
-	vec3 col = grad * (0.9 + 0.35 * flash) + behind * 0.05;
+	// --- Layer E: Blitze (flash1 Eintritt cyan-weiss / flash2 Austritt
+	// violett-weiss) — OBENAUF (unbekappt, duerfen cap_eff ueber-
+	// schreiten; 6.71.1-Design). Leichte radiale Betonung. ---
+	float f1 = flash1_intensity;
+	float f2 = flash2_intensity;
+	float flash_focus = 0.75 + 0.25 * (1.0 - smoothstep(0.0, 1.1, r));
+	vec3 flash_col = (vec3(0.80, 0.95, 1.00) * f1 + vec3(0.86, 0.76, 1.00) * f2) * flash_focus;
+	float flash_a = (f1 + f2) * 0.92 * flash_focus;
 
-	COLOR = vec4(col, clamp(alpha + glow, 0.0, 1.0));
+	// Cap: alpha_cap deckelt das Cruise-Alpha (Sonnensystem durchscheint);
+	// der Combined-Blitz gibt cap_eff auf 1.0 frei (6.71.1-Design). Die
+	// Farben BLEIBEN voll — heisse Ueberlappungen darf der HDR-Frame-
+	// buffer (Glow-Schwelle > 1.2) bloom-en: das sind die gewuenschten
+	// hellen cyan-weissen Kerne (§2). Kein cap_ratio-Zurueckdimmen (das
+	// wuerde gesaettigte Bereiche quadratisch abdunkeln).
+	float cap_eff = mix(alpha_cap, 1.0, clamp(f1 + f2, 0.0, 1.0));
+	float steady_capped = min(steady_a, cap_eff);
+
+	vec3 col = steady_col + flash_col;
+	float alpha = clamp(steady_capped + flash_a, 0.0, 1.0);
+	COLOR = vec4(col, alpha);
 }

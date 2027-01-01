@@ -76,8 +76,8 @@ const DEFAULT_OPTIONS := {
 	# v0.1.6.71 (Prompt warptunnel): Warp-FX-Grafikoptionen — Live-Wirkung
 	# via Shader-Uniforms in warp_fx.gd::_process (naechster Frame, kein
 	# Effekt-Neustart); v0.1.6.72 (Prompt eve_tunnel): warp_fx_4k_sharp
-	# steuert zusaetzlich die FBM-Oktavenzahl der 3D-Warp-Röhre (true: 4,
-	# false: 2 — ruhigere GPU-Last). Persistenz laeuft wie bei allen
+	# steuert zusaetzlich die FBM-Oktavenzahl der 3D-Warp-Röhre (6.73
+	# §7: true = 5 cinematic, false = 2). Persistenz laeuft wie bei allen
 	# Optionen ueber load/save (DEFAULT_OPTIONS-Iteration). HINWEIS: die
 	# Datei liegt mit
 	# ~477 Z. ueber dem 450-Z.-Regelwert — dokumentierte Altlast-

@@ -1,0 +1,137 @@
+# Prompt v0.1.6.75 — Warp-Exit aus Server-Telemetrie (warp_exit_telemetry)
+
+## Kontext
+6.74 hat die Ursachen-Doku offen gelassen (Abschnitt 13 / "Offen"-Punkt 2):
+Die Warp-FX-Zeitsteuerung haengt an einer WANDBUHR. Seit 6.71.1 misst
+warp_fx.gd die Warpdauer selbst (t_frac = elapsed / gemessene Dauer,
+DEFAULT_TOTAL_WARP_S = 10.0 als Erst-Warp-Schaetzung) und bildet den
+Exit-Blitz ueber das Matrix-Fenster 0,75-0,825 auf diese Wanduhr-Zeit ab.
+Bei distanzabhaengig langer Warpdauer (Timed-Warp in AU/s) landet der
+visuelle Exit/Blitz aber weit NACH dem echten Dropout (Tempo faellt auf
+Sub-Warp) — der Tunnel laeuft weiter, obwohl das Schiff schon sub-warp ist.
+
+Server-Semantik (verifiziert, crates/ragespace_shared/src/warp.rs +
+warp_runtime/tick.rs): Der Warp-Plan endet mit
+v_dropout_mps = (max_subwarp_speed_mps * 0.5).min(MAX_WARP_DROPOUT_MPS).
+Beim Default-Fregattenprofil (Subwarp 250 m/s) ist das exakt 100 m/s —
+das Tempo FAELLT also niemals UNTER 100 m/s, es erreicht sie erst am
+Plan-Ende. Die Server-Konstante heisst MAX_WARP_DROPOUT_MPS = 100.0.
+
+## Ziel (Nutzer-Wunsch)
+Der visuelle Warp-Exit soll NUR feuern, wenn ECHTE Server-Telemetrie den
+Abfall von Warp-Tempo auf Sub-Warp BESTAETIGT — plus eine kurz
+konfigurierbare Verzoegerung. Der Tunnel bleibt während des Warps
+bestehen; GENAU EIN Exit-Blitz am tatsaechlichen Dropout; danach volles
+Reset.
+
+## m/s-Quelle (Datenfluss)
+Der Server berechnet speed_mps pro Tick; die Bridge sendet WarpTelemetry
+als Signal warp_telemetry_received(phase, speed_mps, remaining_m,
+progress) (~5 Hz + sofort bei jedem Phasenwechsel). main.gd reicht
+phase + speed_mps an die Exit-State-Machine; progress bleibt HUD-Daten-
+quelle. KEINE neue Wire-Feld noetig — Wire bleibt byte-identisch.
+
+## Auftrag (client-only)
+1. NEU godot/scripts/warp_exit_state_machine.gd — PURE State-Machine
+   (extends RefCounted, kein class_name, keine Knoten, KEINE Wanduhr:
+   alle Zeiten als now_s-Parameter => deterministisch headless-testbar):
+   - Zustaende: idle -> buildup -> cruise -> cooldown -> fadeout -> done
+     (oder aborted bei Stale-Timeout).
+   - Bestaetigung DUAL:
+     (a) Primaer-Pfad: Phasen dropout/done (Server-Autoritaet — der
+         Server sendet bei jedem Phasenwechsel SOFORT Telemetrie).
+     (b) Robustanz-Pfad: Tempo speed_mps <= EXIT_THRESHOLD_MPS
+         (100.0 m/s — spiegelt MAX_WARP_DROPOUT_MPS; keine
+         Wire-Verdrahtung: bei einer Server-Aenderung der Konstante
+         diesen Wert manuell nachziehen).
+   - Einwege-Latch was_fast (BEGRUENDUNG): bei Warp-Beginn ist das Tempo
+     erst ~0 — ein simpler "<= 100"-Vergleich wuerde den Exit sofort
+     falsch bestaetigen. Erst wenn das Schiff einmal ueber der Schwelle
+     war (ein echter Warp tut das in Millisekunden), darf ein Sample
+     UNTER der Schwelle den Dropout bestaetigen. Der Latch lost sich
+     bewusst NICHT wieder; zusammen mit dem Cooldown-Commitment
+     (bestaetigte Laeufe ignorieren weitere Feeds) ist der Tempo-Exit
+     EINWEG — Jitter um die Schwelle und spaete Pakete koennen einen
+     bestaetigten Exit nicht mehr zurueckpfeifen.
+   - Konfigurierbare Verzoegerung: EXIT_DELAY_S = 0.35 (Bestaetigung ->
+     Exit-Start) — einziger Ort der Definition, im Preview als
+     Rest-Verzoegerung angezeigt.
+   - Zeitbasis aus warp_visual_weights.gd ABGELEITET (keine zweite
+     Timeline, §8-Vertrag): CRUISE_T = FLASH1_FADE_END (0.28) und
+     FADE_GATE_T = FLASH2_ATTACK_START (0.735). Alle sieben Layer-
+     Gewichte + warp_fx_hull() sind bei beiden Werten IDENTISCH => der
+     Sprung ist visuell nahtlos.
+   - Rammen: buildup 2.0 s (Blitz 1 bei t_frac 0.175 => 1.25 s —
+     Abnahmekriterium 6.71.1 "Anstieg->Blitz in den ersten ~2 s" bleibt
+     erfuellt); fadeout = Blend 0.15 s (visuell No-op bei abgeleiteten
+     Gates) + Sequenz 1.4 s (Blitz-2-Fenster 0.735-0.90 bekommt ~0.87 s;
+     Referenzvideo ~0.76 s).
+   - Stale-Timeout 3.0 s fuer NICHT bestaetigte aktive Zustaende
+     (CancelWarpCommand sendet KEINE End-Telemetrie — Praezedenz
+     warp_hud.gd IDLE_TIMEOUT_S); bestaetigte Exits laufen zu Ende.
+   - consume_stop(): Einmal-Vertrag fuer die Glue (stop_effect() genau
+     einmal nach Exit-Sequenz ODER Stale-Abbruch); reset() fuer den
+     Disconnect-Pfad.
+2. warp_fx.gd: NEU external_timing (bool) — deaktiviert die 6.71.1-Wanduhr
+   in _process(); streak_progress wird zur einzigen t_frac-Autoritaet.
+   warp_fx_hull() bleibt die single FX-Intensitaets-Autoritaet.
+3. main.gd (bleibt Glue-only): _on_warp_telemetry speist die SM
+   (feed(phase, speed_mps, Time.get_ticks_msec()*0.001)) statt direkt
+   start_effect(); _process ruft _warp_exit_tick() (SM pro Frame takten —
+   feed() trifft nur ~5 Hz, die Rampen brauchen Frame-Genauigkeit);
+   _clear_ships ruft reset().
+4. NEU godot/scripts/warp_exit_preview.gd — Env-Gate
+   RAGESPACE_WARP_EXIT_PREVIEW=1: interaktive Abnahme der Exit-Logik OHNE
+   echten Warp; 4 simulierte Szenarien gegen DIESELBE SM (Tasten 1-4,
+   R = Neustart): (1) volle Fahrt bis done — GENAU EIN Exit; (2)
+   Telemetrie-Luecke + Direkt-Dropout (was_fast nie gesetzt — der
+   Phasen-Pfad ueberbrueckt); (3) Jitter um die Schwelle + 0.3-s-Luecke
+   (KEIN falscher Exit); (4) Abbruch (Telemetrie stoppt nach dem Cruise
+   => Stale-Timeout). Sim-Warp-Tempo 3 AU/s; keine eigene FX-Geometrie.
+5. NEU godot/scripts/warp_exit_selftest.gd — Env-Gate
+   RAGESPACE_WARP_EXIT_SELFTEST=1; 13 Pruef-Gruppen (SM-Grundvertraege,
+   Single-Exit, nahtlose Gates, Stale, zweiter Warp, Takeover, Reset,
+   externe Zeitbasis via warp_fx, Preview-Sim, Determinismus). Rand-Ticks
+   mit dokumentierter T_EPS-Marge (0.001 s): f64-Randfaelle wie
+   7.2+0.35-7.2 = 0.34999999999999964 < 0.35 duerfen den Selbsttest
+   nicht rot machen (Produktion bekommt Wanduhr-Frame-Ticks — dort egal).
+
+## Bewusst KEINE Aenderungen
+- Kein Wire/Server/Protokoll-Change (PROTOCOL_ID bleibt 9; Wire
+  byte-identisch) — crates/ unangetastet.
+- warp_fx_hull() unveraendert; warp_visual_weights.gd unveraendert (nur
+  PRELOAD-Verbrauch der Konstanten FLASH1_FADE_END/FLASH2_ATTACK_START).
+- Kein class_name, keine neuen .tscn-Nodepfade; main.gd bleibt Glue-only.
+
+## Verifikation (4-Takt)
+1. cargo fmt --all --check && cargo check --workspace && cargo clippy
+   --workspace --all-targets (0 Warnungen) && cargo test --workspace
+   (302/302 — keine Rust-Aenderung, leerlaufend gruen).
+2. cargo build --workspace && ./scripts/check_gdextension.sh
+   ("ERGEBNIS: ok" — .so unveraendert/aktuell).
+3. godot --headless --path godot --quit-after 300 -> 0 ERROR:/SCRIPT
+   ERROR: + RAGESPACE_WARP_EXIT_SELFTEST=1 -> "[WARP-EXIT-SELFTEST]
+   Fehler: 0".
+4. VERSION.md Top-Entry ## v0.1.6.75; ROADMAP-Notiz am Ende des 6.10-
+   Blocks; Prompt ins Archiv (docs/prompts/archive/).
+
+## Manuelle Abnahmepunkte (Fenster-Lauf)
+1. Timed-Warp (lang): Tunnel bleibt WAHREND des ganzen Warps bestehen;
+   GENAU EIN Exit-Blitz ~0.35 s NACH dem echten Dropout (HUD-Phase
+   dropout/done bzw. Tempo <= 100 m/s); danach komplettes Reset (keine
+   Rest-Layer, Vignette weg).
+2. Kurz-Warp: Anstieg -> Blitz 1 in den ersten ~2 s (buildup-Rampe).
+3. CancelWarpCommand (Ctrl+Space) im Cruise: kein Exit-Blitz; Effekt
+   stoppt ~3 s nach dem letzten Telemetrie-Paket (Stale-Timeout).
+4. Sofort-Warp erneut (~2 s nach dem ersten): frischer Buildup, kein
+   Zustandsmuell aus dem alten Lauf.
+5. RAGESPACE_WARP_EXIT_PREVIEW=1: Szenarien 1-4 verhalten sich wie
+   dokumentiert (Rest-Verzoegerung im Label sichtbar).
+
+## Restriktionen
+- warp_exit_state_machine.gd / warp_exit_preview.gd /
+  warp_exit_selftest.gd: je < 450 Z. Produktionscode.
+- Kein class_name; main.gd bleibt Glue-only (Preload + Verdrahtung),
+  die Logik lebt in der State-Machine.
+- Abschlussbericht: Zeilenbilanz, Testzahl, Gate-Exits; die manuellen
+  Abnahmepunkte als offene Pruefung ausweisen.

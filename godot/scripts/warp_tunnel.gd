@@ -1,9 +1,9 @@
 extends Node3D
 ## 3D-Warp-Röhre (v0.1.6.72, Prompt eve_tunnel): der EVE-Warp-Tunnel als
 ## echte 3D-Geometrie — offenes CylinderMesh (96 radiale Segmente, 64
-## Ringe, KEINE Caps — Nutzer-Vorgabe) mit prozeduralem Domain-
-## Warping-FBM-Shader (warp_tunnel.gdshader: EVE-Cyan-Indigo-HDR,
-## additiv, HDR-Spitzen nur beim Blitz).
+## Ringe, KEINE Caps — Nutzer-Vorgabe) mit prozeduralem Multi-
+## Layer-Shader (warp_tunnel.gdshader: Deep-Plasma-Feld + elektrische
+## Filamente, HDR-Spitzen via flash_intensity-Gewicht — v0.1.6.73).
 ##
 ## Architektur (Prompt): dieser Knoten ist der reine BUILDER/BETREUER —
 ## Mesh + Material + Uniforms. warp_fx.gd bleibt der Hüllen-/Options-
@@ -90,12 +90,33 @@ func build() -> void:
 ## Intensitaet ist DIESELBE geglättete Hüllenkurve wie die Screen-
 ## Streaks (Prompt: "KEINE neue Timing-Logik"); alpha_cap deckelt das
 ## Cruise-Alpha (Flash-Peaks: cap_eff -> 1.0 im Shader — 6.71.1-
-## Design), octaves = FBM-Oktavenzahl aus warp_fx_4k_sharp (true: 4,
-## false: 2 — Bestands-Option wiederverwendet, Prompt 6.72).
-func set_hull(intensity: float, alpha_cap: float, octaves: float = 4.0) -> void:
+## Design), octaves = FBM-Oktavenzahl aus warp_fx_4k_sharp (v0.1.6.73
+## §7: true = 5 cinematic, false = 2 performance).
+## v0.1.6.73 (Prompt cinematic_plasma, §8): weights = Dictionary der
+## visuellen Layer-Gewichte (plasma_intensity/filament_intensity/
+## flash_intensity — GEMEINSAME Zeitbasis t_frac via
+## warp_visual_weights.gd, KEINE eigenen Effekt-Timer); fehlende Keys
+## defaulten auf 0.0 (Rückwärtsverträglichkeit).
+func set_hull(intensity: float, alpha_cap: float, octaves: float = 4.0, weights: Dictionary = {}) -> void:
 	if _mat == null:
 		return
 	_mat.set_shader_parameter("intensity", intensity)
 	_mat.set_shader_parameter("alpha_cap", alpha_cap)
 	_mat.set_shader_parameter("octaves", octaves)
+	_mat.set_shader_parameter("plasma_intensity", float(weights.get("plasma_intensity", 0.0)))
+	_mat.set_shader_parameter("filament_intensity", float(weights.get("filament_intensity", 0.0)))
+	_mat.set_shader_parameter("flash_intensity", float(weights.get("flash_intensity", 0.0)))
 	visible = intensity >= HIDE_BELOW
+
+
+## v0.1.6.74 (Prompt cinematic_plasma, Debug-Preview): schreibt Tuning-/
+## Debug-Uniforms (plasma_density, plasma_flow, plasma_turbulence,
+## filament_density, filament_brightness, hdr_emission, debug_seed,
+## debug_time) in DAS Röhren-Material. Keys = Shader-Uniform-Namen. Nur
+## das Debug-Preview (RAGESPACE_WARP_DEBUG) ruft das auf — der reguläre
+## Spiel-Pfad nie (Uniform-Defaults bleiben dann im Spiel-Zustand).
+func set_debug_uniforms(values: Dictionary) -> void:
+	if _mat == null:
+		return
+	for key in values:
+		_mat.set_shader_parameter(key, values[key])

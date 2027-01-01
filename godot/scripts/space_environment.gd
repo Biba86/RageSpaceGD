@@ -21,10 +21,14 @@ extends WorldEnvironment
 ## Panorama-Textur.
 
 
-## Panorama-Pfad RELATIV zum Projektordner (godot/) - die Assets liegen in
+## Panorama-Pfade RELATIV zum Projektordner (godot/) - die Assets liegen in
 ## der Repo-Wurzel ausserhalb von res:// (gleiches Muster wie
-## server_launcher.gd mit "../target/...").
-const PANORAMA_REL := "../assets_data/environment/space_panorama.png"
+## server_launcher.gd mit "../target/..."). v0.1.6.73: 16K-EXR
+## (Weltraum_Skybox_16K.exr, 16384x8192, Float16-Equirectangular) ist
+## primaere Kulisse; das alte 8K-PNG bleibt Fallback-Stufe 2 (falls die
+## EXR fehlt/unlesbar ist), BG_COLOR bleibt die letzte Stufe.
+const PANORAMA_REL := "../Weltraum_Skybox_16K.exr"
+const PANORAMA_REL_FALLBACK := "../assets_data/environment/space_panorama.png"
 
 ## Helligkeits-Dimmung der Panorama-Kulisse. WHY: der 6.8h-Prompt sprach
 ## von "energy = 0.85" - Godot 4.8 kennt auf PanoramaSkyMaterial KEIN
@@ -115,12 +119,15 @@ func _ready() -> void:
 ## FileAccess.file_exists -> Image.load_from_file ->
 ## ImageTexture.create_from_image.
 func _load_panorama_texture() -> ImageTexture:
-	var abs_path := ProjectSettings.globalize_path("res://" + PANORAMA_REL)
-	if not FileAccess.file_exists(abs_path):
-		push_warning("RageSpace: Panorama-Datei '%s' fehlt — Hintergrund faellt auf BG_COLOR zurueck." % abs_path)
-		return null
-	var img := Image.load_from_file(abs_path)
-	if img == null or img.is_empty():
-		push_warning("RageSpace: Panorama-Datei '%s' unlesbar — Hintergrund faellt auf BG_COLOR zurueck." % abs_path)
-		return null
-	return ImageTexture.create_from_image(img)
+	# v0.1.6.73: Zwei-Stufen-Fallback (16K-EXR -> altes 8K-PNG).
+	for rel in [PANORAMA_REL, PANORAMA_REL_FALLBACK]:
+		var abs_path := ProjectSettings.globalize_path("res://" + rel)
+		if not FileAccess.file_exists(abs_path):
+			continue
+		var img := Image.load_from_file(abs_path)
+		if img == null or img.is_empty():
+			push_warning("RageSpace: Panorama-Datei '%s' unlesbar — naechste Stufe wird probiert." % abs_path)
+			continue
+		return ImageTexture.create_from_image(img)
+	push_warning("RageSpace: Keine Panorama-Datei gefunden — Hintergrund faellt auf BG_COLOR zurueck.")
+	return null

@@ -46,6 +46,25 @@ extends RefCounted
 ## hat die Nutzer-Kennzahlen 96/64 ohne Caps, die Sichtbarkeit folgt
 ## Huelle + Live-Option + stop_effect(); der neue Shader-Quelltext
 ## deklariert intensity/alpha_cap/octaves.
+## (14) 6.73-Uniforms (Prompt cinematic_plasma): beide Shader-
+## Quelltexte deklarieren die neuen Layer-Uniforms (Röhre:
+## plasma/filament/flash_intensity; Streak: portal/streak/
+## flash1/flash2_intensity + warp_phase).
+## (15) Gewichte-Vertrag (warp_visual_weights.gd): all_weights()
+## liefert genau die 7 Uniform-Keys, alle Werte endlich in 0..1
+## über die ganze Timeline.
+## (16) Blitz-Peaks INSIDE der Section-8-Matrix-Fenster (Timeline-
+## Scan: Argmax in 0.175-0.21 bzw. 0.75-0.825, Hoehe ~1; 0
+## ausserhalb der Blitz-Fenster).
+## (17) Layer-Fenster + Monotonie: Portal-Aufbau 0-0.10 + Exit-Echo
+## ~0.25 bei 0.87; Plasma/Filamente/Streaks voll in der Cruise;
+## Filamente monoton abklingend.
+## (18) t_frac ausserhalb (0,1) => alle Gewichte exakt 0.
+## (19) Integration: _process() speist die Gewichte in BEIDE
+## Shader-Materials auf gemeinsamer Zeitbasis (§8).
+## (20) Option AUS tötet ALLE 6.73-Layer (verborgen + Gewichte 0 —
+## Prompt-Pflicht).
+## (21) Oktaven-Schalter: warp_fx_4k_sharp true => 5, false => 2.
 ##
 ## Kein `class_name` (headless-freundlich).
 
@@ -56,6 +75,13 @@ extends RefCounted
 ## wie der CONTROLS-Zugriff in controls_menu.gd.
 const WARP_FX := preload("res://scripts/warp_fx.gd")
 const CONTROLS := preload("res://scripts/controls_config.gd")
+## v0.1.6.73 (Prompt cinematic_plasma): die PUREn visuellen Layer-
+## Gewichte — zyklfreier Preload (warp_visual_weights.gd hat KEINE
+## Preloads; Checks (15)-(18)).
+const VISUAL_WEIGHTS := preload("res://scripts/warp_visual_weights.gd")
+## v0.1.6.74 (Prompt cinematic_plasma): Debug-Preview (Env-Gate
+## RAGESPACE_WARP_DEBUG) — Check (23) instantiiert sie headless.
+const WARP_DEBUG_PREVIEW := preload("res://scripts/warp_debug_preview.gd")
 
 ## Die getestete Warp-HUD-Instanz (via setup()).
 var _hud = null
@@ -243,10 +269,161 @@ func run() -> int:
 	if tunnel_file != null:
 		tunnel_src = tunnel_file.get_as_text()
 	errors += _check(tunnel_src.contains("uniform float intensity") and tunnel_src.contains("uniform float alpha_cap") and tunnel_src.contains("uniform float octaves"), "TUNNEL: Shader deklariert intensity/alpha_cap/octaves")
+	# (14) 6.73-Uniforms (Prompt cinematic_plasma): beide Shader
+	# deklarieren ihre neuen Layer-Uniforms (Textcheck wie (11)/(13) —
+	# shader_src/tunnel_src sind oben schon geladen).
+	errors += _check(
+			tunnel_src.contains("uniform float plasma_intensity")
+			and tunnel_src.contains("uniform float filament_intensity")
+			and tunnel_src.contains("uniform float flash_intensity"),
+			"PLASMA: Röhren-Shader deklariert plasma/filament/flash_intensity")
+	errors += _check(
+			shader_src.contains("uniform float portal_intensity")
+			and shader_src.contains("uniform float streak_intensity")
+			and shader_src.contains("uniform float flash1_intensity")
+			and shader_src.contains("uniform float flash2_intensity")
+			and shader_src.contains("uniform float warp_phase"),
+			"PLASMA: Streak-Shader deklariert portal/streak/flash1/flash2/warp_phase")
+	# (15) Gewichte-Vertrag (warp_visual_weights.gd): all_weights()
+	# liefert GENAU die 7 Shader-Uniform-Keys; alle Werte endlich und
+	# in 0..1 — über die ganze Timeline (0..1 in 0.05-Schritten).
+	var w_contract_ok := true
+	var w_keys_ok := true
+	for wt in range(0, 21):
+		var w: Dictionary = VISUAL_WEIGHTS.all_weights(wt * 0.05)
+		w_keys_ok = w_keys_ok and w.size() == 7
+		for wkey in w:
+			var wv: float = w[wkey]
+			w_contract_ok = w_contract_ok and is_finite(wv) and wv >= 0.0 and wv <= 1.0
+	errors += _check(w_keys_ok, "WEIGHTS: all_weights() hat genau 7 Uniform-Keys")
+	errors += _check(w_contract_ok, "WEIGHTS: alle Gewichte endlich und in 0..1 (ganze Timeline)")
+	# (16) Blitz-Peaks INSIDE der Section-8-Matrix-Fenster: Scan über
+	# die Timeline — das Argmax jedes Blitzes liegt in 0.175-0.21
+	# (Blitz 1) bzw. 0.75-0.825 (Blitz 2), Hoehe ~1; 0 ausserhalb der
+	# Blitz-Fenster.
+	var f1_best_t := 0.0
+	var f1_best := -1.0
+	var f2_best_t := 0.0
+	var f2_best := -1.0
+	var scan_t := 0.0
+	while scan_t < 1.0:
+		var f1v: float = VISUAL_WEIGHTS.flash1_intensity(scan_t)
+		if f1v > f1_best:
+			f1_best = f1v
+			f1_best_t = scan_t
+		var f2v: float = VISUAL_WEIGHTS.flash2_intensity(scan_t)
+		if f2v > f2_best:
+			f2_best = f2v
+			f2_best_t = scan_t
+		scan_t += 0.005
+	errors += _check(f1_best_t >= 0.175 and f1_best_t <= 0.21 and f1_best >= 0.99, "WEIGHTS: Blitz-1-Peak (%.3f) inside Matrix-Fenster 0.175-0.21" % f1_best_t)
+	errors += _check(f2_best_t >= 0.75 and f2_best_t <= 0.825 and f2_best >= 0.99, "WEIGHTS: Blitz-2-Peak (%.3f) inside Matrix-Fenster 0.75-0.825" % f2_best_t)
+	errors += _check(VISUAL_WEIGHTS.flash1_intensity(0.15) == 0.0 and VISUAL_WEIGHTS.flash1_intensity(0.30) == 0.0 and VISUAL_WEIGHTS.flash2_intensity(0.70) == 0.0 and VISUAL_WEIGHTS.flash2_intensity(0.95) == 0.0, "WEIGHTS: Blitze 0 ausserhalb ihrer Fenster")
+	# (17) Layer-Fenster + Monotonie: Portal steigt 0-0.10, in der
+	# Cruise 0, Exit-Echo ~0.25 bei 0.87; Plasma/Filamente/Streaks 0
+	# im Portal-Aufbau, voll in der Cruise, 0 nach Dissolve;
+	# Filamente klingen monoton ab (Rest-Leben inklusive).
+	errors += _check(VISUAL_WEIGHTS.portal_intensity(0.0) == 0.0 and VISUAL_WEIGHTS.portal_intensity(0.05) > 0.0 and VISUAL_WEIGHTS.portal_intensity(0.10) >= 0.99, "WEIGHTS: Portal steigt 0-0.10 (Aufbau)")
+	errors += _check(VISUAL_WEIGHTS.portal_intensity(0.5) == 0.0 and VISUAL_WEIGHTS.portal_intensity(0.87) >= 0.24 and VISUAL_WEIGHTS.portal_intensity(0.87) <= 0.26 and VISUAL_WEIGHTS.portal_intensity(0.98) == 0.0, "WEIGHTS: Portal Cruise 0 + Exit-Echo ~0.25 bei 0.87")
+	errors += _check(VISUAL_WEIGHTS.plasma_intensity(0.05) == 0.0 and VISUAL_WEIGHTS.plasma_intensity(0.5) >= 0.99 and VISUAL_WEIGHTS.plasma_intensity(0.96) == 0.0, "WEIGHTS: Plasma 0 im Aufbau, voll in Cruise, 0 nach Dissolve")
+	errors += _check(VISUAL_WEIGHTS.filament_intensity(0.05) == 0.0 and VISUAL_WEIGHTS.filament_intensity(0.5) >= 0.99 and VISUAL_WEIGHTS.filament_intensity(0.75) > VISUAL_WEIGHTS.filament_intensity(0.90) and VISUAL_WEIGHTS.filament_intensity(0.90) > VISUAL_WEIGHTS.filament_intensity(0.93) and VISUAL_WEIGHTS.filament_intensity(0.98) == 0.0, "WEIGHTS: Filamente voll in Cruise, monoton abklingend, 0 nach 0.97")
+	errors += _check(VISUAL_WEIGHTS.streak_intensity(0.0) == 0.0 and VISUAL_WEIGHTS.streak_intensity(0.5) >= 0.99 and VISUAL_WEIGHTS.streak_intensity(0.95) == 0.0, "WEIGHTS: Streaks 0 bei t=0, voll in Cruise, 0 nach Dissolve")
+	# (18) t_frac ausserhalb (0,1) (idle/done/Abbruch) => ALLE Gewichte
+	# exakt 0 (PURE-Vertrag, Kopf von warp_visual_weights.gd).
+	var out_weights_ok := true
+	for out_t in [-0.5, 0.0, 1.0, 1.5]:
+		var ow: Dictionary = VISUAL_WEIGHTS.all_weights(out_t)
+		for owkey in ow:
+			out_weights_ok = out_weights_ok and ow[owkey] == 0.0
+	errors += _check(out_weights_ok, "WEIGHTS: t ausserhalb (0,1) => alle Gewichte 0")
+	# (19) Integration (warp_fx.gd::_process, §8): bei t_frac ~0.5
+	# speist _process() die GEWICHTE in BEIDE Shader-Materials —
+	# Streak-Material: streak ~1, portal 0 (nur Aufbau/Exit), warp_phase
+	# ~0.5; Röhren-Material: plasma/filament ~1, flash 0. Gemeinsame
+	# Zeitbasis (keine unabhängigen Effekt-Timer).
+	CONTROLS.set_option("warp_fx_enabled", true)
+	## Check (13)'s stop_effect() hat ~5 s gemessen (Clock stand auf
+	## now-5000) => _total_warp_s ~ 5.0; fest auf 10.0 pinned, damit
+	## t_frac = 5 s / 10 s = 0.5 (Cruise) DETERMINISTISCH bleibt.
+	fx._total_warp_s = 10.0
+	fx.start_effect()
+	fx._warp_start_ms = Time.get_ticks_msec() - 5000
+	for _i in range(30):
+		fx._process(0.05)
+	errors += _check(float(fx._streak_mat.get_shader_parameter("streak_intensity")) >= 0.99, "FX73: streak_intensity ~1 bei t_frac 0.5")
+	errors += _check(float(fx._streak_mat.get_shader_parameter("portal_intensity")) == 0.0, "FX73: portal_intensity 0 in der Cruise")
+	errors += _check(absf(float(fx._streak_mat.get_shader_parameter("warp_phase")) - 0.5) <= 0.02, "FX73: warp_phase folgt t_frac (~0.5)")
+	var tun73 = fx._tunnel
+	if tun73 != null:
+		errors += _check(float(tun73._mat.get_shader_parameter("plasma_intensity")) >= 0.99 and float(tun73._mat.get_shader_parameter("filament_intensity")) >= 0.99 and float(tun73._mat.get_shader_parameter("flash_intensity")) == 0.0, "TUNNEL73: plasma/filament ~1, flash 0 bei t_frac 0.5")
+		# (20) Option AUS tötet ALLE 6.73-Layer (Prompt-Pflicht):
+		# _process() fährt in den Früh-Abzweig — beide Layer verborgen,
+		# Röhren-Uniforms plasma/filament/flash exakt 0 (set_hull ohne
+		# Weights-Dictionary).
+		CONTROLS.set_option("warp_fx_enabled", false)
+		fx._process(0.016)
+		errors += _check(fx._streak_layer.visible == false and tun73.visible == false, "FX73: Option AUS verbirgt Streak-Layer + Röhre")
+		errors += _check(float(tun73._mat.get_shader_parameter("plasma_intensity")) == 0.0 and float(tun73._mat.get_shader_parameter("filament_intensity")) == 0.0 and float(tun73._mat.get_shader_parameter("flash_intensity")) == 0.0, "FX73: Option AUS => alle Röhren-Layer-Gewichte 0")
+		CONTROLS.set_option("warp_fx_enabled", true)
+		# (21) Oktaven-Schalter (§7): warp_fx_4k_sharp true => 5
+		# Oktaven (cinematic), false => 2 (performance) — landet als
+		# Uniform "octaves" in der Röhre.
+		CONTROLS.set_option("warp_fx_4k_sharp", true)
+		fx._process(0.016)
+		errors += _check(float(tun73._mat.get_shader_parameter("octaves")) == 5.0, "FX73: 4k_sharp AN => octaves 5")
+		CONTROLS.set_option("warp_fx_4k_sharp", false)
+		fx._process(0.016)
+		errors += _check(float(tun73._mat.get_shader_parameter("octaves")) == 2.0, "FX73: 4k_sharp AUS => octaves 2")
+		CONTROLS.set_option("warp_fx_4k_sharp", true)
+	fx.stop_effect()
+	# (22) Section-11-Punkt 8 (Prompt 6.73): Nach Warp-Ende sind ALLE
+	# neuen Layer vollständig zurückgesetzt — beide Layer verborgen
+	# und die Röhren-Layer-Gewichte exakt 0. stop_effect() ruft
+	# set_hull() OHNE Weights-Dict auf (Dictionary-Defaults 0.0);
+	# die Folgetakt-_process()-Frames laufen mit t_frac 0
+	# (streak_progress resetet) => stabiler Ruhestand. (Die Streak-
+	# Material-Uniforms werden im verborgenen Zustand nicht mehr
+	# gezeichnet; ab dem ersten sichtbaren Frame des nächsten Warps
+	# speist _process() sie frisch aus all_weights(t_frac) — keine
+	# Sicht-Auswirkung.)
+	for _i in range(5):
+		fx._process(0.05)
+	errors += _check(fx._streak_layer.visible == false, "RESET: Streak-Layer nach Warp-Ende verborgen")
+	if fx._tunnel != null:
+		var tun_reset = fx._tunnel
+		errors += _check(tun_reset.visible == false, "RESET: Röhre nach Warp-Ende verborgen")
+		errors += _check(float(tun_reset._mat.get_shader_parameter("plasma_intensity")) == 0.0 and float(tun_reset._mat.get_shader_parameter("filament_intensity")) == 0.0 and float(tun_reset._mat.get_shader_parameter("flash_intensity")) == 0.0, "RESET: Röhren-Layer-Gewichte (plasma/filament/flash) exakt 0 nach Warp-Ende")
 	# Wegwerf-Instanz sofort freigeben (Node.free) — INKLUSIVE der losen
 	# Kamera (Eltern der Partikel/Licht; fx.free erreicht sie nicht),
 	# sonst leiden am Prozess-Exit RIDs (DummyShader/DummyMaterial/
 	# Instance/Camera im Gate-Log).
+	# (23) Debug-Preview (v0.1.6.74, Env RAGESPACE_WARP_DEBUG): Wegwerf-
+	# Instanz headless — Röhre (DIESELBE warp_tunnel.gd) + Streak-Material
+	# (DERSELBE warp_streak.gdshader) + UI existieren; Isolations-Modus
+	# setzt genau EIN Layer-Gewicht auf 1; set_debug_uniforms schreibt die
+	# Tuning-Uniforms; Combined nutzt DIESELBE all_weights-Matrix wie das
+	# Spiel (keine zweite Timeline).
+	var preview = WARP_DEBUG_PREVIEW.new()
+	var preview_cam := Camera3D.new()
+	preview.setup(preview_cam)
+	errors += _check(preview._tunnel != null and preview._tunnel._mesh_instance != null and preview._streak_mat != null and preview._streak_mat.shader != null, "PREVIEW: Röhre + Streak-Material nach setup() gebaut")
+	preview._playing = false
+	preview._layer_mode = 0
+	var iso_w: Dictionary = preview._weights_for(0.5)
+	errors += _check(float(iso_w["plasma_intensity"]) == 1.0 and float(iso_w["streak_intensity"]) == 0.0 and float(iso_w["flash1_intensity"]) == 0.0 and float(iso_w["portal_intensity"]) == 0.0, "PREVIEW: Plasma-Isolation setzt nur plasma_intensity auf 1")
+	preview._params["flash_gain"] = 0.0
+	var iso_flash: Dictionary = preview._weights_for(0.19)
+	errors += _check(float(iso_flash["flash1_intensity"]) == 0.0 and float(iso_flash["flash_intensity"]) == 0.0, "PREVIEW: flash_gain=0 dämpft alle Blitz-Gewichte")
+	preview._params["flash_gain"] = 1.0
+	preview._tunnel.set_debug_uniforms({"plasma_density": 1.5, "debug_time": 2.5})
+	errors += _check(float(preview._tunnel._mat.get_shader_parameter("plasma_density")) == 1.5 and float(preview._tunnel._mat.get_shader_parameter("debug_time")) == 2.5, "PREVIEW: set_debug_uniforms schreibt Tuning-Uniforms")
+	preview._layer_mode = preview.LAYER_COMBINED
+	preview._t = 0.5
+	preview._process(0.016)
+	errors += _check(float(preview._streak_mat.get_shader_parameter("streak_intensity")) >= 0.99 and float(preview._streak_mat.get_shader_parameter("debug_time")) == 0.0, "PREVIEW: Combined-Modus speist all_weights (streak ~1 bei t 0.5)")
+	preview.free()
+	preview_cam.free()
+
 	fx.free()
 	fx_cam.free()
 	print("[WARP-SELFTEST] Fehler: %d" % errors)

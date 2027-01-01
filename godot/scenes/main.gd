@@ -84,6 +84,16 @@ const COCKPIT_HUD_SCRIPT: GDScript = preload("res://scripts/cockpit_hud.gd")
 ## Muster wie tactical_overlay.gd (6.7); Datenquelle warp_telemetry_received.
 const WARP_FX_SCRIPT: GDScript = preload("res://scripts/warp_fx.gd")
 const WARP_HUD_SCRIPT: GDScript = preload("res://scripts/warp_hud.gd")
+## v0.1.6.74 (Prompt cinematic_plasma): interaktive Warp-Debug-Vorschau
+## (Env-Gate RAGESPACE_WARP_DEBUG=1) — isolierte Layer-Abnahme auf
+## DENSELBEN Shadern/Controllern (eigenes Modul wg. 450-Z.-Grenze).
+const WARP_DEBUG_PREVIEW_SCRIPT: GDScript = preload("res://scripts/warp_debug_preview.gd")
+## v0.1.6.75 (Prompt warp_exit_telemetry): telemetrie-gesteuerter Warp-Exit —
+## pure Exit-State-Machine + Env-gated Exit-Preview/Exit-Selftest (eigene
+## Module wg. 450-Z.-Grenze; main.gd bleibt Glue, Muster RMB-Selftest).
+const WARP_EXIT_SM_SCRIPT: GDScript = preload("res://scripts/warp_exit_state_machine.gd")
+const WARP_EXIT_PREVIEW_SCRIPT: GDScript = preload("res://scripts/warp_exit_preview.gd")
+const WARP_EXIT_SELFTEST_SCRIPT: GDScript = preload("res://scripts/warp_exit_selftest.gd")
 ## v0.1.6.71 (Prompt warptunnel): WARP_STREAK_REF_MPS (3-AU/s-Referenz-
 ## tempo der alten streak_intensity-Skala, v0.1.6.39) ENTFALLEt — die
 ## Streak-Intensitaet folgt der Huellekurve warp_fx_hull() (warp_fx.gd).
@@ -253,6 +263,9 @@ var cockpit_hud = null
 ## Warp-HUD (Control unter $Hud). Alle ungetypt (keine class_names).
 var warp_fx = null
 var warp_hud = null
+## v0.1.6.75: Exit-State-Machine (telemetrie-gesteuerter Warp-Exit; pure
+## RefCounted, ungetypt wie die uebrigen Controller).
+var warp_exit_sm = null
 
 ## v0.1.6.49 (Roadmap 6.8t): Connect-Controller (Mod-Pack-Lader, Retry-
 ## Schedule, Verbindungs-Callbacks), UI-Smoke-Test-Controller und
@@ -519,6 +532,20 @@ func _ready() -> void:
 	warp_fx.setup(camera)
 	warp_hud = WARP_HUD_SCRIPT.new()
 	$Hud.add_child(warp_hud)
+	# v0.1.6.75 (Prompt warp_exit_telemetry): Exit-State-Machine (pure —
+	# kein add_child noetig) + externe Zeitbasis fuer warp_fx: streak_progress
+	# (gespeist aus _warp_exit_tick) wird zur einzigen t_frac-Autoritaet.
+	warp_exit_sm = WARP_EXIT_SM_SCRIPT.new()
+	warp_fx.external_timing = true
+
+	# v0.1.6.74 (Prompt cinematic_plasma): Env-gated interaktive Warp-Debug-
+	# Vorschau (RAGESPACE_WARP_DEBUG=1) — isolierte Layer + Timeline + Live-
+	# Parameter (warp_debug_preview.gd). main.gd bleibt Glue-only (Muster
+	# RMB-Selftest unten); add_child VOR setup (Node-zuerst-Regel).
+	if OS.get_environment("RAGESPACE_WARP_DEBUG") != "":
+		var warp_debug_preview = WARP_DEBUG_PREVIEW_SCRIPT.new()
+		add_child(warp_debug_preview)
+		warp_debug_preview.setup(camera)
 	# v0.4.2: Headless-Smoke-Test (nur mit RAGESPACE_UI_SMOKE=1).
 	_ui_smoke = OS.get_environment("RAGESPACE_UI_SMOKE") != ""
 	print("RageSpace: Starte dedizierten Server ...")
@@ -544,6 +571,18 @@ func _ready() -> void:
 		var rmb_selftest = OVERVIEW_RMB_SELFTEST_SCRIPT.new()
 		add_child(rmb_selftest)
 		rmb_selftest.run(self, overview_panel)
+	# v0.1.6.75: Env-gated Exit-Preview (simulierte Telemetrie-Szenarien
+	# gegen DIESELBE State-Machine; Tasten 1-4/R) + Exit-Selftest (Muster
+	# Warp-HUD-Selftest: .new() -> run(); main.gd bleibt Glue-only).
+	if OS.get_environment("RAGESPACE_WARP_EXIT_PREVIEW") != "":
+		var warp_exit_preview = WARP_EXIT_PREVIEW_SCRIPT.new()
+		add_child(warp_exit_preview)
+		warp_exit_preview.setup()
+	if OS.get_environment("RAGESPACE_WARP_EXIT_SELFTEST") != "":
+		var warp_exit_selftest = WARP_EXIT_SELFTEST_SCRIPT.new()
+		var warp_exit_errors: int = warp_exit_selftest.run()
+		if warp_exit_errors != 0:
+			push_warning("RageSpace: Warp-Exit-Selftest fehlgeschlagen.")
 
 
 func _exit_tree() -> void:
@@ -568,6 +607,7 @@ func _process(delta: float) -> void:
 	main_hud_controller._update_hud()
 	_update_celestial_bodies()
 	_update_space_structures()
+	_warp_exit_tick()
 
 
 ## v0.5.4 (Prompt 5.5): verarbeitete Einmal-Aktionen aus der
@@ -968,6 +1008,10 @@ func _clear_ships() -> void:
 	_warp_status = ""
 	if warp_fx != null:
 		warp_fx.stop_effect()
+	# v0.1.6.75: Exit-State-Machine vollstaendig zuruecksetzen (Disconnect
+	# waehrend eines Warps/Exits darf keinen Zustandueberlauf hinterlassen).
+	if warp_exit_sm != null:
+		warp_exit_sm.reset()
 	if warp_hud != null:
 		warp_hud.feed("idle", 0.0, 0.0, 0.0)
 		warp_hud.set_target("")
@@ -1179,27 +1223,36 @@ func _on_warp_result(success: bool, message: String) -> void:
 
 
 ## Laufende Warp-Telemetrie (Bridge-Signal warp_telemetry_received, ~5 Hz):
-## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt) und schaltet die
-## Warp-FX. Aktive Phasen (aligning..dropout) = FX an; idle/done = FX aus.
-## start_effect/stop_effect sind idempotent, daher pro Snapshot sicher.
-## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): die Streak-Huelle
-## laeuft ZEIT-normalisiert in warp_fx.gd (Clock von start_effect(),
-## Gesamtdauer gemessen bis stop_effect()) — main.gd speist das
-## distanz-normalisierte `progress`-Feld NICHT mehr in streak_progress
-## (Nutzer-Befund warpfx.webm: distanz-normalisiert => Blitz ~10 s zu
-## spaet; WHY bei warp_fx_hull()). `progress` bleibt HUD-Datenquelle
-## (feed() oben).
+## speist das Warp-HUD (Phase/Tempo/Distanz/Fortschritt). v0.1.6.75
+## (Prompt warp_exit_telemetry): Die Warp-FX-Schaltung läuft NICHT mehr
+## direkt hier ("jede aktive Phase => start_effect"), sondern über die
+## Exit-State-Machine (warp_exit_sm.feed unten): der visuelle Exit feuert
+## erst, wenn Server-Telemetrie den Dropout nach Warp-Tempo bestätigt
+## (plus EXIT_DELAY_S Verzögerung). Die Wanduhr-Kopplung aus 6.71.1 weicht
+## der externen Zeitbasis (warp_fx.external_timing) — WHY: bei
+## distanzabhängig langer Warpdauer landete der Exit-Blitz weit nach dem
+## echten Dropout. `progress` bleibt HUD-Datenquelle (feed() unten).
 func _on_warp_telemetry(phase: String, speed_mps: float, remaining_m: float, progress: float) -> void:
 	if warp_hud != null:
 		warp_hud.feed(phase, speed_mps, remaining_m, progress)
-	if warp_fx == null:
+	# v0.1.6.75: FX-Schaltung über die Exit-State-Machine (siehe Kopf).
+	if warp_exit_sm != null:
+		warp_exit_sm.feed(phase, speed_mps, Time.get_ticks_msec() * 0.001)
+
+
+## v0.1.6.75 (Prompt warp_exit_telemetry): Exit-State-Machine pro Frame
+## takten + FX-Glue. feed() trifft nur ~5 Hz + sofort bei Phasenwechseln;
+## die Rampen (Buildup/Cooldown/Exit-Sequenz) brauchen Frame-Genauigkeit
+## für weiche Blitze. consume_stop() ist der Einmal-Vertrag: stop_effect()
+## genau einmal nach der Exit-Sequenz ODER beim Stale-Abbruch
+## (CancelWarpCommand sendet keine End-Telemetrie).
+func _warp_exit_tick() -> void:
+	if warp_exit_sm == null or warp_fx == null:
 		return
-	var active := phase != "idle" and phase != "done" and phase != ""
-	# v0.1.6.71.1: die Hullen-Clock laeuft ab der ersten aktiven
-	# Telemetrie (incl. Aligning) ueber die gesamte Warp-Erfahrung —
-	# Blitz 1 bei ~17.5 % der Dauer wie in der Video-Referenz
-	# (Abnahmekriterium: Anstieg->Blitz in den ersten ~2 s).
-	if active:
+	warp_exit_sm.tick(Time.get_ticks_msec() * 0.001)
+	if warp_exit_sm.is_active():
 		warp_fx.start_effect()
-	else:
+		warp_fx.streak_progress = warp_exit_sm.t_frac()
+	elif warp_exit_sm.consume_stop():
 		warp_fx.stop_effect()
+		warp_fx.streak_progress = 0.0

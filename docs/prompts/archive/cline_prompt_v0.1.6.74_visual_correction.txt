@@ -1,0 +1,491 @@
+# RageSpace v0.1.6.74
+## Cinematic Warp Tunnel – Visual Correction & Depth Reconstruction
+
+### 1. Ausgangslage
+
+Die Implementierung v0.1.6.73 wurde technisch abgeschlossen.
+
+Alle dokumentierten automatisierten Quality Gates sind grün. Die manuelle visuelle Abnahme ist jedoch NICHT bestanden.
+
+Die aktuelle Darstellung entspricht noch nicht der verbindlichen Videoreferenz.
+
+Dieses Update ist eine gezielte visuelle Korrektur der vorhandenen Warp-Tunnel-Implementierung.
+
+Lies vor Beginn:
+
+- VERSION.md
+- ROADMAP.md
+- docs/prompts/archive/cline_prompt_v0.1.6.73_cinematic_plasma.txt
+- godot/shaders/warp_tunnel.gdshader
+- godot/shaders/warp_streak.gdshader
+- godot/scripts/warp_tunnel.gd
+- godot/scripts/warp_fx.gd
+- godot/scripts/warp_visual_weights.gd
+- godot/scripts/warp_hud_selftest.gd
+
+Berücksichtige sämtliche bestehenden RageSpace-Entwicklungsregeln.
+
+### 2. Verbindliche Referenzen
+
+Vergleiche die folgenden beiden Videos:
+
+SOLL:
+
+`warptunnel.mp4`
+
+IST:
+
+`Bildschirmaufnahme_20261231_124542.webm`
+
+Analysiere beide Videos vor jeder Shader-Änderung.
+
+Besonders relevante Referenzzeitpunkte:
+
+SOLL:
+
+- 1 Sekunde: Energieportal.
+- 2 Sekunden: Eintrittsblitz.
+- 3–6 Sekunden: Hochgeschwindigkeits-Plasmatunnel.
+- 8 Sekunden: Austrittsblitz.
+- 10 Sekunden: Freie Sicht auf das Ziel.
+
+IST:
+
+- 4 Sekunden: Erste repetitive Streak-Muster.
+- 6 Sekunden: Konturlinienartige Plasmafilamente.
+- 8 Sekunden: Flache, transparente Plasmaflächen.
+- 12 Sekunden: Stark sichtbare Barcode- und Kammmuster.
+- 14–26 Sekunden: Warp-Abbremsphase ohne sichtbaren Tunnel.
+
+Die Shader müssen anhand der tatsächlichen visuellen Abweichungen korrigiert werden.
+
+### 3. Fehleranalyse vor Implementierung
+
+Isoliere sämtliche vorhandenen Effekte zunächst einzeln:
+
+- Plasma-Grundstruktur.
+- Plasmafilamente.
+- Streak-Layer.
+- Energy Vortex.
+- Entry Flash.
+- Exit Flash.
+- Bestehende Speedlines.
+- Bestehende Vignette.
+
+Ermittle, welcher Layer die regelmäßigen Strichmuster erzeugt.
+
+Ermittle, wodurch die konturlinienartigen Plasmaflächen entstehen.
+
+Untersuche Shader-Koordinaten, Noise-Frequenzen, Masken, Transparenz, additive Überlagerungen und zeitliche Bewegung.
+
+Erhöhe nicht einfach alle Intensitäten, Oktaven oder Bloom-Werte.
+
+Behebe die tatsächlichen Ursachen.
+
+### 4. Streak-System vollständig korrigieren
+
+Der aktuelle Streak-Layer erzeugt regelmäßig angeordnete kurze Striche, die gemeinsam wie ein Barcode oder ein Kamm aussehen.
+
+Diese Darstellung ist ausdrücklich verboten.
+
+Falls notwendig, ersetze den bisherigen Streak-Algorithmus vollständig.
+
+Implementiere stattdessen analytische perspektivische Lichtpartikel.
+
+Jedes Lichtpartikel besitzt einen deterministischen Seed und unabhängige Parameter:
+
+- Winkel.
+- Radiale Position.
+- 3D-Tiefe.
+- Geschwindigkeit.
+- Länge.
+- Breite.
+- Helligkeit.
+- Farbtemperatur.
+- Lebensdauer.
+
+Projiziere die Lichtpartikel aus unterschiedlichen Tiefen entlang der Warp-Achse auf den Bildschirm.
+
+Mit abnehmender Distanz zur Kamera nehmen scheinbare Länge, Breite und Bewegungsgeschwindigkeit zu.
+
+Berechne die Streak-Richtung entlang der tatsächlichen perspektivischen Bewegungsrichtung.
+
+Jeder Lichtstreifen besitzt:
+
+- Einen hellen, schmalen Kern.
+- Einen weichen farbigen Lichthof.
+- Eine ruhig auslaufende Spitze.
+- Einen länglichen, verblassenden Schweif.
+
+Verwende kontinuierliche Bewegungsbahnen.
+
+Keine Neuverteilung sämtlicher Partikel pro Frame.
+
+Keine periodische Zerlegung langer Lichtstreifen in kurze Teilstriche.
+
+Keine regelmäßig übereinanderliegenden Streak-Bänder.
+
+Keine radialen Barcode-Muster.
+
+Bevorzuge eine geeignete 3D-Partikel- beziehungsweise MultiMesh-Lösung oder einen analytischen Screen-Space-Shader mit vergleichbarer perspektivischer Qualität.
+
+Wähle die Lösung anhand der tatsächlichen Renderer-Performance.
+
+### 5. Plasma-Grundstruktur neu aufbauen
+
+Das vorhandene Plasma wirkt wie eine Reihe transparenter Folien.
+
+Die dunkleren und helleren Flächen besitzen scharf erkennbare Konturen, wodurch der Eindruck von Volumen verloren geht.
+
+Ersetze diese Darstellung durch weiche, mehrskalige Plasmadichtefelder.
+
+Anforderungen:
+
+- Große zusammenhängende Plasmaansammlungen.
+- Mittlere turbulente Gaswirbel.
+- Weiche innere Dichtestrukturen.
+- Kleine lokale Energieknoten.
+- Fließende Übergänge.
+- Unregelmäßige Helligkeitsverteilung.
+- Dunkle Zwischenräume.
+- Axiale Strömung in Richtung der Kamera.
+- Räumliche Parallaxe.
+
+Noise darf nicht direkt als sichtbare Höhenlinienmaske dargestellt werden.
+
+Verwende Domain-Warped FBM für kontinuierliche Plasmadichte.
+
+Nutze weiche Dichteübergänge statt harter Schwellenwerte.
+
+Vermeide eine binäre Trennung zwischen transparenten und sichtbaren Flächen.
+
+Die Plasmastruktur muss wie leuchtendes turbulentes Gas aussehen und nicht wie eingefärbte Seifenblasen.
+
+### 6. Volumetrische Tiefenwirkung
+
+Die ursprüngliche Zylindergeometrie allein reicht offenbar nicht aus, um die visuelle Referenz zu erreichen.
+
+Prüfe deshalb folgende Verfahren:
+
+A. Perspektivisch versetzte Plasmaschichten mit unabhängigen Dichtefeldern.
+
+B. Analytisch projizierte volumetrische Dichtefelder.
+
+C. Begrenztes volumetrisches Raymarching mit adaptiver Sample-Anzahl.
+
+D. Hybrides Verfahren aus Zylindergeometrie, prozeduralen Dichtefeldern und 3D-Streak-Partikeln.
+
+Bevorzuge diejenige Architektur, die eine überzeugende räumliche Wirkung bei vertretbaren GPU-Kosten erzeugt.
+
+Die bisherige Architektur darf innerhalb des Warp-FX-Subsystems geändert werden, wenn sie die geforderte visuelle Qualität verhindert.
+
+Erzeuge keine künstlichen regelmäßigen Ringe während der Cruise-Phase.
+
+Das Ziel ist ein organischer Energieraum mit perspektivischer Tiefe, dessen seitliche Plasmawolken an der Kamera vorbeiströmen.
+
+Kein sichtbarer Tunnelboden.
+
+Keine erkennbaren Zylinderkanten.
+
+Keine sichtbaren Texturwiederholungen.
+
+### 7. Elektrische Filamente korrigieren
+
+Die vorhandenen Filamente sind zu zahlreich, zu gleichmäßig verteilt und zu stark als geschlossene Konturlinien erkennbar.
+
+Reduziere die Dichte geschlossener Filamentkonturen deutlich.
+
+Erzeuge stattdessen:
+
+- Unregelmäßige elektrische Verzweigungen.
+- Lokal begrenzte Plasmabögen.
+- Helle Energieknoten.
+- Turbulente Verästelungen.
+- Lange, in Warp-Richtung gezogene Filamente.
+- Weiche Übergänge zwischen Filamenten und Plasmawolken.
+
+Die Filamente müssen in das Plasmadichtefeld integriert sein.
+
+Keine flächendeckenden weißen Liniennetze.
+
+Keine topografischen Höhenlinien.
+
+Keine gleichmäßigen Umrandungen sämtlicher Noise-Zellen.
+
+Verwende schmale helle Kerne und organische farbige Lichthöfe.
+
+### 8. Bewegungsrichtung und Geschwindigkeitsgefühl
+
+Das wichtigste Ziel ist eine überzeugende Vorwärtsbewegung.
+
+Der Spieler muss den Eindruck erhalten, mit extremer Geschwindigkeit durch einen turbulenten Energieraum zu fliegen.
+
+Während der Cruise-Phase müssen die meisten sichtbaren Effekte kontinuierlich aus der Tiefe auf die Kamera zukommen.
+
+Eine reine Rotation der Tunneltextur ist nicht ausreichend.
+
+Verwende:
+
+- Axiale Advektion des Plasmas.
+- Perspektivisch beschleunigte Streaks.
+- Unterschiedliche Tiefenebenen.
+- Zeitlich kontinuierliche Noise-Animation.
+- Lokale Turbulenzen.
+- Dezente gegenläufige Wirbel.
+
+Die Rotation bleibt ein sekundärer Effekt.
+
+Die hauptsächliche Bewegungsrichtung ist entlang der Warp-Achse.
+
+Die vorhandene Kamerasteuerung bleibt unverändert.
+
+### 9. Farbgestaltung und Beleuchtung
+
+Die Referenz verwendet überwiegend tiefes Blau mit intensiven cyanweißen Lichtstreifen und lokalen violetten Energieansammlungen.
+
+Vermeide einen gleichmäßigen türkisen Schleier.
+
+Vorgeschlagene Farbverteilung:
+
+- Dunkelblau und Indigo: dominante Plasmagrundstruktur.
+- Elektrisches Blau: mittlere Energiegebiete.
+- Cyanweiß: helle Lichtstreifen.
+- Violett und Magenta: lokale kontrastierende Energieknoten.
+- Weiß: besonders intensive Filamentkerne und Flash-Zentrum.
+
+Erzeuge einen deutlichen Unterschied zwischen dunklen Bereichen und leuchtenden Strukturen.
+
+Verwende HDR-Emission gezielt.
+
+Der gesamte Tunnel darf nicht gleichmäßig hell sein.
+
+Verändere das globale WorldEnvironment und Tonemapping nicht ohne nachgewiesene Notwendigkeit.
+
+Falls das vorhandene Bloom für den Effekt nicht ausreicht, verwende geeignete lokale weiche Emissionsprofile.
+
+### 10. Hintergrund und Komposition
+
+In der aktuellen Aufnahme bleibt der violette Sternenhimmel zu dominant.
+
+Während des vollständigen Warps muss der Warp-Effekt selbst die visuelle Szene bestimmen.
+
+Das bedeutet nicht, dass der gesamte Hintergrund undurchsichtig werden soll.
+
+Stattdessen:
+
+- Selektive Abdunklung des Hintergrunds.
+- Transparente dunkle Zwischenräume.
+- Leuchtende Plasmawolken in mehreren Tiefenebenen.
+- Heller werdende Energiefelder.
+- Dominante perspektivische Lichtstreifen.
+
+Erhalte die Option warp_fx_alpha_cap.
+
+Falls additive Überlagerung keine ausreichende Kontrolle über die Hintergrundsichtbarkeit bietet, untersuche eine geeignete Kombination aus Alpha-Blending und Emission.
+
+Der Nutzer muss weiterhin die Transparenz des Effekts konfigurieren können.
+
+Nach Warp-Ende muss der ursprüngliche Sternenhimmel vollständig unverändert dargestellt werden.
+
+### 11. Energieportal
+
+Beschränke den ringförmigen Energy Vortex überwiegend auf den Aufbau des Warps.
+
+Der Wirbel soll sich vor dem Schiff bilden und aus mehreren elektrischen, organisch verzerrten Plasmaringen bestehen.
+
+Während des Eintritts:
+
+- Ringe verdichten sich.
+- Filamente werden heller.
+- Das Portal dehnt sich perspektivisch aus.
+- Ein kurzer cyanweißer Energieblitz entsteht.
+- Der Effekt geht in den offenen Plasmatunnel über.
+
+Während des normalen Warps darf kein permanenter, gleichförmiger Ringstapel entstehen.
+
+### 12. Eintritts- und Austrittsblitz
+
+Die Energieblitze müssen deutlich intensiver und dynamischer sein.
+
+Implementiere für beide Blitze:
+
+- Einen hellen räumlichen Lichtkern.
+- Radiale Energiefreisetzung.
+- Kurze Plasmaverdichtung.
+- Kurzzeitige Intensivierung der Lichtstreifen.
+- Weich auslaufende Energiewellen.
+
+Eintrittsblitz:
+
+Weiß mit cyanblauem Lichthof.
+
+Austrittsblitz:
+
+Weiß mit violettblauem Lichthof.
+
+Vermeide einen dauerhaft überbelichteten Bildschirm.
+
+Die Blitze müssen sich zeitlich klar vom normalen Warp unterscheiden.
+
+Berücksichtige eine reduzierte Flash-Intensität als optionale Einstellung für lichtempfindliche Spieler.
+
+### 13. Warp-Zeitsteuerung korrigieren
+
+Die neue Bildschirmaufnahme zeigt, dass der Warp-Tunnel bereits bei ungefähr Sekunde 14 vollständig verschwunden ist, obwohl die Decelerating-Phase mindestens bis Sekunde 26 fortbesteht.
+
+Untersuche daher die vorhandene visuelle Zeitabschätzung.
+
+Eine fest angenommene Dauer oder die Dauer eines vorherigen Warps darf nicht die alleinige Autorität für den visuellen Warp-Austritt sein.
+
+Kopple die visuellen Phasen soweit möglich an tatsächlich vorhandene serverseitige Warp-Zustände und Fortschrittsinformationen.
+
+Unterscheide:
+
+1. Aligning.
+2. Warp-Aufbau.
+3. Tatsächlicher Warp-Eintritt.
+4. Hochgeschwindigkeitsphase.
+5. Warp-Abbremsphase.
+6. Visueller Austritt.
+7. Rückkehr zum normalen Raum.
+
+Während Aligning darf noch nicht der vollständige Cruise-Tunnel aktiv sein.
+
+Während der Abbremsphase muss die Warp-Intensität entsprechend der tatsächlichen Bewegung abnehmen.
+
+Definiere einen nachvollziehbaren visuellen Austrittspunkt, der bei kurzen und langen Warps konsistent funktioniert.
+
+Der Effekt muss nicht zwangsläufig bis zur letzten Sekunde des langsamen Abbremsens vollständig sichtbar bleiben.
+
+Der Austrittsblitz darf jedoch nicht willkürlich durch einen abgelaufenen geschätzten Timer ausgelöst werden.
+
+Erster und zweiter Blitz dürfen je Warp nur einmal ausgelöst werden.
+
+Verändere nicht die serverautoritative Flugphysik oder Warp-Mathematik.
+
+Falls zusätzliche Netzwerkdaten notwendig wären, dokumentiere diese als separaten Architekturvorschlag.
+
+### 14. Native 4K-Qualität
+
+Zielauflösung:
+
+3840 × 2160 Pixel.
+
+Die neue Darstellung muss auflösungsunabhängig sein.
+
+Verwende analytisches Anti-Aliasing für dünne Lichtkerne und Filamente.
+
+Vermeide räumliches und zeitliches Aliasing.
+
+Keine Mosaik-Artefakte.
+
+Keine Barcode-Muster.
+
+Keine sichtbaren Noise-Zellen.
+
+Keine hochskalierten Video-Einzelbilder.
+
+Falls volumetrisches Raymarching verwendet wird, prüfe eine reduzierte interne Auflösung ausschließlich für weiche Dichtefelder mit einem geeigneten Upsampling-Verfahren.
+
+Scharfe Filamente und Lichtstreifen müssen weiterhin in nativer Darstellungsauflösung gerendert werden.
+
+Erhalte die bestehende Qualitätsoption warp_fx_4k_sharp.
+
+### 15. Debug- und Vorschaufunktion
+
+Implementiere eine isolierte Warp-FX-Testszene oder erweitere den vorhandenen Warp-Selftest um einen visuellen Debug-Modus.
+
+Die Vorschau soll ohne wiederholte echte Raumreisen nutzbar sein.
+
+Ermögliche:
+
+- Warp-Aufbau starten.
+- Eintrittsblitz anzeigen.
+- Cruise-Phase dauerhaft anzeigen.
+- Austrittsblitz anzeigen.
+- Animation neu starten.
+- Einzelne Effekt-Layer isolieren.
+- Warp-Intensität verändern.
+- Plasma-Dichte verändern.
+- Streak-Länge verändern.
+- Streak-Dichte verändern.
+- Filament-Intensität verändern.
+- Qualitätsstufe umschalten.
+
+Ermögliche einen festen deterministischen Seed für reproduzierbare Vergleichsbilder.
+
+Die Debug-Vorschau darf keine Auswirkungen auf die reguläre Spiellogik haben.
+
+### 16. Performance
+
+Vergleiche die GPU-Kosten der verschiedenen Effektvarianten.
+
+Ziel bleibt 60 FPS bei nativer 4K-Auflösung auf geeigneter Hardware.
+
+Verwende begrenzte Shader-Schleifen, Early-Outs und bedarfsgerechte Sample-Anzahlen.
+
+Keine unnötige Berechnung unsichtbarer Layer.
+
+Vermeide doppelte Geschwindigkeitslinien aus mehreren parallel aktiven Systemen.
+
+Erfinde keine GPU-Messwerte.
+
+### 17. Verbindliche visuelle Abnahmekriterien
+
+Die Implementierung gilt erst dann als visuell erfolgreich, wenn:
+
+- Keine Barcode- oder Kammmuster mehr erkennbar sind.
+- Die Plasmawolken nicht mehr wie transparente Folien aussehen.
+- Keine topografischen Konturlinien dominieren.
+- Helle lange Lichtstreifen aus der Tiefe auf die Kamera zukommen.
+- Die Plasmastrukturen räumlich und turbulent wirken.
+- Ein deutliches Hochgeschwindigkeitsgefühl entsteht.
+- Die blaue und cyanweiße Farbgestaltung der Vorlage erreicht wird.
+- Violette Energieknoten lokal sichtbar sind.
+- Eintritts- und Austrittsblitz überzeugend wirken.
+- Der Warp-Austritt korrekt mit der tatsächlichen Warpreise synchronisiert ist.
+- Raumschiff und HUD nicht unzulässig überlagert werden.
+- Die Darstellung bei nativer 4K-Auflösung sauber funktioniert.
+
+Vergleiche Screenshots und Videoaufnahmen mit warptunnel.mp4.
+
+Ein technisch bestandener Selftest ist KEINE visuelle Abnahme.
+
+### 18. Quality Gates und Dokumentation
+
+Führe die vorhandenen RageSpace Quality Gates vollständig aus.
+
+Erhalte die Baseline von mindestens 302 bestandenen Rust-Tests, sofern der aktuelle Projektstand keine höhere Baseline besitzt.
+
+- 0 Compiler-Warnungen.
+- 0 Clippy-Warnungen.
+- 0 Script-Errors.
+- 0 Shader-Errors im realen Renderer, sofern verfügbar.
+- 0 Warp-Selftest-Fehler.
+- GDExtension-Konfiguration gültig.
+- Vollständiger Reset nach Warp-Ende.
+- Keine Ressourcenlecks.
+
+Beachte sämtliche Dateigrößen- und Scope-Limits.
+
+Teile die Umsetzung bei Bedarf in separat testbare Teilversionen auf.
+
+Aktualisiere VERSION.md und ROADMAP.md.
+
+Dokumentiere insbesondere die tatsächlichen Ursachen der Barcode-Muster, der flachen Plasmaflächen und des vorzeitigen visuellen Austritts.
+
+### 19. Abschlussanweisung
+
+Beginne nicht mit einer weiteren bloßen Änderung von Farbwerten und Noise-Intensitäten.
+
+Analysiere zuerst die visuell fehlerhaften Layer einzeln.
+
+Korrigiere danach deren Architektur und Zusammenspiel.
+
+Die wichtigste Priorität ist die Übereinstimmung mit der ursprünglichen Videoreferenz.
+
+Das Ziel ist ein dynamischer, räumlich wirkender, leuchtender Hochgeschwindigkeits-Plasmatunnel – kein rotierendes transparentes Drahtgitter.
+
+Melde die visuelle Umsetzung nicht als abgeschlossen, bevor eine tatsächliche Sichtprüfung erfolgt ist.
+
+Falls diese in der Entwicklungsumgebung nicht möglich ist, kennzeichne die Implementierung als technisch abgeschlossen und die visuelle Abnahme als offen.

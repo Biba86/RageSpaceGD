@@ -39,6 +39,11 @@ extends Node
 ## lässt den Fluchtpunkt als Sonnensystem-Fenster frei), die Röhre die
 ## Tunnelwände. Recoupling: das 6.71-blau-Weiß-Schema weicht Cyan-Indigo
 ## (Nutzer-Entscheidung 31.12.; warptunnel.mp4 bleibt nur Zeit-Referenz).
+## v0.1.6.73 (Prompt cinematic_plasma): mehrschichtiger Warp-Look —
+## Plasmawolken/Filamente (Röhre) + Lichtstreifen/Energie-Wirbel/
+## HDR-Blitze (Screen-Layer). Die Layer-Gewichte liegen in
+## warp_visual_weights.gd (GEMEINSAME Zeitbasis t_frac, §8: keine
+## unabhängigen Effekt-Timer; warp_fx_hull() bleibt die Autorität).
 ##
 ## FOV-Kick: dieser Kick ist der EINZIGE FOV-Schreibzugriff im Projekt (kein
 ## Konflikt mit _update_chase_camera/_update_orbit_camera, die nur Position/
@@ -58,6 +63,10 @@ const STREAK_SHADER := preload("res://shaders/warp_streak.gdshader")
 ## v0.1.6.72 (Prompt eve_tunnel): Builder/Betreuer der 3D-Warp-Röhre
 ## (eigener Node3D — hält diese Datei unter dem 450-Z.-Limit).
 const TUNNEL_SCRIPT := preload("res://scripts/warp_tunnel.gd")
+## v0.1.6.73 (Prompt cinematic_plasma, §8): PURE visuelle Layer-
+## Gewichte (portal/plasma/filament/streak/flash) auf GEMEINSAMER
+## Zeitbasis t_frac — haelt diese Datei unter dem 450-Z.-Limit.
+const VISUAL_WEIGHTS := preload("res://scripts/warp_visual_weights.gd")
 
 ## Ziel-FOV waehrend des Warps (Grad) — ROADMAP 6.8c "65° -> 82°"; die Basis
 ## kommt aus der Kamera (Capture/Restore), das Ziel ist hart 82°.
@@ -123,6 +132,17 @@ const CRUISE_FLICKER_F1 := 7.3 # Flacker-Frequenzen (rad/s)
 const CRUISE_FLICKER_F2 := 3.1 # — Produkt zweier Sinus => unregelm.
 const CRUISE_FLICKER_PHASE := 1.7 # Phasenverschiebung des zweiten
 const HULL_FLASH2_PEAK := 0.9 # Spike des zweiten Blitzes (Sprung-Moment)
+
+## v0.1.6.73 (§7): FBM-Oktavenzahl der 3D-Röhre — cinematic
+## (warp_fx_4k_sharp true): bis zu 5 Oktaven + volle Filament-/
+## Domain-Warp-Details; performance (false): 2 Oktaven + reduzierte
+## Domain-Warping-Komplexität (identische Farbe/Animation).
+const OCTAVES_SHARP := 5.0
+const OCTAVES_PERF := 2.0
+## v0.1.6.73: Uniform-Keys, die der Screen-Layer pro Frame aus
+## VISUAL_WEIGHTS.all_weights() bekommt (Layer-C/D/E-Hüllen); die
+## Röhren-Keys gehen direkt an set_hull(..., weights).
+const STREAK_WEIGHT_KEYS := ["portal_intensity", "streak_intensity", "flash1_intensity", "flash2_intensity"]
 
 ## v0.1.6.71.1 (Prompt warptunnel_timing, Option A): Gesamtdauer (s) fuer
 ## die Zeit-Normierung der Huelle — Nenner von t_frac. WHY Default 10.0:
@@ -193,6 +213,11 @@ var _warp_start_ms := 0
 ## DEFAULT_TOTAL_WARP_S (Schaetzung), ab dem zweiten Warp: von
 ## stop_effect() exakt gemessen.
 var _total_warp_s := DEFAULT_TOTAL_WARP_S
+## v0.1.6.75 (Prompt warp_exit_telemetry): EXTERNE Zeitbasis — true =>
+## _process() nimmt streak_progress als t_frac (Autoritaet: Exit-State-
+## Machine via main.gd) statt der Wanduhr-Clock. Default false = 6.71.1
+## unveraendert (Wanduhr bleibt die einzige Autoritaet).
+var external_timing := false
 var _streak_layer: CanvasLayer = null
 var _streak_rect: ColorRect = null
 var _streak_mat: ShaderMaterial = null
@@ -315,7 +340,7 @@ func _process(delta: float) -> void:
 		_streak_smooth = 0.0
 		_streak_layer.visible = false
 		if _tunnel != null:
-			_tunnel.set_hull(0.0, 1.0, 2.0)
+			_tunnel.set_hull(0.0, 1.0, OCTAVES_PERF)
 		return
 	# v0.1.6.71.1 (Option A): t_frac ist ZEIT-normalisiert (vergangene
 	# Sekunden / Gesamtdauer), NICHT das distanz-normalisierte
@@ -327,19 +352,24 @@ func _process(delta: float) -> void:
 	var t_frac := streak_progress
 	# Guard ist != 0 (nicht > 0): 0 ist der Reset-Sentinel (stop_effect),
 	# negative Clocks (Selftest injiziert vergangen-datierte Starts,
-	# Check (12)) muessen ebenfalls als gesetzt gelten.
-	if _active and _warp_start_ms != 0 and _total_warp_s > 0.0:
+	# Check (12)) muessen ebenfalls als gesetzt gelten. v0.1.6.75:
+	# external_timing deaktiviert die Wanduhr — dann ist streak_progress
+	# (Exit-State-Machine) die SINGLE t_frac-Autoritaet.
+	if _active and not external_timing and _warp_start_ms != 0 and _total_warp_s > 0.0:
 		t_frac = (Time.get_ticks_msec() - _warp_start_ms) * 0.001 / _total_warp_s
 	var cap := clampf(float(CONTROLS.get_option("warp_fx_alpha_cap")), 0.1, 1.0)
 	var sharp := 1.0 if bool(CONTROLS.get_option("warp_fx_4k_sharp")) else 0.0
 	var target := warp_fx_hull(t_frac, Time.get_ticks_msec() * 0.001, cap)
 	var k := 1.0 - exp(-delta / STREAK_SMOOTH_S)
 	_streak_smooth = lerpf(_streak_smooth, target, k)
-	# v0.1.6.72: die Röhre lebt an DERSELBEN geglätteten Huelle (Prompt:
-	# "KEINE neue Timing-Logik"); 4k_sharp steuert hier die FBM-Oktaven-
-	# zahl der Röhre (true: 4, false: 2 — Bestands-Option wiederverwendet).
+	# v0.1.6.73 (§8): PURE visuelle Layer-Gewichte auf DERSELBEN Zeit-
+	# basis (t_frac) — keine unabhängigen Effekt-Timer; warp_fx_hull()
+	# bleibt die Autorität, die Gewichte formen die einzelnen Layer.
+	var weights := VISUAL_WEIGHTS.all_weights(t_frac)
+	# v0.1.6.72/73: die Röhre lebt an DERSELBEN geglätteten Huelle;
+	# 4k_sharp schaltet die FBM-Oktavenzahl (true: 5, false: 2 — §7).
 	if _tunnel != null:
-		_tunnel.set_hull(_streak_smooth, cap, 4.0 if sharp > 0.5 else 2.0)
+		_tunnel.set_hull(_streak_smooth, cap, OCTAVES_SHARP if sharp > 0.5 else OCTAVES_PERF, weights)
 	if _streak_smooth < STREAK_HIDE_BELOW and target <= STREAK_HIDE_BELOW:
 		_streak_smooth = 0.0
 		_streak_layer.visible = false
@@ -354,6 +384,12 @@ func _process(delta: float) -> void:
 	_streak_mat.set_shader_parameter("intensity", _streak_smooth)
 	_streak_mat.set_shader_parameter("alpha_cap", cap)
 	_streak_mat.set_shader_parameter("sharp_4k", sharp)
+	# v0.1.6.73: Layer-C/D/E-Hüllen + gemeinsame Zeitbasis (warp_phase
+	# treibt nur die Blitz-Wellen-Progression; t_frac kann bei langen
+	# Warps > 1 sein => clamp).
+	for key in STREAK_WEIGHT_KEYS:
+		_streak_mat.set_shader_parameter(key, weights[key])
+	_streak_mat.set_shader_parameter("warp_phase", clampf(t_frac, 0.0, 1.0))
 
 
 ## Warp-Effekte einschalten (idempotent): FOV captured + auf WARP_FOV gesetzt,
@@ -410,5 +446,5 @@ func stop_effect() -> void:
 		_streak_layer.visible = false
 	# v0.1.6.72: die Röhre sofort verbergen (wie der Streak-Layer).
 	if _tunnel != null:
-		_tunnel.set_hull(0.0, 1.0, 2.0)
+		_tunnel.set_hull(0.0, 1.0, OCTAVES_PERF)
 	_active = false
