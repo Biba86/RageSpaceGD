@@ -3,20 +3,22 @@ extends Control
 ## Zieluebersicht: Filter-Tabs, sortierbare Spalten, Auswahl-Box,
 ## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
-## fitting_window.gd -> fitting_module_list.gd). Die Fenster-Chrome
-## (Drag-Leiste, Pin/Close-Overlay fuer beide Pfade, Resize-
-## Grip, Default-Platzierung + Pin-Fix-State) lebt in
-## scripts/overview_window_chrome.gd (Nacharbeit 6.6 / 6.6b).
+## fitting_window.gd -> fitting_module_list.gd).
+##
+## Fenster-Chrome (v0.1.6.78, UI-Design-Grundlage Schritt 2): die generische
+## scripts/window_chrome.gd baut Rahmen (game_frame_builder.gd), Titelband +
+## Titel-Label, Content-Container, Drag-Leiste, Pin/Minimize/Close-Buttons, Grip,
+## Default-Platzierung + Pin-Fix-State selbst — das Panel fuellt nur
+## `content` und verbindet `close_requested`. Chrome-Selbst-Test:
+## window_chrome_selftest.gd.
 ##
 ## Daten: overview_model.gd (Zeilen/Distanzen/Filter/Bookmarks), gespiest
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
-## Rahmen (v0.1.6.22, v0.1.6.76): prozeduraler Builder
-## (overview_frame_builder.gd) im Look von overview_frame.webp —
-## 9-Slice des WebP ist verworfen (Title/Icons/Raster eingebrannt ⇒
-## Verzerrung; s. Builder-Kopf). Theme-Grundlage: ui_theme_builder.gd.
-## Chrome-Selbst-Test: overview_window_chrome_selftest.gd.
+## Rahmen-Look (v0.1.6.22, v0.1.6.76): prozedural im Stil von
+## overview_frame.webp — 9-Slice des WebP ist verworfen (Title/Icons/Raster
+## eingebrannt ⇒ Verzerrung; s. Builder-Kopf). Theme-Grundlage: ui_theme_builder.gd.
 ##
 ## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
 ## (network.lock_target; Server-Quittung per combat_result_received) und
@@ -29,13 +31,11 @@ extends Control
 const LOCALES := preload("res://scripts/locales.gd")
 const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
-const OVERVIEW_WINDOW_CHROME_SCRIPT := preload("res://scripts/overview_window_chrome.gd")
-const OVERVIEW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/overview_window_chrome_selftest.gd")
-const OVERVIEW_FRAME_BUILDER_SCRIPT := preload("res://scripts/overview_frame_builder.gd")
+## v0.1.6.78 (UI-Design-Grundlage Schritt 2): generische Fenster-Chrome +
+## deren Selbst-Test (Rahmen/Titelband/Content/Greometrie owns die Chrome).
+const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
+const WINDOW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/window_chrome_selftest.gd")
 const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
-## v0.1.6.76 (UI-Design-Grundlage): zentrale Tokens + Theme-Builder.
-const UI_TOKENS_SCRIPT := preload("res://scripts/ui_tokens.gd")
-const UI_THEME_SCRIPT := preload("res://scripts/ui_theme_builder.gd")
 
 ## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel wurde erfolgreich angefordert — main.gd
 ## reicht den Zeilen-Namen an das zentrierte Warp-HUD weiter (Zeile
@@ -79,9 +79,6 @@ var _hover_row: String = ""
 var _hover_bracket: String = ""
 
 # --- UI-Referenzen (werden in _ready aufgebaut) ---
-## Zentrierte Panel-Box (Bugfix v0.1.6.9): traegt Rahmen + Content.
-var _panel_box: Control
-var _frame_bg: Control
 var _selected_label: Label
 var _tab_buttons: Array = []
 var _quick_buttons: Array = []
@@ -102,7 +99,6 @@ func _ready() -> void:
 	# Viewport, damit die zentrierte Frame-Box korrekt layoutet (wie AimOverlay).
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_build_frame()
 	_build_ui()
 	# Selbst-Test (nur mit Env RAGESPACE_OVERVIEW_SELFTEST): uebt die
 	# Panel-Pfade headless (Zeilenbau, Tabs, Menue, oeffnen/schliessen).
@@ -112,9 +108,9 @@ func _ready() -> void:
 		if _window_chrome != null:
 			# Chrome-Selftest ist eine Coroutine (wartet Frames, damit
 			# global_position nach dem Layout valide ist; 6.11) und lebt
-			# seit dem Datei-Split in overview_window_chrome_selftest.gd.
-			var chrome_selftest := OVERVIEW_CHROME_SELFTEST_SCRIPT.new()
-			chrome_selftest.setup(_window_chrome)
+			# seit dem Datei-Split in window_chrome_selftest.gd.
+			var chrome_selftest := WINDOW_CHROME_SELFTEST_SCRIPT.new()
+			chrome_selftest.setup(_window_chrome, self)
 			var chrome_errors: int = await chrome_selftest.run()
 			if chrome_errors != 0:
 				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
@@ -159,7 +155,7 @@ func open_window() -> void:
 	visible = true
 	# Platzierung beim Oeffnen (Prompt 6.11 Pkt. 5): Pin => Fix-State
 	# (Viewport-% -> px), sonst Default-Formel (rechts 1 % / oben 10 %,
-	# 500x541). Manuelle Geometrie der letzten Oeffnung endet hier; die
+	# 760x640). Manuelle Geometrie der letzten Oeffnung endet hier; die
 	# Geometrie owns die Fenster-Chrome.
 	if _window_chrome != null:
 		_window_chrome.apply_open_geometry()
@@ -211,9 +207,9 @@ func get_bracket_targets() -> Array:
 ## v0.1.6.16 (Prompt 6.6d): Weltraumbereich des Fensters (Viewport-Px) —
 ## main.gd clamped das Mausrad daran: Zeiger ueber dem Panel => GUI scrollt.
 func window_rect() -> Rect2:
-	if _panel_box == null:
+	if _window_chrome == null:
 		return Rect2()
-	return _panel_box.get_global_rect()
+	return _window_chrome.get_global_rect()
 
 
 ## Hover-Melden (Zeilen per Signal, Brackets per Aufruf bei Wechsel):
@@ -240,47 +236,26 @@ func is_context_menu_open() -> bool:
 	return _model != null and _model.menu_open
 
 
-## Rahmen (v0.1.6.76): prozedural im Look von overview_frame.webp (siehe
-## overview_frame_builder.gd — 9-Slice des Webp verworfen). mouse_filter IGNORE.
-func _build_frame() -> void:
-	_panel_box = Control.new()
-	_panel_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_panel_box)
-	_panel_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_panel_box.offset_left = -PANEL_W * 0.5
-	_panel_box.offset_top = -PANEL_H * 0.5
-	_panel_box.offset_right = PANEL_W * 0.5
-	_panel_box.offset_bottom = PANEL_H * 0.5
-	# Builder haengt Haupt-Rahmen + 44-px-Titelband an _panel_box; das
-	# Haupt-Panel kommt zurueck (Full-Rect + mouse_filter IGNORE setzt der
-	# Builder selbst).
-	_frame_bg = OVERVIEW_FRAME_BUILDER_SCRIPT.build(_panel_box)
-
-
-## Content (v0.1.6.76 Margen aus ui_tokens.gd): Tabs, Auswahl-Box,
-## Kopfzeile, Zeilenliste. Haengt als FULL_RECT-Kind an der zentrierten
-## _panel_box (Bugfix v0.1.6.9: bisher an der Fullscreen-Wurzel ⇒ Layout
-## oben-links). Oben = 44-px-Band + 8 Puffer (fix, an Chrome-Marge gebunden).
+## Fenster-Chrome (v0.1.6.78, UI-Design-Grundlage Schritt 2): die generische
+## window_chrome.gd baut Rahmen (game_frame_builder.gd im Look von
+## overview_frame.webp), Titelband + Titel-Label, Content-Container,
+## Drag-Leiste, Pin/Close-Buttons und Grip selbst. Das Panel fuellt nur
+## `content` und verbindet close_requested mit close_window().
+## (Bugfix-Historie v0.1.6.9: der Content haengt an der Fenster-Chrome,
+## nicht an der Fullscreen-Wurzel — sonst Layout oben-links.)
 func _build_ui() -> void:
-	# v0.1.6.76: gemeinsames Theme (cached) — Label-/Button-Zustaende +
-	# PanelContainer-Standard (Zeilen) kommen aus den zentralen Tokens.
-	var theme := UI_THEME_SCRIPT.build()
-	var content := MarginContainer.new()
-	content.theme = theme
-	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# Godot 4: MarginContainerInsets laufen ueber Theme-Konstanten (wie in
-	# controls_menu.gd) — direkte margin_*-Properties gibt es hier nicht.
-	# Oben = 44-px-Titelband + 8 px Puffer (fix).
-	content.add_theme_constant_override("margin_left", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_SIDE))
-	content.add_theme_constant_override("margin_top", 52)
-	content.add_theme_constant_override("margin_right", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_SIDE))
-	content.add_theme_constant_override("margin_bottom", int(UI_TOKENS_SCRIPT.CONTENT_MARGIN_BOTTOM))
-	_panel_box.add_child(content)
+	_window_chrome = WINDOW_CHROME_SCRIPT.new()
+	add_child(_window_chrome)
+	_window_chrome.setup(LOCALES.t("overview.title"), PANEL_W, PANEL_H)
+	_window_chrome.close_requested.connect(close_window)
+	# Expliziter Typ: _window_chrome ist ungetypt (Variant) — `:=` koennte
+	# den Content-Typ nicht ableiten (Parse-Fehler, wuerde main.gd brechen).
+	var content: MarginContainer = _window_chrome.content
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	content.add_child(vbox)
-	# Titel lebt im 44-px-Band des Frame-Builders (kein zweites Titel-Label
-	# im Content — v0.1.6.23: Doppel-Titel raus).
+	# Titel lebt im 44-px-Band der Chrome (kein zweites Titel-Label im
+	# Content — v0.1.6.23: Doppel-Titel raus).
 	# Filter-Tabs (exklusive Gruppe; umbrechen bei Enge — bleiben so immer
 	# innerhalb des Fensters, Layout-Nacharbeit nach 1920x1080-Screenshot).
 	var tab_row := HFlowContainer.new()
@@ -377,10 +352,6 @@ func _build_ui() -> void:
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
-	# Fenster-Chrome (v0.1.6.10) zuletzt erzeugt (Input-Prioritaet).
-	_window_chrome = OVERVIEW_WINDOW_CHROME_SCRIPT.new()
-	_panel_box.add_child(_window_chrome)
-	_window_chrome.build(self, _panel_box, content, PANEL_W, PANEL_H, 52, false)
 
 
 # ---------------------------------------------------------------------------

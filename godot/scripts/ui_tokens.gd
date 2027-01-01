@@ -14,7 +14,7 @@ extends RefCounted
 ## Zeilenraster sind INS Bild eingebrannt und wuerden beim Strecken
 ## verzerren (Prompt: "verzerrte Ecken oder einfaches Strecken sind nicht
 ## akzeptabel"). Der Rahmen wird deshalb prozedural in diesem Stil
-## nachgebaut (overview_frame_builder.gd); das WebP bleibt die visuelle
+## nachgebaut (game_frame_builder.gd); das WebP bleibt die visuelle
 ## Referenz. HUD-Konsole bleibt an hud_console.svg ausgerichtet.
 
 # ---------------------------------------------------------------------------
@@ -87,12 +87,12 @@ const BORDER_OUTER_W := 2.0
 const BORDER_SHEEN_W := 6.0
 const BORDER_INNER_W := 1.0
 ## Leichte Eckrundung — die harten 45-Grad-Fasen der Referenz-Ecken
-## zeichnet overview_frame_builder.gd zusaetzlich als Akzent-Layer.
+## zeichnet game_frame_builder.gd zusaetzlich als Akzent-Layer.
 const FRAME_RADIUS := 3.0
 
 # ---------------------------------------------------------------------------
 # Geometrie: Layout / Abstaende (Px-Basis; das Fenster selbst skaliert
-# nicht mit der DPI — Geometry owns die overview_window_chrome.gd)
+# nicht mit der DPI — Geometry owns die window_chrome.gd)
 # ---------------------------------------------------------------------------
 ## Titelband-Hoehe (fix, wie bisher; Chrome-Content-Top = Band + 8).
 const BAND_H := 44.0

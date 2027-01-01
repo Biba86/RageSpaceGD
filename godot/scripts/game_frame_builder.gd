@@ -1,28 +1,29 @@
 extends RefCounted
-## Prozeduraler Fenster-Rahmen des Uebersichts-Panels (Prompt 6.11
-## Follow-up, v0.1.6.11; v0.1.6.22: ZIELENSENSOREN-Look; v0.1.6.76:
-## Neubau nach `godot/assets/ui/overview_frame.webp`).
+## Prozeduraler Fenster-Rahmen (UI-Design-Grundlage Schritt 2, v0.1.6.78:
+## aus overview_frame_builder.gd verallgemeinert — das Titel-Label owned
+## jetzt die window_chrome.gd, der Builder zeichnet nur noch das Band).
+## Historie: Prompt 6.11 Follow-up, v0.1.6.11; v0.1.6.22: ZIELENSENSOREN-
+## Look; v0.1.6.76: Neubau nach `godot/assets/ui/overview_frame.webp`.
 ##
 ## 9-Slice-Pruefung (v0.1.6.76): das Referenz-WebP ist NICHT als
-## NinePatch-Textur tauglich — Titeltext ("OVERVIEW"), Pin/Min/Close-
-## Icons und das Zeilenraster sind ins Bild eingebrannt und wuerden
-## beim Strecken der Mittelzone verzerren (Prompt-Auflage: keine
-## verzerrten Ecken, kein Strecken des ganzen Bildes). Der Rahmen wird
-## deshalb prozedural im Stil des Referenz-Bildes aufgebaut:
+## NinePatch-Textur tauglich — Titeltext, Pin/Close-Icons und das
+## Zeilenraster sind ins Bild eingebrannt und wuerden beim Strecken der
+## Mittelzone verzerren (Prompt-Auflage: keine verzerrten Ecken, kein
+## Strecken des ganzen Bildes). Der Rahmen wird deshalb prozedural im
+## Stil des Referenz-Bildes aufgebaut:
 ##
 ##   1. Aussenglow   — weicher Cyan-Halo ausserhalb der harten Kante
 ##   2. Body-Panel   — dunkle Flaeche + 2-px-Aussenkante (#296f9c)
 ##   3. Bevel-Sheen  — 6-px-halftransparentes Lichtband (#5796b7)
 ##   4. Innenkante   — 1 px hell (#79b7d4, Referenz y=103/104)
 ##   5. Eck-Akzente  — 45-Grad-Fase-Highlight + Eckwinkel-Aeste
-##   6. Titelband    — fest 44 px (skaliert NICHT mit der Panel-Hoehe)
+##   6. Titelband    — fest 44 px (skaliert NICHT mit der Fenster-Hoehe)
 ##
 ## Alle Farben/Geometrien stammen aus ui_tokens.gd (zentrale Tokens,
 ## Pixel-Abtastung des Referenz-Bildes). Muster: locales.gd /
 ## tooltip_style.gd (RefCounted + static funcs per preload, kein
-## `class_name`). Aufgerufen aus overview_panel.gd::_build_frame.
+## `class_name`). Aufgerufen aus window_chrome.gd::setup.
 
-const LOCALES := preload("res://scripts/locales.gd")
 const TOKENS := preload("res://scripts/ui_tokens.gd")
 
 
@@ -71,7 +72,6 @@ static func build(panel_box: Control) -> Control:
 	corners.draw.connect(_draw_corner_accents.bind(corners))
 	_build_title_band(panel_box)
 	return body
-
 
 ## Full-Rect-Layer-Kind: add_child VOR den Offsets (Node-zuerst-Regel),
 ## mouse_filter IGNORE (der Rahmen faengt keinen Input).
@@ -127,7 +127,9 @@ static func _draw_corner_accents(layer: Control) -> void:
 ## panel_box (nicht im Content) — die Chrome legt ihre Drag-Leiste
 ## darueber (MOUSE_FILTER_STOP), das Band selbst ignoriert die Maus.
 ## Flaeche BG_TITLE (Referenz TITEL-PROFIL), untere Kante 1 px dunkle
-## Aussenkanten-Trennung; OVERVIEW-Label links (TEXT_TITLE, 14 px).
+## Aussenkanten-Trennung. Das Titel-Label lebt seit v0.1.6.78 in der
+## window_chrome.gd (der Titel ist je Fenster setzt — hier bleibt der
+## Builder frei von Locale-Abhaengigkeit).
 static func _build_title_band(panel_box: Control) -> void:
 	var band := Panel.new()
 	var sb := StyleBoxFlat.new()
@@ -141,15 +143,3 @@ static func _build_title_band(panel_box: Control) -> void:
 	panel_box.add_child(band)
 	band.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	band.offset_bottom = TOKENS.BAND_H
-	var label := Label.new()
-	label.text = LOCALES.t("overview.title")
-	label.add_theme_font_size_override("font_size", TOKENS.FONT_SIZE)
-	label.add_theme_color_override("font_color", TOKENS.TEXT_TITLE)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	band.add_child(label)
-	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	label.offset_left = TOKENS.LABEL_PADDING
-	# Referenz-Abgleich: rechts Platz fuer Pin/Minimize/Close reservieren.
-	label.offset_right = -TOKENS.TITLE_BUTTON_RESERVE
-

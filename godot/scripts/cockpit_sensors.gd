@@ -1,7 +1,7 @@
 extends RefCounted
 ## Target-Sensors-Panel des Cockpit-HUDs (Roadmap Prompt 6.7/6.13,
 ## v0.1.6.13) — ausgelagert aus cockpit_hud.gd wegen des 450-Zeilen-
-## Dateilimits (Muster: overview_window_chrome.gd). Oben links zeigt das
+## Dateilimits (Muster: window_chrome.gd). Oben links zeigt das
 ## Panel das gesperrte Ziel: Name, Typ, Distanz in f64 (Zwei-Ebenen-Regel,
 ## Vector3 aus dem Snapshot) mit der 6.6-Quantisierung (50 m / 5 km) und
 ## Tempo, plus Ziel-Schild/-Hull-Balken im Steps-Look. Palette, Label- und

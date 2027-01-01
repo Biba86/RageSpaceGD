@@ -20,7 +20,7 @@ extends Node
 ## + Summen-Zeile "[RMB-SELFTEST] Fehler: N".
 ##
 ## Kein `class_name` (headless-freundlich, Muster wie
-## overview_window_chrome_selftest.gd). Die Panel-Mitglieder werden
+## window_chrome_selftest.gd). Die Panel-Mitglieder werden
 ## direkt angesteuert (GDScript-Privat ist Konvention, keine Sperre).
 
 ## Max. Wartezeit auf die ersten Zeilen (Server-Boot + Verbindung +
