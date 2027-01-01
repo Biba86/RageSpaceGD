@@ -67,6 +67,11 @@ var _manual := false
 var _procedural_frame := false
 var _strip: Control
 var _pin_button: Button
+## Referenz-Abgleich (overview_frame.webp): dritte Fensterbuttons-Reihe
+## Pin | Minimize | Close — Minimize klappt das Fenster auf das Titelband.
+var _min_button: Button
+var _minimized := false
+var _restore_h := BASE_H
 var _close_button: Button
 var _grip: Panel
 
@@ -89,9 +94,14 @@ func build(panel, panel_box: Control, content: Control, width: float, height: fl
 	_build_buttons()
 	_build_grip()
 	if not asset_path:
-		# Fallback (kein Frame-Asset): Overlay-Buttons zeigen eigene Glyphen.
+		# Fallback (kein Frame-Asset): Overlay-Buttons zeigen eigene Glyphen
+		# (Reihenfolge wie Referenz: Pin | Minimize | Close).
 		_pin_button.text = "📌"
+		_min_button.text = "—"
 		_close_button.text = "✕"
+	else:
+		# Asset-Pfad: keine Icon-Box im SVG-Crop fuer Minimize => verbergen.
+		_min_button.visible = false
 	set_panel_size(width, height)
 
 
@@ -103,6 +113,10 @@ func build(panel, panel_box: Control, content: Control, width: float, height: fl
 func set_panel_size(width: float, height: float) -> void:
 	_panel_w = clampf(width, MIN_SIZE.x, MAX_SIZE.x)
 	_panel_h = clampf(height, MIN_SIZE.y, MAX_SIZE.y)
+	if _minimized:
+		# Zusammengefasst bleibt die Hoehe ans Titelband gebunden (der
+		# MIN_SIZE-Clamp greift erst beim Restore wieder).
+		_panel_h = PROCEDURAL_BAND_H
 	_apply_panel_box()
 	_apply_content_margin()
 	_apply_child_layout()
@@ -278,14 +292,17 @@ func _apply_child_layout() -> void:
 	_grip.size = Vector2(GRIP_SIZE, GRIP_SIZE)
 
 
-## Prozedural-Pfad: Pin/✕ rechts im 44-px-Band (28x24, zentriert, 40 px Gap).
+## Prozedural-Pfad: Pin/Min/✕ rechts im 44-px-Band (28x24, zentriert,
+## 40 px Gap — Reihenfolge wie die Referenz: Pin | Minimize | Close).
 func _place_fallback_buttons() -> void:
 	var y := (PROCEDURAL_BAND_H - FALLBACK_BUTTON_SIZE.y) * 0.5
 	var close_x := _panel_w - FALLBACK_BUTTON_SIZE.x - FALLBACK_BUTTON_MARGIN
-	_pin_button.size = FALLBACK_BUTTON_SIZE
-	_pin_button.position = Vector2(close_x - FALLBACK_BUTTON_GAP, y)
 	_close_button.size = FALLBACK_BUTTON_SIZE
 	_close_button.position = Vector2(close_x, y)
+	_min_button.size = FALLBACK_BUTTON_SIZE
+	_min_button.position = Vector2(close_x - FALLBACK_BUTTON_GAP, y)
+	_pin_button.size = FALLBACK_BUTTON_SIZE
+	_pin_button.position = Vector2(close_x - FALLBACK_BUTTON_GAP * 2.0, y)
 
 
 func _place_icon_button(button: Button, box: Rect2, sx: float, sy: float) -> void:
@@ -308,6 +325,8 @@ func _build_strip() -> void:
 func _build_buttons() -> void:
 	_pin_button = _make_icon_button()
 	_pin_button.pressed.connect(_toggle_pin)
+	_min_button = _make_icon_button()
+	_min_button.pressed.connect(_toggle_minimize)
 	_close_button = _make_icon_button()
 	_close_button.pressed.connect(_on_close_pressed)
 	# Dezente Hover-Toene, damit die transparenten Buttons auffindbar bleiben.
@@ -315,11 +334,13 @@ func _build_buttons() -> void:
 	pin_hover.bg_color = Color(0.75, 0.9, 1.0, 0.10)
 	pin_hover.set_corner_radius_all(3)
 	_pin_button.add_theme_stylebox_override("hover", pin_hover)
+	_min_button.add_theme_stylebox_override("hover", pin_hover)
 	var close_hover := StyleBoxFlat.new()
 	close_hover.bg_color = Color(0.95, 0.35, 0.35, 0.18)
 	close_hover.set_corner_radius_all(3)
 	_close_button.add_theme_stylebox_override("hover", close_hover)
 	add_child(_pin_button)
+	add_child(_min_button)
 	add_child(_close_button)
 
 
@@ -438,6 +459,26 @@ func _apply_pin_visual() -> void:
 		_pin_button.add_theme_stylebox_override("normal", sb)
 	else:
 		_pin_button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+
+
+## Minimize (Referenz-Button 2/3): klappt das Fenster auf das 44-px-Titel-
+## band zusammen (Content + Grip ausgeblendet, Leiste bleibt drag-faehig);
+## der zweite Klick stellt die vorige Hoehe wieder her. Pin/Resize/Clamp
+## und der Fix-State bleiben unveraendert (bestehendes Fensterhalten).
+func _toggle_minimize() -> void:
+	if _minimized:
+		_minimized = false
+		_content.visible = true
+		_grip.visible = true
+		set_panel_size(_panel_w, _restore_h)
+	else:
+		_restore_h = _panel_h
+		_minimized = true
+		_content.visible = false
+		_grip.visible = false
+		_panel_h = PROCEDURAL_BAND_H
+		_apply_panel_box()
+		_apply_child_layout()
 
 
 func _on_close_pressed() -> void:

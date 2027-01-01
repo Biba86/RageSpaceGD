@@ -41,6 +41,10 @@ const COL_TYPE_FRAC := 0.15
 const COL_SPEED_FRAC := 0.13
 const COL_DIST_MIN_W := 56.0
 const COL_SEP := 4.0
+## Layout-Nacharbeit (Screenshot-Abnahme): Mindestbreite der Tabelle
+## (Kopfzeile + Zeilenliste). Darunter scrollt der Tabellen-Scroll-
+## container horizontal, statt Spalten/Rahmen zu ueberstrahlen.
+const TABLE_MIN_W := 480.0
 
 ## Spaltenbreiten (px) fuer eine Listenbreite — Reihenfolge: Glyph |
 ## Distanz | Name | Typ | Tempo. Geteilt mit der Panel-Kopfzeile (6.6d).
@@ -64,7 +68,11 @@ static func column_widths(avail: float) -> Array:
 		type_w *= k
 		speed_w *= k
 		name_w *= k
-	return [glyph, dist, name_w, type_w, speed_w]
+	# Layout-Nacharbeit: floor — Container runden Kinder-Minima nach oben
+	# (ceil); mit Float-Breiten ueberstroegen Kopfzeilen-/Zeilen-Minima
+	# `avail` um wenige px und ein horizontaler Scrollbalken (bzw. eine
+	# ueberstehende table_box) erschiene bei passender Breite.
+	return [floorf(glyph), floorf(dist), floorf(name_w), floorf(type_w), floorf(speed_w)]
 
 ## Zeilen-Glyphe je Art (Fallback fuer unbekannte Arten: "?").
 const GLYPHS := {

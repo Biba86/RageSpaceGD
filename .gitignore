@@ -29,3 +29,4 @@ ragespace_world.db
 # Analyse-Videos/GIFs (zu gross fuer Git)
 *.mp4
 *.webm
+*.exr

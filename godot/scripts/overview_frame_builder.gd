@@ -150,4 +150,6 @@ static func _build_title_band(panel_box: Control) -> void:
 	band.add_child(label)
 	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	label.offset_left = TOKENS.LABEL_PADDING
+	# Referenz-Abgleich: rechts Platz fuer Pin/Minimize/Close reservieren.
+	label.offset_right = -TOKENS.TITLE_BUTTON_RESERVE
 

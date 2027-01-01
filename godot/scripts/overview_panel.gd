@@ -88,6 +88,10 @@ var _quick_buttons: Array = []
 ## Kopfzeilen-Spalten breiten sich proportional zur Zeilenliste auf (6.6d).
 var _header_spacer: Control
 var _header_buttons: Array = []
+## Layout-Nacharbeit (Screenshot-Abnahme): Kopfzeile + Zeilenliste leben im
+## gemeinsamen table_box-VBox-Kind des Tabellen-Scrollcontainers.
+var _header_row: HBoxContainer
+var _table_scroll: ScrollContainer
 var _empty_label: Label
 
 
@@ -277,9 +281,11 @@ func _build_ui() -> void:
 	content.add_child(vbox)
 	# Titel lebt im 44-px-Band des Frame-Builders (kein zweites Titel-Label
 	# im Content — v0.1.6.23: Doppel-Titel raus).
-	# Filter-Tabs (exklusive Gruppe).
-	var tab_row := HBoxContainer.new()
-	tab_row.add_theme_constant_override("separation", 4)
+	# Filter-Tabs (exklusive Gruppe; umbrechen bei Enge — bleiben so immer
+	# innerhalb des Fensters, Layout-Nacharbeit nach 1920x1080-Screenshot).
+	var tab_row := HFlowContainer.new()
+	tab_row.add_theme_constant_override("h_separation", 4)
+	tab_row.add_theme_constant_override("v_separation", 4)
 	var group := ButtonGroup.new()
 	for filter_name in OVERVIEW_MODEL_SCRIPT.FILTERS:
 		var button := Button.new()
@@ -318,6 +324,24 @@ func _build_ui() -> void:
 		quick_row.add_child(button)
 		_quick_buttons.append(button)
 	vbox.add_child(quick_row)
+	# Tabelle: Kopfzeile + Zeilenliste in EINEM ScrollContainer (horizontal
+	# und vertikal AUTO): gemeinsame Breite = 1:1-Alignment von Spalten und
+	# Kopfzeile; bei Enge Scrollbalken statt Ueberlauf ueber den Rahmen
+	# (clip_contents); der ScrollContainer kapselt ausserdem die
+	# Min-Size-Feedback-Schleife aus 6.6c/6.6e strukturell ab.
+	var table_scroll := ScrollContainer.new()
+	table_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	table_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	table_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	table_scroll.clip_contents = true # v0.1.6.19: nichts ueber den Rahmen
+	vbox.add_child(table_scroll)
+	_table_scroll = table_scroll
+	var table_box := VBoxContainer.new()
+	# Mindestbreite der Tabelle: darunter scrollt horizontal (Zeilen/
+	# Spalten bleiben lesbar), statt den Rahmen zu ueberstrahlen.
+	table_box.custom_minimum_size.x = OVERVIEW_ROW_LIST_SCRIPT.TABLE_MIN_W
+	table_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	table_scroll.add_child(table_box)
 	# Kopfzeile: vier sortierbare Spalten + Glyph-Spacer der Zeilenliste.
 	var header_row := HBoxContainer.new()
 	header_row.add_theme_constant_override("separation", OVERVIEW_ROW_LIST_SCRIPT.COL_SEP)
@@ -333,13 +357,9 @@ func _build_ui() -> void:
 		button.pressed.connect(_on_header_pressed.bind(HEADER_COLUMNS[i][0]))
 		header_row.add_child(button)
 		_header_buttons.append(button)
-	vbox.add_child(header_row)
-	# Zeilenliste (ScrollContainer) + Leer-Hinweis.
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.clip_contents = true # v0.1.6.19: keine Zeilen ueber den Rahmen
-	vbox.add_child(scroll)
+	table_box.add_child(header_row)
+	_header_row = header_row
+	# Zeilenliste + Leer-Hinweis.
 	_row_list = OVERVIEW_ROW_LIST_SCRIPT.new()
 	_row_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_row_list.setup(self, _model)
@@ -347,9 +367,13 @@ func _build_ui() -> void:
 	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Sprung an main.gd forwarden
 	# (dort verdrahtet der Jump-Controller das Signal mit request_jump).
 	_row_list.stargate_jump_requested.connect(jump_requested.emit)
-	scroll.add_child(_row_list)
+	table_box.add_child(_row_list)
 	_empty_label = Label.new()
 	_empty_label.text = LOCALES.t("overview.empty")
+	# Layout-Nacharbeit: umbrechen statt 221-px-Minumbreite — sonst treibt
+	# der Leer-Hinweis bei schmalem Fenster die ganze Content-Spalte ueber
+	# den Rahmen (Min-Size-Feedback via MarginContainer).
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_label.visible = false
 	vbox.add_child(_empty_label)
 	_row_list.set_empty_label(_empty_label)
@@ -561,19 +585,17 @@ func _request_cancel_warp() -> void:
 
 ## v0.1.6.16 (6.6d): Kopfzeilen-Spalten proportional — folgt dem Resize live.
 func _on_row_list_columns_resized(avail: float) -> void:
-	if _header_buttons.is_empty() or _header_spacer == null or avail <= 0.0:
+	if _header_buttons.is_empty() or _header_spacer == null or avail <= 0.0 or _table_scroll == null:
 		return
-	# v0.1.6.23: Feedback-Brecher — die Kopfzeile liegt AUSSENN des Scrolls
-	# und liefert ihren Min-Width an den Content; würde sie aus der
-	# MESSUNG wachsen, skaliert der Content bei jedem Layout-Pass um
-	# 4×Separation hoch (Runaway ⇒ Zeilen ragen rechts über den Rahmen).
-	# Quelle ist deshalb die autoritative Zielbreite (Box − Margins), nicht
-	# die gemessene Breite.
-	if _panel_box != null:
-		# −36 statt −28: Margin-Paare (28) + Ceil-Spiel der HBox-Kinder (~5) +
-		# Reserve; sonst uebersteht der Content den Rahmen um 3 px.
-		avail = minf(avail, maxf(_panel_box.size.x - 36.0, 0.0))
-	var widths: Array = OVERVIEW_ROW_LIST_SCRIPT.column_widths(avail)
+	# Layout-Nacharbeit (Screenshot-Abnahme): Kopfzeile und Zeilenliste
+	# liegen im gemeinsamen table_box (1:1-Alignment). Die Zielbreite leitet
+	# sich vom Scroll-Viewport ab (eltern-getrieben, stabil) NICHT von der
+	# Zeilenlisten-Messung: sonst feedbackt die Kopfzeilen-Min-Size in die
+	# table_box-Breite zurück und bliebe auf der groessten bisherigen avail
+	# haengen (Runaway wie 6.6c/6.6e). Unter TABLE_MIN_W zeigt der Scroll
+	# einen horizontalen Balken statt zu quetschen.
+	var target := maxf(_table_scroll.size.x, OVERVIEW_ROW_LIST_SCRIPT.TABLE_MIN_W)
+	var widths: Array = OVERVIEW_ROW_LIST_SCRIPT.column_widths(target)
 	_header_spacer.custom_minimum_size.x = float(widths[0])
 	for i in _header_buttons.size():
 		_header_buttons[i].custom_minimum_size.x = float(widths[i + 1])

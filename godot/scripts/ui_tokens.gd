@@ -96,6 +96,10 @@ const FRAME_RADIUS := 3.0
 # ---------------------------------------------------------------------------
 ## Titelband-Hoehe (fix, wie bisher; Chrome-Content-Top = Band + 8).
 const BAND_H := 44.0
+## Rechts-Versatz des Titel-Labels: Platz fuer die drei Referenz-Fenster-
+## buttons (Pin | Minimize | Close) des Titelbands — der Titel laeuft nie
+## unter die Buttons.
+const TITLE_BUTTON_RESERVE := 120.0
 const CONTENT_MARGIN_TOP := 52
 const CONTENT_MARGIN_SIDE := 14
 const CONTENT_MARGIN_BOTTOM := 12

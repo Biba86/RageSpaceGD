@@ -11,6 +11,8 @@ extends RefCounted
 ## Platzierung, Fix-State-Roundtrip, Drag/Resize-Simulation, den
 ## Prozedural-Pfad-Smoke, Asset-Pfad-Checks, Tooltip-Optik (Szenario 7)
 ## sowie v0.1.6.24: Drag-Clamp + Rechts-Snap (8) und Pin/✕ end-to-end (9).
+## Layout-Nacharbeit (Screenshot-Abnahme): Minimize-Collapse (10) und
+## Tabelle-im-Rahmen (11).
 ## v0.1.6.54: Das Ende ist wieder OFFEN (Re-Open + Model-Reset) — im
 ## kombinierten Lauf mit RAGESPACE_RMB_SELFTEST braucht dessen Zeilen-Wartung
 ## ein sichtbares Panel (feed_snapshot fuettert nur bei Sichtbarkeit).
@@ -169,6 +171,25 @@ func run() -> int:
 	errors += _check(not _chrome._pinned and _chrome._fixed_state.is_empty() and _chrome._strip.mouse_filter == Control.MOUSE_FILTER_STOP, "Chrome: Pin-Button pressed (2.) => entfixiert")
 	_chrome._close_button.pressed.emit()
 	errors += _check(_chrome._panel != null and not _chrome._panel.visible, "Chrome: Close-Button pressed => Fenster zu")
+	# Szenario 10 (Layout-Nacharbeit): Minimize (Referenz-Button 2/3) klappt
+	# das Fenster auf das Titelband zusammen; der zweite Klick stellt die
+	# Hoehe wieder her (Pin/Resize/Clamp bleiben unangetastet).
+	_reopen()
+	await _chrome.get_tree().process_frame
+	var h10: float = _chrome._panel_h
+	_chrome._min_button.pressed.emit()
+	errors += _check(_chrome._minimized and not _chrome._content.visible and _chrome._panel_h == CHROME.PROCEDURAL_BAND_H, "Chrome: Minimize => Titelband")
+	_chrome._min_button.pressed.emit()
+	errors += _check(not _chrome._minimized and _chrome._content.visible and _chrome._panel_h == h10, "Chrome: MinimizeRestore => Hoehe zurueck")
+	# Szenario 11 (Layout-Nacharbeit): Tabelle bleibt im Rahmen — der
+	# Tabellen-Scrollcontainer liegt vollstaendig in der Panel-Box
+	# (Default UND Min-Clamp) und Kopfzeile/Zeilenliste teilen die
+	# gemeinsame Breite (1:1-Alignment der Spalten).
+	if _chrome._panel != null:
+		errors += _check_table_inside(_chrome._panel, "Chrome: Tabelle im Rahmen (Default)")
+		_chrome.set_panel_size(CHROME.MIN_SIZE.x, CHROME.MIN_SIZE.y)
+		await _chrome.get_tree().process_frame
+		errors += _check_table_inside(_chrome._panel, "Chrome: Tabelle im Rahmen (Min)")
 
 	# WHY Re-Open + Model-Reset statt close_window() (v0.1.6.54): Szenario 9
 	# laesst das Panel bewusst zu — im Einzel-Lauf ist das gleichgueltig, im
@@ -187,6 +208,19 @@ func run() -> int:
 	return errors
 
 
+## Layout-Nacharbeit: der Tabellen-Scrollcontainer liegt vollstaendig in
+## der Panel-Box (nichts wird ueber den Rahmen gezeichnet), und Kopfzeile +
+## Zeilenliste teilen die gemeinsame Breite des table_box.
+func _check_table_inside(panel, label: String) -> int:
+	var box: Rect2 = panel._panel_box.get_global_rect()
+	var scroll: Rect2 = panel._table_scroll.get_global_rect()
+	var inside: bool = scroll.position.x >= box.position.x - 0.5 \
+		and scroll.end.x <= box.end.x + 0.5 \
+		and scroll.end.y <= box.end.y + 0.5
+	var aligned: bool = absf(panel._header_row.size.x - panel._row_list.size.x) < 1.0
+	return _check(inside and aligned, label)
+
+
 ## Oeffnungs-Zyklus ueber den realen Panel-Pfad (open_window platziert neu).
 func _reopen() -> void:
 	if _chrome._panel != null:
@@ -202,11 +236,12 @@ func _assert_default(label: String, expected: Rect2) -> int:
 	return _check(near and sized, label)
 
 
-## Prueft: beide Fallback-Buttons der uebergebenen Chrome liegen vollstaendig
-## im Titelband-Rechteck (0..Panelbreite x 0..44 px; rechtsbuendig + zentriert).
+## Prueft: alle drei Fallback-Buttons (Pin | Min | Close) der uebergebenen
+## Chrome liegen vollstaendig im Titelband-Rechteck (0..Panelbreite x
+## 0..44 px; rechtsbuendig + zentriert).
 func _buttons_inside_band(chrome) -> bool:
 	var width: float = chrome._panel_w
-	for button in [chrome._pin_button, chrome._close_button]:
+	for button in [chrome._pin_button, chrome._min_button, chrome._close_button]:
 		if button.position.x < 0.0 or button.position.y < 0.0:
 			return false
 		if button.position.x + button.size.x > width + 0.5:
