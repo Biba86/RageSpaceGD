@@ -248,39 +248,40 @@ func run() -> int:
 	_simulate_handle(R12.DIR_BOTTOM, rect12.position + Vector2(rect12.size.x * 0.5, rect12.size.y), Vector2(0.0, 40.0))
 	errors += _check(_chrome._current_rect().position == rect12.position and _chrome._resize_start_rect == rect12, "Chrome: Live-Resize unten (Anker-Startrect)")
 
-	# Szenario 13 (v0.1.6.83): SVG-Textur-Rahmen (UI-Design-Grundlage
-	# Schritt 5) — 9-Slice-Layer (frame_skin/frame_min) + Hellpunkte,
-	# Minimiert-Umschaltung der Layer-Sichtbarkeit, UpperCase-Titel und
-	# die gezeichnete Pin-Klammerfassung (keine zusaetzliche Node, keine
-	# Input-Flaeche, resize-stabil um den Pin verankert).
+	# Szenario 13 (v0.1.6.84): Referenz-Skin als 9-Slice-Textur —
+	# Layer frame_skin/frame_min (Rampe + Hellpunkte entfallen: die neue
+	# Skin traegt Separator + Lichtkanten selbst), asymmetrische
+	# Bleed-Offsets (48/48/79/83), Minimiert-Umschaltung der
+	# Layer-Sichtbarkeit, UpperCase-Titel und die gezeichnete Pin-
+	# Klammerfassung (keine zusaetzliche Node, keine Input-Flaeche,
+	# resize-stabil um den Pin verankert).
 	# Synthetische Instanz wie Szenario 5 (unabhaengig vom Live-Panel).
 	var proc13 = CHROME.new()
 	_chrome.add_child(proc13)
 	proc13.setup("abc", 520.0, CHROME.BASE_H)
 	var skin13: NinePatchRect = proc13.get_node_or_null("frame_skin")
 	var min_skin13: NinePatchRect = proc13.get_node_or_null("frame_min")
-	var light_top13: Control = proc13.get_node_or_null("frame_edge_light_top")
-	var light_bottom13: Control = proc13.get_node_or_null("frame_edge_light_bottom")
-	var ramp13: Control = proc13.get_node_or_null("frame_ramp")
-	var patch_ok13: bool = skin13 != null and min_skin13 != null \
-		and light_top13 != null and light_bottom13 != null and ramp13 != null
+	var patch_ok13: bool = skin13 != null and min_skin13 != null
 	if patch_ok13:
 		patch_ok13 = skin13.texture != null and min_skin13.texture != null \
 			and skin13.region_rect == TOKENS.FRAME_REGION \
 			and min_skin13.region_rect == TOKENS.MIN_REGION \
 			and skin13.patch_margin_left == TOKENS.FRAME_NINEPATCH_MARGIN \
-			and absf(skin13.offset_left + 48.0) < 0.01 \
-			and skin13.visible and not min_skin13.visible \
-			and light_top13.visible and light_bottom13.visible and ramp13.visible
-	errors += _check(patch_ok13, "Chrome13: 9-Slice-Layer (Textur, Regionen, Margen, 48-px-Bleed, Initial-Sichtbarkeit)")
-	errors += _check(ramp13 != null and absf(ramp13.offset_left - 64.0) < 0.01, "Chrome13: Rampe im Mittelsegment (x64..W-64)")
+			and skin13.patch_margin_bottom == TOKENS.FRAME_PATCH_MARGIN_BOTTOM \
+			and min_skin13.patch_margin_left == TOKENS.MIN_NINEPATCH_MARGIN \
+			and absf(skin13.offset_left + TOKENS.FRAME_BLEED_LEFT) < 0.01 \
+			and absf(skin13.offset_top + TOKENS.FRAME_BLEED_TOP) < 0.01 \
+			and absf(skin13.offset_right - TOKENS.FRAME_BLEED_RIGHT) < 0.01 \
+			and absf(skin13.offset_bottom - TOKENS.FRAME_BLEED_BOTTOM) < 0.01 \
+			and absf(min_skin13.offset_left + TOKENS.FRAME_BLEED_LEFT) < 0.01 \
+			and absf(min_skin13.offset_right - TOKENS.FRAME_BLEED_RIGHT) < 0.01 \
+			and skin13.visible and not min_skin13.visible
+	errors += _check(patch_ok13, "Chrome13: 9-Slice-Layer (Texturen, Regionen, Margen, asymmetrischer Bleed, Initial-Sichtbarkeit)")
 	proc13._toggle_minimize()
-	var min_swap13: bool = not skin13.visible and min_skin13.visible \
-		and not light_top13.visible and not light_bottom13.visible and not ramp13.visible
+	var min_swap13: bool = not skin13.visible and min_skin13.visible
 	proc13._toggle_minimize()
-	var restore_swap13: bool = skin13.visible and not min_skin13.visible \
-		and light_top13.visible and light_bottom13.visible and ramp13.visible
-	errors += _check(min_swap13 and restore_swap13, "Chrome13: Minimiert-Swap Skin <-> Band-Zeile (+ Rampe/Hellpunkte)")
+	var restore_swap13: bool = skin13.visible and not min_skin13.visible
+	errors += _check(min_swap13 and restore_swap13, "Chrome13: Minimiert-Swap Skin <-> Band-Zeile")
 	var tb13 = proc13._title_bar
 	errors += _check(tb13.get_child_count() == 4 and tb13._pin_bracket_polys().size() == 2, "Chrome13: Pin-Klammer gezeichnet, keine zusaetzliche Node")
 	errors += _check(_pin_flank_ok(tb13), "Chrome13: Klammer flankt Pin (klar zum Min-Button)")

@@ -78,21 +78,38 @@ const BUTTON_BORDER_DISABLED := Color("#1a394e")
 # ---------------------------------------------------------------------------
 # Geometrie: Rahmen (Px)
 # ---------------------------------------------------------------------------
-## v0.1.6.83: 9-Slice-Textur-Rahmen (game_frame_builder.gd)
-## Skin (640x700): Body (48,48,544,604) rx5, 64-px-Eck-Panzerung, Halo +
-## Corner-Bloom, Titelband, Bevel-Sheen-Ring. NinePatch-Margen 112 =>
-## Panzerung/Band-Enden in den Fix-Zellen; Mittelzelle (112..528 x
-## 112..588) = flache Body-Fuellung (reiner Streck-Kandidat).
+## v0.1.6.84: Referenz-Skin als 9-Slice-Textur (game_frame_builder.gd).
+## Skin (640x700, Referenz-Render): Hard-Frame-Box x 48..561 / y 57..617,
+## Titelband y 58..91 + Separator 92..93, Eck-Panzerung x 37..572 /
+## y 41..622, Glow-Halo ~20-28 px. Die Frame-Box liegt im Canvas NICHT
+## zentriert (rechts 79 / unten 83 Rand vs. links 48 / oben 48) =>
+## asymmetrische Bleed-Offsets (FRAME_BLEED_*), sonst landete die rechte
+## Hard-Kante bei Fenster-W-31 (Content-Überstand). Mittelzelle
+## (112..528 x 112..584) = flache Body-Fuellung (Alpha 229-231, 0 helle
+## Pixel) => nahtfreier Stretch.
 const FRAME_TEXTURE := "res://assets/ui/overview_frame_skin.svg"
 const FRAME_REGION := Rect2(0, 0, 640, 700)
+## NinePatch-Margen: L/R/T 112 (Mittelzelle verifiziert flach), B 116 —
+## die BL/BR-Panzerung reicht bis y 585 (= 115 px vom Boden); 112 wuerde
+## ein 3-px-Sliver in die Streckzelle ziehen.
 const FRAME_NINEPATCH_MARGIN := 112
-## Minimiert-Zustand: 54-px-Band-Zeile (Frame-Basis + Band) aus derselben
-## Textur; Margin 64 (Panzerung) nur horizontal — Hoehe == Region-Hoehe
-## => Vertikal identitaet (nine_patch ohne Margin-Validierung, verifiziert).
-const MIN_REGION := Rect2(48, 48, 544, 54)
-const MIN_NINEPATCH_MARGIN := 64
-## Kanten-Hellpunkte (120x4, ~4 px ausserhalb Ober-/Unter-Kante, zentriert).
-const EDGE_LIGHTS_TEXTURE := "res://assets/ui/overview_frame_edge_lights.svg"
+const FRAME_PATCH_MARGIN_BOTTOM := 116
+## Asymmetrische Bleed-Offsets (Textur-Hard-Box-Abstaende zu den
+## Canvas-Raendern: links 48, oben 48 [Band-Kante y58 -> Fenster-y 10],
+## rechts 79, unten 83). Native 9-Slice-Groesse: 513x569 (Textur 1:1).
+const FRAME_BLEED_LEFT := 48.0
+const FRAME_BLEED_TOP := 48.0
+const FRAME_BLEED_RIGHT := 79.0
+const FRAME_BLEED_BOTTOM := 83.0
+## Minimiert-Zustand: eigene Band-Textur (640x102 = 48 px oberer Bleed +
+## 54 px sichtbares Band: Kante y58, Band 60..91, Separator 92..93, Body-
+## Stummel 94..101). Region (0,48,640,54) => Vertikal 1:1 (Margin T/B = 0,
+## Hoehen gleich); horizontal dieselbe Geometrie wie der Skin => Margin
+## 112 + Bleed 48/79. Min-Hoehe bleibt BAND_H = 54 px (y-Konstanten
+## unveraendert: Titelband Fenster-y 10..54, Content ab 62).
+const MIN_TEXTURE := "res://assets/ui/overview_frame_min.svg"
+const MIN_REGION := Rect2(0, 48, 640, 54)
+const MIN_NINEPATCH_MARGIN := 112
 ## Aussenkanten-Breite des frueheren prozeduralen Stacks — bleibt als
 ## Referenzwert bestehen (der Textur-Rahmen traegt seine Kanten selbst).
 const BORDER_OUTER_W := 2.0
@@ -103,16 +120,13 @@ const FRAME_RADIUS := 4.0
 # Geometrie: Layout / Abstaende (Px-Basis; das Fenster selbst skaliert
 # nicht mit der DPI — Geometry owns die window_chrome.gd)
 # ---------------------------------------------------------------------------
-## Titelband-Geometrie: Band 44 px hoch bei y=10 (SVG-Band (58,58)-
-## (582,102): ueber + unter dem Band bleibt die 10-px-Fenster-Basis
-## sichtbar); Chrome-Band-Offset = BAND_TOP, Band-Hoehe = BAND_H.
+## Titelband-Geometrie: Band 44 px hoch bei y=10 (Skin-Band-Kante y58 bei
+## Fenster-y 10: ueber + unter dem Band bleibt die 10-px-Fenster-Basis
+## sichtbar); Chrome-Band-Offset = BAND_TOP, Band-Hoehe = BAND_H. Die Skin
+## traegt Trennlinie + Lichtkanten selbst — keine Zusatz-Layer mehr
+## (v0.1.6.84: frame_ramp / frame_edge_light_top/bottom entfallen).
 const BAND_TOP := 10.0
 const BAND_H := 44.0
-## Rampe unter dem Band-Trenner (SVG-Linien y102 #b6e4f5@.62 + y104
-## #85bcd9@.34, je 2 px): der Builder zeichnet sie im Mittelsegment
-## x64..W-64 (Eck-Panzerungs-Arme bleiben frei), Fenster-Y 54..58.
-const BAND_RAMP_TOP := Color("#b6e4f59e")
-const BAND_RAMP_BOTTOM := Color("#85bcd957")
 # ---------------------------------------------------------------------------
 # Geometrie: Layout / Abstaende (Px-Basis; das Fenster selbst skaliert
 ## buttons (Pin | Minimize | Close) des Titelbands — der Titel laeuft nie

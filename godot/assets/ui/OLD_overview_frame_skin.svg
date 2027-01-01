@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="700" viewBox="0 0 640 700">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#85bcd9"/>
+      <stop offset="0.45" stop-color="#347da7"/>
+      <stop offset="1" stop-color="#1d5578"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9d8ee" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#4d91b5" stop-opacity=".05"/>
+    </linearGradient>
+    <radialGradient id="cornerGlow">
+      <stop offset="0" stop-color="#70d7ff" stop-opacity=".48"/>
+      <stop offset=".40" stop-color="#58b8ed" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#67a2c9" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Transparent canvas; only the panel skin is drawn. The outer glow needs 24 px of bleed. -->
+  <!-- Soft halo, built from simple strokes so it survives SVG texture import without filters. -->
+  <rect x="46" y="46" width="548" height="608" rx="8" fill="none" stroke="#67a2c9" stroke-opacity=".012" stroke-width="34"/>
+  <rect x="46" y="46" width="548" height="608" rx="8" fill="none" stroke="#67a2c9" stroke-opacity=".025" stroke-width="24"/>
+  <rect x="46" y="46" width="548" height="608" rx="8" fill="none" stroke="#67a2c9" stroke-opacity=".045" stroke-width="14"/>
+  <rect x="46" y="46" width="548" height="608" rx="8" fill="none" stroke="#67a2c9" stroke-opacity=".085" stroke-width="6"/>
+
+  <!-- Broad corner bloom, strongest at the four armored corners. -->
+  <ellipse cx="52" cy="52" rx="45" ry="43" fill="url(#cornerGlow)"/>
+  <ellipse cx="588" cy="52" rx="45" ry="43" fill="url(#cornerGlow)"/>
+  <ellipse cx="52" cy="648" rx="45" ry="43" fill="url(#cornerGlow)"/>
+  <ellipse cx="588" cy="648" rx="45" ry="43" fill="url(#cornerGlow)"/>
+
+  <!-- Main translucent body. Keep title and content widgets as separate Godot controls. -->
+  <rect x="48" y="48" width="544" height="604" rx="5" fill="#1e3040" fill-opacity=".94" stroke="#296f9c" stroke-width="2.5"/>
+  <rect x="53" y="53" width="534" height="594" rx="3" fill="none" stroke="#224c67" stroke-width="3"/>
+  <rect x="56" y="56" width="528" height="588" rx="2" fill="none" stroke="#85bcd9" stroke-opacity=".96" stroke-width="1.5"/>
+
+  <!-- Narrow bevel sheen (Design-Entscheidung D-A): thin ring hugging the
+       body outline — lives entirely in the 9-patch cap cells (margins 112),
+       so no stretch cell ever distorts it. Drawn before the armor so the
+       corner plates cover the ring's corners. -->
+  <rect x="50" y="50" width="540" height="600" rx="4" fill="none" stroke="url(#sheen)" stroke-width="6"/>
+
+  <!-- Title band with the bright separator ramp. -->
+  <path d="M58 58 H582 V102 H58 Z" fill="#1a4258" fill-opacity=".97"/>
+  <path d="M58 59 H582" fill="none" stroke="#375c76" stroke-opacity=".88" stroke-width="2"/>
+  <path d="M58 101 H582" fill="none" stroke="#d4f1ff" stroke-opacity=".95" stroke-width="1"/>
+  <path d="M58 102 H582" fill="none" stroke="#b6e4f5" stroke-opacity=".62" stroke-width="2"/>
+  <path d="M58 104 H582" fill="none" stroke="#85bcd9" stroke-opacity=".34" stroke-width="2"/>
+
+  <!-- Stepped armor plates. The top-left path is mirrored for the other corners. -->
+  <g fill="#0e1e2a" stroke="#17394d" stroke-width="1">
+    <path d="M48 48 H112 V55 H77 L62 70 V112 H55 V77 H48 Z"/>
+    <path d="M48 48 H112 V55 H77 L62 70 V112 H55 V77 H48 Z" transform="translate(640 0) scale(-1 1)"/>
+    <path d="M48 48 H112 V55 H77 L62 70 V112 H55 V77 H48 Z" transform="translate(0 700) scale(1 -1)"/>
+    <path d="M48 48 H112 V55 H77 L62 70 V112 H55 V77 H48 Z" transform="translate(640 700) scale(-1 -1)"/>
+  </g>
+  <!-- Lit chamfer and inner seams on each corner. -->
+  <g fill="none" stroke="#7ab7d6" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M50 74 V50 H75"/>
+    <path d="M50 74 V50 H75" transform="translate(640 0) scale(-1 1)"/>
+    <path d="M50 74 V50 H75" transform="translate(0 700) scale(1 -1)"/>
+    <path d="M50 74 V50 H75" transform="translate(640 700) scale(-1 -1)"/>
+  </g>
+  <g fill="none" stroke="#cfe8f2" stroke-opacity=".9" stroke-width="1">
+    <path d="M58 80 V72 L72 58 H83"/>
+    <path d="M58 80 V72 L72 58 H83" transform="translate(640 0) scale(-1 1)"/>
+    <path d="M58 80 V72 L72 58 H83" transform="translate(0 700) scale(1 -1)"/>
+    <path d="M58 80 V72 L72 58 H83" transform="translate(640 700) scale(-1 -1)"/>
+  </g>
+
+</svg>
