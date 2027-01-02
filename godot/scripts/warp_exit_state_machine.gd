@@ -84,7 +84,13 @@ const STATE_DONE := "done"
 const STATE_ABORTED := "aborted"
 
 ## Wire-Phasen (messages.rs::WarpTelemetryPhase, Kleinbuchstaben am Wire).
-const PHASES_ACTIVE := ["aligning", "accelerating", "cruising", "decelerating", "dropout"]
+## v0.1.6.95 (Roadmap 6.10): "aligning" bewusst NICHT aktiv — der Server
+## sendet die Align-Phase sofort bei Warp-Bestellung, das Schiff dreht sich
+## aber erst. Der Tunnel soll exakt beim echten Warp-Start (erste aktive
+## Phase = "accelerating") laufen, nicht schon waehrend des Ausrichtens;
+## ein reines Align-Manöver (auto_warp = false) bekommt dadurch ueberhaupt
+## keinen Tunnel mehr (es folgt kein Warp).
+const PHASES_ACTIVE := ["accelerating", "cruising", "decelerating", "dropout"]
 ## Phasen mit Tempo-Pflicht (das Schiff muss schon Warp-Tempo gehabt haben,
 ## bevor ein Fall UNTER die Schwelle als Dropout zaehlen darf).
 const PHASES_SPEED_CHECK := ["cruising", "decelerating"]

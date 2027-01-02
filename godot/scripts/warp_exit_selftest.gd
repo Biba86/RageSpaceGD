@@ -56,7 +56,7 @@ func _check(condition: bool, label: String) -> int:
 	return 0
 
 
-## (1) Frischer Zustand + idle/''-Feeds starten nichts.
+## (1) Frischer Zustand + idle/''/aligning-Feeds starten nichts.
 func _group1_fresh() -> void:
 	var sm = EXIT_SM.new()
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_IDLE, "(1) frischer Zustand = idle")
@@ -66,8 +66,9 @@ func _group1_fresh() -> void:
 	_errors += _check(sm.remaining_delay_s() == 0.0, "(1) keine Rest-Verzoegerung")
 	sm.feed("idle", 0.0, 0.0)
 	sm.feed("", 0.0, 1.0)
+	sm.feed("aligning", 0.0, 1.5)
 	sm.tick(2.0)
-	_errors += _check(sm.state_name() == EXIT_SM.STATE_IDLE, "(1) idle/''-Feeds starten keinen Warp")
+	_errors += _check(sm.state_name() == EXIT_SM.STATE_IDLE, "(1) idle/''/aligning-Feeds starten keinen Warp")
 	_errors += _check(sm.t_frac() == 0.0, "(1) idle-Feed laedt t_frac nicht")
 
 
@@ -75,7 +76,7 @@ func _group1_fresh() -> void:
 ## (6.71.1-Abnahmekriterium: Anstieg->Blitz in den ersten ~2 s).
 func _group2_buildup() -> void:
 	var sm = EXIT_SM.new()
-	sm.feed("aligning", 0.0, 0.0)
+	sm.feed("accelerating", 0.0, 0.0)
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_BUILDUP, "(2) erste aktive Phase -> buildup")
 	_errors += _check(sm.is_active(), "(2) buildup ist aktiv (Glue startet den Effekt)")
 	sm.tick(0.0)
@@ -88,7 +89,7 @@ func _group2_buildup() -> void:
 	# Blitz-1-Peak-Scan ueber die ersten 2 s (frame-genau getaktet — die
 	# 5-Hz-Telemetrie des echten Spiels ist hier bewusst nicht beteiligt).
 	var sm2 = EXIT_SM.new()
-	sm2.feed("aligning", 0.0, 0.0)
+	sm2.feed("accelerating", 0.0, 0.0)
 	var peak := 0.0
 	var peak_t := -1.0
 	for i in range(41):
@@ -252,7 +253,7 @@ func _group7_stale_timeout() -> void:
 ## was_fast-Reset); der zweite Exit feuert ebenso GENAU EINMAL.
 func _group8_second_warp() -> void:
 	var sm = EXIT_SM.new()
-	sm.feed("aligning", 0.0, 0.0)
+	sm.feed("accelerating", 0.0, 0.0)
 	sm.tick(EXIT_SM.BUILDUP_S)
 	sm.feed("cruising", SIM_V_WARP_MPS, 2.0)
 	sm.feed("decelerating", 95.0, 2.2)
@@ -263,7 +264,7 @@ func _group8_second_warp() -> void:
 	sm.tick(t_blend + EXIT_SM.EXIT_SEQ_S + T_EPS)
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_DONE, "(8) Test-Praemisse: erster Warp done")
 	_errors += _check(sm.consume_stop(), "(8) Test-Praemisse: Stop consumed")
-	sm.feed("aligning", 0.0, 5.0)
+	sm.feed("accelerating", 0.0, 5.0)
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_BUILDUP, "(8) neuer Warp aus done -> buildup")
 	sm.tick(5.0)
 	_errors += _check(sm.t_frac() == 0.0, "(8) Buildup startet wieder bei t_frac 0")
@@ -292,7 +293,7 @@ func _group9_fadeout_takeover() -> void:
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_COOLDOWN, "(9) Test-Praemisse: cooldown")
 	sm.tick(2.4 + EXIT_SM.EXIT_DELAY_S)
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_FADEOUT, "(9) Test-Praemisse: fadeout laeuft")
-	sm.feed("aligning", 0.0, 2.4 + EXIT_SM.EXIT_DELAY_S + 0.05)
+	sm.feed("accelerating", 0.0, 2.4 + EXIT_SM.EXIT_DELAY_S + 0.05)
 	_errors += _check(sm.state_name() == EXIT_SM.STATE_BUILDUP, "(9) Takeover: neuer Warp -> buildup")
 	_errors += _check(sm.t_frac() == 0.0, "(9) Takeover startet die Rampe wieder bei 0")
 	sm.tick(2.4 + EXIT_SM.EXIT_DELAY_S + 0.05 + EXIT_SM.BUILDUP_S)
@@ -433,7 +434,7 @@ func _group13_determinism() -> void:
 	for run_index in range(2):
 		var sm = EXIT_SM.new()
 		var traj: Array = []
-		sm.feed("aligning", 0.0, 0.0)
+		sm.feed("accelerating", 0.0, 0.0)
 		for i in range(200):
 			var t := float(i) * 0.05
 			if i % 10 == 0 and i <= 140:

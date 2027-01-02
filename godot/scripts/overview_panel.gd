@@ -44,6 +44,9 @@ const OVERVIEW_SELFTEST_RUNNER_SCRIPT := preload("res://scripts/overview_selftes
 ## das zentrierte Warp-HUD weiter. Ergibt sich aus _request_warp (Erfolgspfade).
 signal warp_requested(target_name: String)
 
+## v0.1.6.95 (Roadmap 6.10): Anflug-Anfrage-Forwarding (Throttle-Reset in main.gd).
+signal approach_requested(target_name: String)
+
 ## v0.1.6.52 (6.9c): „Springen" auf Stargate-Zeile — main.gd reicht die
 ## Katalog-ID an activate_stargate. Forwarding aus overview_row_list.gd.
 signal jump_requested(gate_id: String)
@@ -112,9 +115,10 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
-	# v0.1.6.94: das Aktions-Modul emittiert sein eigenes warp_requested —
-	# genau EINMAL (in _ready) mit dem Panel-Signal verbunden.
+	# v0.1.6.94/6.10: das Aktions-Modul emittiert seine Signale — jeweils
+	# EINMAL (in _ready) verbunden (approach_requested = Throttle-Reset).
 	_actions.warp_requested.connect(warp_requested.emit)
+	_actions.approach_requested.connect(approach_requested.emit)
 	# Selbst-Test (nur mit Env RAGESPACE_OVERVIEW_SELFTEST): uebt die
 	# Panel-Pfade headless — Orchestrierung in overview_selftest_runner.gd.
 	if OS.get_environment("RAGESPACE_OVERVIEW_SELFTEST") != "":

@@ -483,6 +483,9 @@ func _ready() -> void:
 	# v0.1.6.47 (Roadmap 6.8s): Warp-Ziel der Uebersicht an das zentrierte
 	# Warp-HUD reichen (Zeile "Warp zu: <Name>").
 	overview_panel.warp_requested.connect(_on_warp_requested)
+	# v0.1.6.95 (Roadmap 6.10): Anflug-Anfrage aus der Uebersicht —
+	# Throttle-Reset gegen den server-seitigen Anflug-Abbruch (dispatch).
+	overview_panel.approach_requested.connect(_on_approach_requested)
 	# v0.1.6.52 (Roadmap 6.9c): Sprungtor-Jump-Controller — das Panel
 	# forwarded die Kontextmenue-Aktion "Springen" (Stargate-Zeilen im
 	# 2,5-km-Jump-Gate) an den Controller, der activate_stargate auf der
@@ -1191,6 +1194,20 @@ func _on_combat_result(success: bool, message: String) -> void:
 func _on_warp_requested(target_name: String) -> void:
 	if warp_hud != null:
 		warp_hud.set_target(target_name)
+
+
+## v0.1.6.95 (Roadmap 6.10): Uebersichts-Zeile per Doppelklick zum Anflug
+## angefordert. Der analoge Throttle (6.68: haelt beim Loslassen) wird hier
+## zurueckgesetzt, BEVOR der naechste FlightInput das Alt-Statement senden
+## wuerde — der Server bricht einen laufenden Anflug bei thrust != 0 ab
+## (net/dispatch.rs). Die Signal-Kette laeuft synchron im Input-Event, der
+## Reset landet damit vor dem FlightInput-Send dieses Frames. Nebeneffekt
+## (dokumentiert, gewollt): Bei Server-Ablehnung ("Ziel bereits < 500 m")
+## bremst das Schiff statt zu gleiten; W halten ramped den Throttle wieder
+## hoch = Manual-Override.
+func _on_approach_requested(target_name: String) -> void:
+	_throttle = 0.0
+	print("RageSpace: Anflug '%s' angefordert — Throttle zurueckgesetzt." % target_name)
 
 
 ## v0.1.6.53 (Roadmap 6.9d): Das Uebersichts-Panel forderte "Springen" an —

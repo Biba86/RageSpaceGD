@@ -16,6 +16,13 @@ extends RefCounted
 ## "Warp zu: <Name>"). Ergibt sich aus request_warp (Erfolgspfade).
 signal warp_requested(target_name: String)
 
+## v0.1.6.95 (Roadmap 6.10): Anflug erfolgreich angefordert — main.gd setzt
+## den analogen Throttle zurueck (ein alter Throttle-Halt wuerde den
+## server-seitigen Anflug sofort abbrechen). Gleiches Forwarding-Muster wie
+## warp_requested; nur der Uebersichts-Pfad emittet (3D-Doppelklick laeuft
+## ueber space_objects_controller und bleibt bewusst unangetastet).
+signal approach_requested(target_name: String)
+
 ## NetworkNode-Referenz (einmalig via setup_network()); ungetypt, weil die
 ## GDExtension-Klasse keinen class_name hat.
 var _network: Node = null
@@ -119,7 +126,9 @@ func request_align(row: Dictionary) -> void:
 ## Server fliegt mit 50 % Schub zum Ziel (Ankunft bei ~500 m,
 ## Drehrate <= 90 Grad/s); Abbruch per manuellem FlightInput oder
 ## Ctrl+Space (request_cancel_warp bricht auch den Anflug). Antwort
-## via warp_result_received, Fehler ebenfalls.
+## via warp_result_received, Fehler ebenfalls. v0.1.6.95 (Roadmap 6.10): bei
+## Erfolg geht approach_requested mit dem Zeilen-Namen raus (Throttle-Reset
+## in main.gd gegen den server-seitigen Anflug-Abbruch bei Alt-Throttle).
 func request_approach(row: Dictionary) -> void:
 	var entity_id := int(row.get("entity_id", -1))
 	var row_id := str(row.get("row_id", ""))
@@ -129,12 +138,14 @@ func request_approach(row: Dictionary) -> void:
 	if entity_id >= 0:
 		if _network.align_to_target(entity_id, true):
 			print("RageSpace: Anflug angefordert: entity_id=%d." % entity_id)
+			approach_requested.emit(str(row.get("name", "")))
 		else:
 			push_warning("RageSpace: Anflug fehlgeschlagen (entity_id=%d)." % entity_id)
 	elif row_id.begins_with("obj:"):
 		var object_id := row_id.substr(4)
 		if _network.align_to_object(object_id, true):
 			print("RageSpace: Anflug angefordert: object_id=%s." % object_id)
+			approach_requested.emit(str(row.get("name", "")))
 		else:
 			push_warning("RageSpace: Anflug fehlgeschlagen (object_id=%s)." % object_id)
 	else:
