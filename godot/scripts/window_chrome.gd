@@ -14,7 +14,7 @@ extends Control
 ## fuellt `content` und verbindet `close_requested`. Drag/Resize-Motion laeuft
 ## in _input() (Node-Ebene); Drag wird gegen den Viewport geclampt und rastet
 ## am rechten Rand ein (EDGE_SNAP_PX); Resize haelt die gegenueberliegende
-## Kante/Ecke fest (MIN/MAX- + Viewport-Clamps). Selbst-Test: window_chrome_selftest.gd.
+## Kante/Ecke fest (MIN- + Viewport-Clamps; feste MAX-Obergrenze entfiel v0.1.6.85). Selbst-Test: window_chrome_selftest.gd.
 ## Kein `class_name` (headless-freundlich, Muster wie overview_panel.gd).
 
 signal close_requested
@@ -34,6 +34,8 @@ const BASE_H := 640.0
 const GRIP_SIZE := 16.0
 ## v0.1.6.16 (6.6d): Min-Breite 200 (proportionale Spalten skalieren bis dahin).
 const MIN_SIZE := Vector2(200.0, 300.0)
+## v0.1.6.85: als feste Obergrenze entfallen (der Viewport begrenzt jetzt,
+## siehe _max_size()) — MAX_SIZE bleibt nur Fallback bei degeneriertem Viewport.
 const MAX_SIZE := Vector2(900.0, 800.0)
 ## Default-Platzierung (6.11 Pkt. 5): Rechter Rand 1 % vom Viewport-Rand,
 ## Oberkante 10 % unten; Startgroesse aus setup()-Args. 1920x1080 =>
@@ -50,7 +52,7 @@ var _title_bar = null
 var _strip: Control
 var _resize_handles
 var _grip: Panel
-## Live-Fenster-Groesse (auf MIN_SIZE/MAX_SIZE geclampt).
+## Live-Fenster-Groesse (unten MIN_SIZE, oben die Viewport-Obergrenze — v0.1.6.85).
 var _panel_w := 500.0
 var _panel_h := BASE_H
 ## Anker-Zustand: CENTER bis zum ersten Drag, danach TOP_LEFT (frei platziert).
@@ -118,8 +120,9 @@ func bring_to_front() -> void:
 
 ## Setzt die Fenster-Groesse (geclamped) und layoutet Box + Chrome-Kinder neu.
 func set_panel_size(width: float, height: float) -> void:
-	_panel_w = clampf(width, MIN_SIZE.x, MAX_SIZE.x)
-	_panel_h = clampf(height, MIN_SIZE.y, MAX_SIZE.y)
+	var max_sz := _max_size()
+	_panel_w = clampf(width, MIN_SIZE.x, max_sz.x)
+	_panel_h = clampf(height, MIN_SIZE.y, max_sz.y)
 	if _minimized:
 		# Zusammengeklappt: die Hoehe bleibt band-gebunden (der MIN_SIZE-
 		# Clamp greift erst beim Restore wieder).
@@ -163,6 +166,18 @@ func _viewport_size() -> Vector2:
 	if vp == null:
 		return Vector2.ZERO
 	return vp.get_visible_rect().size
+
+
+## Viewport-Obergrenze (v0.1.6.85): die feste MAX_SIZE-Obergrenze entfaellt —
+## begrenzt wird jetzt vom Viewport. Kleinst-Viewport-Regel: liegt ein
+## Achsmaß unter MIN_SIZE, gewinnt MIN_SIZE (clampf bleibt definiert, min <=
+## max; das Fenster darf dann ueber den Viewport hinausragen — Headless 64x64).
+## Degenerierter Viewport (<= 0): Fallback MAX_SIZE.
+func _max_size() -> Vector2:
+	var vp := _viewport_size()
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		return MAX_SIZE
+	return Vector2(maxf(vp.x, MIN_SIZE.x), maxf(vp.y, MIN_SIZE.y))
 
 
 ## Default-Formel (pur, testbar): 1 % rechter Rand, 10 % oben, Startgroesse.
@@ -352,6 +367,9 @@ func _begin_resize(direction: int, start_mouse: Vector2) -> void:
 
 ## v0.1.6.79: Resize-Ziel fuer eine der acht Richtungen (pure Funktion): die
 ## gegenueberliegende Kante/Ecke bleibt fest; Clamps wirken pro Achse.
+## v0.1.6.85: feste MAX_SIZE-Obergrenze entfaellt; der Viewport-Clamp wirkt
+## pro Achse nur, wenn deren Viewportmaß >= MIN_SIZE ist (Kleinst-Viewport-
+## Regel: darunter bleibt MIN_SIZE bestehen — das Fenster darf ueberstehen).
 func _anchored_resize_rect(start_rect: Rect2, start_mouse: Vector2, mouse: Vector2, dir: int, vp: Vector2) -> Rect2:
 	var delta := mouse - start_mouse
 	var w := start_rect.size.x
@@ -364,13 +382,15 @@ func _anchored_resize_rect(start_rect: Rect2, start_mouse: Vector2, mouse: Vecto
 		h -= delta.y
 	elif dir & RESIZE_HANDLES.DIR_BOTTOM:
 		h += delta.y
-	w = clampf(w, MIN_SIZE.x, MAX_SIZE.x)
-	h = clampf(h, MIN_SIZE.y, MAX_SIZE.y)
-	# Viewport-Clamps pro Achse: fixe Kante bleibt fix, ruhende Achse unangetastet.
-	if vp.x > 0.0 and (dir & RESIZE_HANDLES.DIR_RIGHT) != 0: w = minf(w, vp.x - start_rect.position.x)
-	elif vp.x > 0.0 and (dir & RESIZE_HANDLES.DIR_LEFT) != 0: w = minf(w, start_rect.end.x)
-	if vp.y > 0.0 and (dir & RESIZE_HANDLES.DIR_BOTTOM) != 0: h = minf(h, vp.y - start_rect.position.y)
-	elif vp.y > 0.0 and (dir & RESIZE_HANDLES.DIR_TOP) != 0: h = minf(h, start_rect.end.y)
+	w = maxf(w, MIN_SIZE.x)
+	h = maxf(h, MIN_SIZE.y)
+	# Viewport-Clamps pro Achse: fixe Kante bleibt fix, ruhende Achse unangetastet;
+	# Kleinst-Viewport-Regel (v0.1.6.85): greift nur, wenn das Viewportmaß der
+	# Achse >= MIN_SIZE ist — darunter bleibt MIN_SIZE bestehen (Fenster darf ueberstehen).
+	if vp.x >= MIN_SIZE.x and (dir & RESIZE_HANDLES.DIR_RIGHT) != 0: w = minf(w, vp.x - start_rect.position.x)
+	elif vp.x >= MIN_SIZE.x and (dir & RESIZE_HANDLES.DIR_LEFT) != 0: w = minf(w, start_rect.end.x)
+	if vp.y >= MIN_SIZE.y and (dir & RESIZE_HANDLES.DIR_BOTTOM) != 0: h = minf(h, vp.y - start_rect.position.y)
+	elif vp.y >= MIN_SIZE.y and (dir & RESIZE_HANDLES.DIR_TOP) != 0: h = minf(h, start_rect.end.y)
 	# Position erst NACH allen Groessen-Clamps ableiten (fixe Kante = Anker).
 	var x := start_rect.position.x
 	var y := start_rect.position.y

@@ -88,13 +88,41 @@ func _first_row_panel() -> Control:
 
 
 ## Synthetischer RMB-PRESS auf die Mitte der ersten Zeile + Asserts.
+## v0.1.6.86: Klickpunkt = Mitte aus (Zeile ∩ Tabellen-Scroll-Clip). WHY:
+## bei schmalen Panels (headless: MIN_SIZE-Clamp) ist die Zeile breiter als
+## der horizontale Scroll-Clip (TABLE_MIN_W > Viewport) und clip_contents
+## schneidet ab — das geometrische Zeilen-Zentrum kann ausserhalb des Clips
+## liegen, dann feuert gui_input nie (4 FAILs trotz korrektem Produktions-
+## code). ensure_control_visible() scrollt die Zeile ins Sichtfeld; die
+## Intersection-Mitte ist bei jeder Panelbreite trefferbar (Scrollbar-
+## Laengen abgezogen, damit der Punkt nie auf einem Scrollbar-State landet).
 func _rmb_press_and_assert() -> void:
 	var row_node := _first_row_panel()
 	if row_node == null:
 		_errors += 1
 		print("[RMB-SELFTEST] FAIL: erste Zeile hat kein Panel-Node")
 		return
-	var pos := row_node.get_global_rect().get_center()
+	var scroll: ScrollContainer = _panel._table_scroll
+	scroll.ensure_control_visible(row_node)
+	await _host.get_tree().process_frame
+	var clip := scroll.get_global_rect()
+	var vbar := scroll.get_v_scroll_bar()
+	var hbar := scroll.get_h_scroll_bar()
+	if vbar.visible:
+		clip.size.x -= vbar.size.x
+	if hbar.visible:
+		clip.size.y -= hbar.size.y
+	var row_rect := row_node.get_global_rect()
+	var vis := Rect2(
+		maxf(row_rect.position.x, clip.position.x),
+		maxf(row_rect.position.y, clip.position.y),
+		maxf(0.0, minf(row_rect.end.x, clip.end.x) - maxf(row_rect.position.x, clip.position.x)),
+		maxf(0.0, minf(row_rect.end.y, clip.end.y) - maxf(row_rect.position.y, clip.position.y)))
+	if vis.size.x <= 1.0 or vis.size.y <= 1.0:
+		_errors += 1
+		print("[RMB-SELFTEST] FAIL: erste Zeile hat keinen sichtbaren Bereich im Tabellen-Scroll")
+		return
+	var pos := vis.get_center()
 	var ev := InputEventMouseButton.new()
 	ev.button_index = MOUSE_BUTTON_RIGHT
 	ev.pressed = true

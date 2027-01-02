@@ -22,7 +22,6 @@ extends RefCounted
 
 const CHROME := preload("res://scripts/window_chrome.gd")
 const TOKENS := preload("res://scripts/ui_tokens.gd")
-const TOOLTIP_STYLE := preload("res://scripts/tooltip_style.gd")
 
 ## Die unter Test stehende Chrome-Instanz (via setup).
 var _chrome = null
@@ -45,8 +44,11 @@ func run() -> int:
 	var errors := 0
 	_chrome.set_panel_size(100.0, 100.0)
 	errors += _check(_chrome._panel_w == CHROME.MIN_SIZE.x and _chrome._panel_h == CHROME.MIN_SIZE.y, "Chrome: Min-Clamp")
+	# v0.1.6.85: feste MAX_SIZE-Obergrenze entfallen — begrenzt jetzt der
+	# Viewport; headless meldet 64x64 (< MIN_SIZE) => Kleinst-Viewport-Regel:
+	# MIN_SIZE gewinnt (clampf mit min == max bleibt definiert).
 	_chrome.set_panel_size(5000.0, 5000.0)
-	errors += _check(_chrome._panel_w == CHROME.MAX_SIZE.x and _chrome._panel_h == CHROME.MAX_SIZE.y, "Chrome: Max-Clamp")
+	errors += _check(_chrome._panel_w == CHROME.MIN_SIZE.x and _chrome._panel_h == CHROME.MIN_SIZE.y, "Chrome: Kleinst-Viewport => MIN_SIZE (headless 64x64)")
 	_chrome._toggle_pin()
 	errors += _check(_chrome._pinned and _chrome._strip.mouse_filter == Control.MOUSE_FILTER_IGNORE and _chrome._grip.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Chrome: Pin sperrt Drag + Grip")
 	_chrome._toggle_pin()
@@ -122,15 +124,14 @@ func run() -> int:
 	proc.set_panel_size(CHROME.MIN_SIZE.x, CHROME.MIN_SIZE.y)
 	errors += _check(_buttons_inside_band(proc), "Chrome: Buttons im Titelband (Min-Clamp)")
 	proc.set_panel_size(CHROME.MAX_SIZE.x, CHROME.MAX_SIZE.y)
-	errors += _check(_buttons_inside_band(proc), "Chrome: Buttons im Titelband (Max-Clamp)")
+	errors += _check(_buttons_inside_band(proc), "Chrome: Buttons im Titelband (Viewport-Clamp)")
 	errors += _check(proc.content.get_theme_constant("margin_top") == margin_fixed, "Chrome: margin_top fix (kein Resize-Skalen)")
 	_chrome.remove_child(proc)
 	proc.free()
-	# Szenario 7 (v0.1.6.21): Tooltip-Optik der Schnellaktionen der
-	# Auswahl-Box — Helper-Konstanten + StyleBox-Vertrag, tooltip_panel-
-	# Override je Button, tooltip_label == aktuelle Panel-Schriftgroesse.
+	# Szenario 7 (v0.1.6.21): Tooltip-Optik der Schnellaktionen — Checks
+	# liegen in window_chrome_selftest_helpers.gd (450-Zeilen-Budget).
 	if _panel != null:
-		errors += _check_tooltips(_panel)
+		errors += preload("res://scripts/window_chrome_selftest_helpers.gd").new().check_tooltips(_panel)
 
 	# Szenario 8 (v0.1.6.24 Bug 2+3): Drag-Clamp + Rechts-Snap ueber den
 	# realen _input()-Pfad. Headless meldet 64x64 (kleiner als das Panel) —
@@ -207,13 +208,14 @@ func run() -> int:
 	for case12 in [["LEFT", R12.DIR_LEFT, Vector2(-80.0, 0.0), Rect2(320.0, 300.0, 480.0, 300.0)], ["RIGHT", R12.DIR_RIGHT, Vector2(80.0, 0.0), Rect2(400.0, 300.0, 480.0, 300.0)], ["TOP", R12.DIR_TOP, Vector2(0.0, -60.0), Rect2(400.0, 240.0, 400.0, 360.0)], ["BOTTOM", R12.DIR_BOTTOM, Vector2(0.0, 60.0), Rect2(400.0, 300.0, 400.0, 360.0)], ["TOP_LEFT", R12.DIR_TOP_LEFT, Vector2(-80.0, -60.0), Rect2(320.0, 240.0, 480.0, 360.0)], ["TOP_RIGHT", R12.DIR_TOP_RIGHT, Vector2(80.0, -60.0), Rect2(400.0, 240.0, 480.0, 360.0)], ["BOTTOM_LEFT", R12.DIR_BOTTOM_LEFT, Vector2(-80.0, 60.0), Rect2(320.0, 300.0, 480.0, 360.0)], ["BOTTOM_RIGHT", R12.DIR_BOTTOM_RIGHT, Vector2(80.0, 60.0), Rect2(400.0, 300.0, 480.0, 360.0)]]:
 		var got12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, case12[2], case12[1], vp12)
 		errors += _check(got12 == case12[3], "Chrome: Resize-Anker %s (Gegenstueck fest)" % case12[0])
-	# Clamps: MIN links/oben (Delta nach innen), MAX (raus), Viewport links @0 / rechts @vp.
+	# Clamps: MIN links/oben (Delta nach innen), Viewport-Obergrenze (v0.1.6.85:
+	# statt MAX), Viewport links @0 / rechts @vp.
 	var cl12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(350.0, 0.0), R12.DIR_LEFT, vp12)
 	errors += _check(cl12.size.x == CHROME.MIN_SIZE.x and cl12.end.x == 800.0, "Chrome: Resize MIN-Clamp (links)")
 	var ct12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(0.0, 350.0), R12.DIR_TOP, vp12)
 	errors += _check(ct12.size.y == CHROME.MIN_SIZE.y and ct12.end.y == 600.0, "Chrome: Resize MIN-Clamp (oben)")
 	var cx12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(2000.0, 2000.0), R12.DIR_BOTTOM_RIGHT, vp12)
-	errors += _check(cx12.size == CHROME.MAX_SIZE, "Chrome: Resize MAX-Clamp (BR)")
+	errors += _check(cx12.size == Vector2(1600.0, 1700.0), "Chrome: Resize Viewport-Obergrenze (BR @vp12)")
 	var vpc12 := Vector2(1000.0, 800.0)
 	var vl12: Rect2 = _chrome._anchored_resize_rect(start12, Vector2.ZERO, Vector2(-900.0, 0.0), R12.DIR_LEFT, vpc12)
 	errors += _check(vl12.position.x == 0.0 and vl12.end.x == 800.0, "Chrome: Resize Viewport-Clamp (links @0)")
@@ -286,9 +288,21 @@ func run() -> int:
 	errors += _check(tb13.get_child_count() == 4 and tb13._pin_bracket_polys().size() == 2, "Chrome13: Pin-Klammer gezeichnet, keine zusaetzliche Node")
 	errors += _check(_pin_flank_ok(tb13), "Chrome13: Klammer flankt Pin (klar zum Min-Button)")
 	proc13.set_panel_size(700.0, 700.0)
-	errors += _check(tb13._pin_button.position.x > 500.0 and _pin_flank_ok(tb13), "Chrome13: Klammer resize-stabil um den Pin")
+	# v0.1.6.85: die Groesse clampet auf die Viewport-Obergrenze (headless
+	# 64x64 => MIN_SIZE) — die Klammer-Pruefung relativ zur tatsaechlichen
+	# Panelbreite (Pin im Band + Flanken um den Pin).
+	errors += _check(tb13._pin_button.position.x >= 0.0 and tb13._pin_button.position.x + tb13._pin_button.size.x <= proc13._panel_w and _pin_flank_ok(tb13), "Chrome13: Klammer resize-stabil um den Pin")
 	_chrome.remove_child(proc13)
 	proc13.free()
+
+	# Szenario 14-16 (v0.1.6.85): Viewport-Obergrenze statt fester MAX_SIZE —
+	# Pruefungen ausgelagert (window_chrome_selftest_helpers.gd; 450-Zeilen-
+	# Budget dieses Moduls): synthetische Gross-Viewports, Handle-Geometrie bei
+	# Vollgroesse und Fix-State-Skalierung — pure Funktionen, headless-stabil.
+	var helpers14 := preload("res://scripts/window_chrome_selftest_helpers.gd").new()
+	errors += helpers14.check_resize_with_synthetic_viewport(_chrome)
+	errors += helpers14.check_handles_at_fullsize(_chrome)
+	errors += helpers14.check_fix_state_scaling(_chrome)
 
 	# WHY Re-Open + Model-Reset statt close_window() (v0.1.6.54): Szenario 9
 	# laesst das Panel bewusst zu — im Einzel-Lauf ist das gleichgueltig, im
@@ -325,11 +339,16 @@ func _reopen() -> void:
 		_panel.open_window()
 
 
-## Prueft: Position ~= Default-Formel-Position (±2 px) und Groesse ~= Formel.
+## Prueft: Position ~= Default-Formel-Position (±2 px) und Groesse ~= Formel —
+## geclampt auf die Viewport-Obergrenze (v0.1.6.85: headless 64x64 < MIN_SIZE
+## => MIN_SIZE; im echten Fenster passt das Default-Rekt unter die Viewport-
+## Grenze und bleibt unangetastet).
 func _assert_default(label: String, expected: Rect2) -> int:
 	var pos: Vector2 = _chrome.global_position
 	var near := absf(pos.x - expected.position.x) <= 2.0 and absf(pos.y - expected.position.y) <= 2.0
-	var sized := absf(_chrome._panel_w - expected.size.x) <= 0.5 and absf(_chrome._panel_h - expected.size.y) <= 0.5
+	var max_sz: Vector2 = _chrome._max_size()
+	var exp_size := Vector2(clampf(expected.size.x, CHROME.MIN_SIZE.x, max_sz.x), clampf(expected.size.y, CHROME.MIN_SIZE.y, max_sz.y))
+	var sized := absf(_chrome._panel_w - exp_size.x) <= 0.5 and absf(_chrome._panel_h - exp_size.y) <= 0.5
 	return _check(near and sized, label)
 
 
@@ -366,29 +385,6 @@ func _pin_flank_ok(tb) -> bool:
 	var pin: Control = tb._pin_button
 	var mn: Control = tb._min_button
 	return lmax <= pin.position.x and rmin >= pin.position.x + pin.size.x and rmax < mn.position.x
-
-
-## Szenario 7 (v0.1.6.21): Tooltip-Checks fuer die Schnellaktionen. (1)
-## Helper-Konstanten = Design-Vertrag, (2) make_stylebox() erfuellt ihn
-## (Flaeche #1d2c3a, 1-px-Rand #8ce4ff, Radius 2, Innenabstand 6), (3)
-## jeder Schnellaktions-Button traegt ein tooltip_panel-Override mit
-## Flaeche + Rand, (4) sein tooltip_label-Override entspricht der
-## aktuellen Panel-Schriftgroesse (nie hartkodiert).
-func _check_tooltips(panel) -> int:
-	var errors := 0
-	errors += _check(TOOLTIP_STYLE.TOOLTIP_BG == Color("#1d2c3a") and TOOLTIP_STYLE.TOOLTIP_BORDER == Color("#8ce4ff") and TOOLTIP_STYLE.TOOLTIP_BORDER_W == 1 and TOOLTIP_STYLE.TOOLTIP_RADIUS == 2 and TOOLTIP_STYLE.TOOLTIP_MARGIN == 6, "Tooltip: Helper-Konstanten (#1d2c3a/#8ce4ff/1/2/6)")
-	var box: StyleBoxFlat = TOOLTIP_STYLE.make_stylebox()
-	errors += _check(box.bg_color == Color("#1d2c3a") and box.border_color == Color("#8ce4ff") and box.border_width_left == 1 and box.border_width_top == 1 and box.border_width_right == 1 and box.border_width_bottom == 1 and box.corner_radius_top_left == 2 and box.corner_radius_top_right == 2 and box.corner_radius_bottom_left == 2 and box.corner_radius_bottom_right == 2 and box.content_margin_left == 6 and box.content_margin_top == 6 and box.content_margin_right == 6 and box.content_margin_bottom == 6, "Tooltip: make_stylebox()-Vertrag")
-	var font_size: int = panel.get_theme_font_size("font_size")
-	for button in panel._quick_buttons:
-		var sb: StyleBox = button.get_theme_stylebox("tooltip_panel")
-		var flat := sb as StyleBoxFlat
-		var styled: bool = button.has_theme_stylebox_override("tooltip_panel") and flat != null
-		if styled:
-			styled = flat.bg_color == Color("#1d2c3a") and flat.border_color == Color("#8ce4ff") and flat.border_width_left == 1 and flat.border_width_top == 1 and flat.border_width_right == 1 and flat.border_width_bottom == 1
-		errors += _check(styled, "Tooltip: tooltip_panel-Override (Flaeche + 1-px-Rand)")
-		errors += _check(button.has_theme_font_size_override("tooltip_label") and button.get_theme_font_size("tooltip_label") == font_size, "Tooltip: tooltip_label == Panel-Schriftgroesse")
-	return errors
 
 
 ## Synthetic-Event-Helfer: LEFT-Press/Release-Fabric.
