@@ -2,17 +2,23 @@ extends Control
 ## Steuerungs-Menü (Prompt 5.5, v0.5.4; v0.1.5.5 = Prompt 5.6:
 ## Lokalisierung + Sprach-Umschaltung DE/EN).
 ##
+## v0.1.6.89 (Roadmap 6.6t, UI-Fahrplan Schritt 5): Chrome-Migration +
+## Layout-Persistenz — Titel/Fenster-Buttons im 44-px-Band der Chrome
+## (window_chrome.gd), Geometrie write-through nach user://ui_layout.cfg
+## (Sektion window:controls). Die modale Dimnung bleibt bewusst erhalten
+## (main.gd-Guards hängen an `visible`) — Muster wie fitting_window.gd (6.6s).
+##
 ## Modales `Control` (full-rect, unsichtbar bis zum Oeffnen) unter der `Hud`.
 ## Der Zustand (Bindings + Optionen + Sprache) liegt in
 ## `scripts/controls_config.gd` (statischer RefCounted, per `preload`
 ## geladen — kein Autoload). Diese Datei ist nur die View: Zeilen pro
 ## Aktion (Klick = neu belegen), Slider/Checkboxen fuer die Optionen,
-## die Sprach-Umschaltung, Buttons „Speichern" / „Standard (Freelancer)"
-## / „Schließen".
+## die Sprach-Umschaltung, Buttons „Speichern" / „Standard (Freelancer)".
+## Schließen läuft seit v0.1.6.89 (6.6t) über das Chrome-✕ (oder ESC).
 ##
 ## Alle sichtbaren Texte kommen aus `scripts/locales.gd` (dieselben
 ## JSON-Tabellen wie der Server). Bei jedem Oeffnen — und bei jedem
-## Sprachwechsel — wird die komplette UI neu aufgebaut (`_rebuild_ui`),
+## Sprachwechsel — wird der komplette Content neu aufgebaut (`_rebuild_ui`),
 ## damit keine Texte veralteter Sprache uebrig bleiben.
 ##
 ## Rebind: Klick auf eine Aktions-Zelle -> naechstes Tasten-/Maus-/Joystick-
@@ -23,6 +29,15 @@ extends Control
 
 const CONTROLS := preload("res://scripts/controls_config.gd")
 const LOCALES := preload("res://scripts/locales.gd")
+const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
+const UI_LAYOUT_CONFIG := preload("res://scripts/ui_layout_config.gd")
+const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
+const CONTROLS_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/controls_layout_selftest.gd")
+
+## Fenster-Default-Größe der Chrome. WINDOW_ID = Sektions-Key des Layout-Caches.
+const PANEL_W := 760.0
+const PANEL_H := 680.0
+const WINDOW_ID := "controls"
 
 ## action -> Button der Bindungs-Zelle (fuer Live-Refresh).
 var _binding_buttons: Dictionary = {}
@@ -31,34 +46,83 @@ var _status_label: Label
 var _listening_action := ""
 ## Button der gerade lauschenden Zeile (fuer Text-Reset).
 var _listening_button = null
+## v0.1.6.89 (6.6t): Chrome ersetzt das zentrierte Panel (ungetypt wie
+## fitting_window.gd). _content_box wird bei jedem Oeffnen/Sprachwechsel neu
+## gefüllt; die Chrome selbst bleibt erhalten.
+var _window_chrome = null
+var _content_box: VBoxContainer
+## Unterdrückt Write-Through während Restore (_apply_open_geometry) und
+## Layout-Selbsttest — Contract wie fitting_window.gd / overview_panel.gd.
+var _layout_cache_suspended := false
 
 
 func _ready() -> void:
 	visible = false
+	_build_root()
+	# v0.1.6.89 (6.6t): Layout-Selbsttest (Env RAGESPACE_CONTROLS_LAYOUT_SELFTEST=1);
+	# dreistufige Isolation (Datei + Memory + Snapshot) im Submodul.
+	if OS.get_environment("RAGESPACE_CONTROLS_LAYOUT_SELFTEST") != "":
+		var layout_selftest := CONTROLS_LAYOUT_SELFTEST_SCRIPT.new()
+		layout_selftest.setup(self)
+		var layout_errors: int = await layout_selftest.run()
+		if layout_errors != 0:
+			push_warning("RageSpace: Controls-Layout-Selbsttest fehlgeschlagen.")
 
 
-## Oeffnet das Menü: baut die UI mit der AKTUELLEN Sprache komplett neu
-## auf (bei jedem Oeffnen frisch — ein einmaliger Aufbau in `_ready`
-## liesse einen Sprachwechsel veralteter Texte Platz greifen) und
-## stellt Bindings + Optionen + Sprache aus der Config dar.
+## Einmaliger Aufbau der persistenten Wurzel (v0.1.6.89, 6.6t): modale Dimnung +
+## Fenster-Chrome + persistenter Content-Container. Laeuft nur in `_ready` —
+## `_rebuild_ui` fuellelt allein `_content_box` (Chrome bleibt erhalten).
+func _build_root() -> void:
+	# Full-Rect + volle Mousefilter, damit das Menü modal ist.
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.03, 0.06, 0.92)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(dim)
+
+	# v0.1.6.89 (6.6t): generische Fenster-Chrome statt zentriertem PanelContainer
+	# (Muster fitting_window.gd::_build_ui) — Titel + Pin/Min/Close + Drag/Resize.
+	_window_chrome = WINDOW_CHROME_SCRIPT.new()
+	add_child(_window_chrome)
+	_window_chrome.setup(LOCALES.t("controls.title"), PANEL_W, PANEL_H)
+	_window_chrome.close_requested.connect(close_menu)
+	_window_chrome.layout_changed.connect(_on_chrome_layout_changed)
+	# Expliziter Typ: `content` ist in der Chrome ungetypt (wie fitting_window).
+	var content: MarginContainer = _window_chrome.content
+	_content_box = VBoxContainer.new()
+	_content_box.add_theme_constant_override("separation", 10)
+	content.add_child(_content_box)
+
+
+## Oeffnet das Menü: baut den Content in der AKTUELLEN Sprache neu auf (bei jedem
+## Oeffnen frisch), stellt Bindings + Optionen + Sprache aus der Config dar und
+## stellt das gecachte Layout her (v0.1.6.89, 6.6t).
 func open_menu() -> void:
 	CONTROLS.ensure_loaded()
 	_rebuild_ui()
-	_set_status(LOCALES.t("controls.open_hint"))
+	_refresh_chrome_title()
 	visible = true
+	# v0.1.6.89 (Roadmap 6.6t): gecachtes Layout NACH der Default-Platzierung
+	# der Chrome wiederherstellen (der Restore unterdrückt Write-Through).
+	_apply_open_geometry()
+	_set_status(LOCALES.t("controls.open_hint"))
 
 
-## v0.1.5.5 (Prompt 5.6): entfernt alle Kind-Knoten sofort (`free()` statt
-## `queue_free()` — deferred liesse einen Sprachwechsel flackern) und
-## baut die UI in der aktuellen Sprache neu. Laeuft bei jedem Oeffnen,
-## bei jedem Sprachwechsel und nach „Standard (Freelancer)".
+## v0.1.5.5 (Prompt 5.6): entfernt den gesamten Content sofort (`free()` statt
+## `queue_free()` — deferred liesse einen Sprachwechsel flackern) und baut ihn in
+## der aktuellen Sprache neu. v0.1.6.89 (6.6t): faasst allein `_content_box` an.
 func _rebuild_ui() -> void:
 	_cancel_listening()
 	_binding_buttons.clear()
-	for child in get_children():
-		remove_child(child)
+	if _content_box == null:
+		return
+	for child in _content_box.get_children():
+		_content_box.remove_child(child)
 		child.free()
-	_build_ui()
+	_build_content()
 
 
 ## Schließt das Menü (ungespeicherte Aenderungen bleiben in der Config,
@@ -76,46 +140,20 @@ func _set_status(text: String) -> void:
 # UI-Aufbau
 # ---------------------------------------------------------------------------
 
-func _build_ui() -> void:
-	# Full-Rect + volle Mousefilter, damit das Menü modal ist.
-	set_anchors_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.03, 0.06, 0.92)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(dim)
-
-	var margin := MarginContainer.new()
-	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
-	margin.add_theme_constant_override("margin_left", 48)
-	margin.add_theme_constant_override("margin_right", 48)
-	margin.add_theme_constant_override("margin_top", 32)
-	margin.add_theme_constant_override("margin_bottom", 32)
-	add_child(margin)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	margin.add_child(vbox)
-
-	var title := Label.new()
-	title.text = LOCALES.t("controls.title")
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 26)
-	vbox.add_child(title)
-
+func _build_content() -> void:
+	# v0.1.6.89 (6.6t): kein zweites Titel-Label (Titel lebt im Chrome-Band), kein
+	# eigener MarginContainer (chrome.content bringt die Token-Margen mit).
 	var sub := Label.new()
 	sub.text = LOCALES.t("controls.subtitle")
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 13)
 	sub.modulate = Color(0.7, 0.75, 0.85)
-	vbox.add_child(sub)
+	_content_box.add_child(sub)
 
 	# --- Bindungs-Tabelle (in einem ScrollContainer). ---
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(scroll)
+	_content_box.add_child(scroll)
 
 	var table := VBoxContainer.new()
 	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -137,12 +175,12 @@ func _build_ui() -> void:
 	_status_label.add_theme_font_size_override("font_size", 13)
 	_status_label.modulate = Color(0.6, 0.95, 0.7)
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(_status_label)
+	_content_box.add_child(_status_label)
 
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	buttons.add_theme_constant_override("separation", 16)
-	vbox.add_child(buttons)
+	_content_box.add_child(buttons)
 
 	var save_btn := Button.new()
 	save_btn.text = LOCALES.t("controls.save")
@@ -155,12 +193,8 @@ func _build_ui() -> void:
 	reset_btn.custom_minimum_size = Vector2(190, 40)
 	reset_btn.pressed.connect(_on_reset_defaults)
 	buttons.add_child(reset_btn)
-
-	var close_btn := Button.new()
-	close_btn.text = LOCALES.t("controls.close")
-	close_btn.custom_minimum_size = Vector2(150, 40)
-	close_btn.pressed.connect(_on_close)
-	buttons.add_child(close_btn)
+	# Schließen läuft seit v0.1.6.89 (6.6t) über den Chrome-✕ (close_requested
+	# => close_menu). Locale-Key controls.close bleibt (Mod-Overlays).
 
 
 ## Eine Zeile (Label + Bindungs-Button) pro Aktion.
@@ -359,10 +393,42 @@ func _on_language_selected(index: int) -> void:
 	CONTROLS.set_option("language", lang)
 	CONTROLS.save_config()
 	_rebuild_ui()
+	_refresh_chrome_title()
 
 
-func _on_close() -> void:
-	close_menu()
+## v0.1.6.89 (Roadmap 6.6t): Stellt das gecachte Layout wieder her — läuft
+## in open_menu() NACH der Default-Platzierung der Chrome. Der Restore
+## unterdrückt Write-Through (Cache bleibt beim Öffnen byte-stabil).
+func _apply_open_geometry() -> void:
+	if _window_chrome == null:
+		return
+	_window_chrome.apply_open_geometry()
+	if _layout_cache_suspended:
+		return
+	var cached := UI_LAYOUT_CONFIG.get_window_state(WINDOW_ID)
+	if cached.is_empty():
+		return
+	_layout_cache_suspended = true
+	WINDOW_LAYOUT_STATE.apply(_window_chrome, cached)
+	_layout_cache_suspended = false
+
+
+## v0.1.6.89 (Roadmap 6.6t): Write-Through bei Drag/Resize/Pin-Ende. Während
+## Restore/Selbsttest ist _layout_cache_suspended gesetzt => keine Writes.
+func _on_chrome_layout_changed() -> void:
+	if _layout_cache_suspended or _window_chrome == null:
+		return
+	var state := WINDOW_LAYOUT_STATE.capture(_window_chrome)
+	if state.is_empty():
+		return
+	UI_LAYOUT_CONFIG.set_window_state(WINDOW_ID, state)
+
+
+## v0.1.6.89 (Roadmap 6.6t): setzt den Chrome-Titel in der AKTUELLEN Sprache
+## neu (bei jedem Oeffnen + Sprachwechsel; die Chrome owns das Titelband).
+func _refresh_chrome_title() -> void:
+	if _window_chrome != null:
+		_window_chrome.set_title(LOCALES.t("controls.title"))
 
 
 ## Modale Blockade: waehrend das Menü sichtbar ist, frisst es ALLES
