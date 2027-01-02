@@ -46,6 +46,7 @@ const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
 const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
 const SETTINGS_CONTENT := preload("res://scripts/settings_content.gd")
 const SETTINGS_DISPLAY := preload("res://scripts/settings_display.gd")
+const SETTINGS_CAPTURE := preload("res://scripts/settings_capture.gd")
 const CONTROLS_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/controls_layout_selftest.gd")
 const SETTINGS_SELFTEST_SCRIPT := preload("res://scripts/settings_selftest.gd")
 
@@ -304,25 +305,9 @@ func _on_display_reset() -> void:
 
 ## Widget-Zustaende aus dem Snapshot neu setzen — ohne Emit (blockierte
 ## Signale), damit ein Auto-Revert oder Reset die Handler nicht rekursiv
-## triggert.
+## triggert. Logik 1:1 in SETTINGS_DISPLAY.sync_widgets (Split v0.1.6.93).
 func _sync_display_controls() -> void:
-	if _display_widgets.is_empty():
-		return
-	var mode_opt: OptionButton = _display_widgets.get("mode")
-	var res_opt: OptionButton = _display_widgets.get("resolution")
-	var vsync_chk: CheckBox = _display_widgets.get("vsync")
-	if mode_opt != null:
-		mode_opt.set_block_signals(true)
-		mode_opt.selected = _display.get_int(SETTINGS_DISPLAY.KEY_MODE)
-		mode_opt.set_block_signals(false)
-	if res_opt != null:
-		res_opt.set_block_signals(true)
-		res_opt.selected = _display.get_int(SETTINGS_DISPLAY.KEY_RESOLUTION)
-		res_opt.set_block_signals(false)
-	if vsync_chk != null:
-		vsync_chk.set_block_signals(true)
-		vsync_chk.button_pressed = _display.get_bool(SETTINGS_DISPLAY.KEY_VSYNC)
-		vsync_chk.set_block_signals(false)
+	SETTINGS_DISPLAY.sync_widgets(_display_widgets, _display)
 
 
 ## v0.1.6.90 (6.6u): Spiel-Optionen (Game-Tab) — sofort in die Config
@@ -339,72 +324,31 @@ func _on_game_option_changed(key: String, value: bool) -> void:
 # Label-Texte kommen jetzt aus SETTINGS_CONTENT.binding_text).
 # ---------------------------------------------------------------------------
 
+## Die fuenf Capture-Funktionen (Start/Toggle, Abbruch, Event-Verteilung,
+## Zeilen-Refresh) liegen seit v0.1.6.93 in scripts/settings_capture.gd
+## (1:1 verschoben); der Zustand (_listening_action/_listening_button/
+## _binding_buttons) bleibt am Panel.
 func _on_binding_cell_pressed(action: String) -> void:
-	# Ein Klick auf die Zelle startet das Capture; ein erneuter Klick auf
-	# dieselbe Zelle bricht ab. v0.1.6.90: laeuft im Control-Tab — ein Klick
-	# auf eine ANDERE Zelle wechselt nicht den Tab (der Button faengt das
-	# Event), ausserhalb des Captures schalten die Tab-Buttons.
-	if _listening_action == action:
-		_cancel_listening()
-		_set_status(LOCALES.t("controls.cancelled"))
-		return
-	_cancel_listening()
-	_listening_action = action
-	_listening_button = _binding_buttons.get(action)
-	if _listening_button != null:
-		_listening_button.text = LOCALES.t("controls.listening_button")
-	_set_status(LOCALES.t("controls.listening", [LOCALES.t("controls.action." + action)]))
+	SETTINGS_CAPTURE.toggle_listening(self, action)
 
 
 ## True, wenn gerade ein Rebind lauscht (fuer main.gd: keine Flug-Tasten).
 func is_listening() -> bool:
-	return not _listening_action.is_empty()
+	return SETTINGS_CAPTURE.is_listening(self)
 
 
 func _cancel_listening() -> void:
-	if _listening_button != null:
-		_listening_button.text = SETTINGS_CONTENT.binding_text(_listening_action)
-	_listening_button = null
-	_listening_action = ""
+	SETTINGS_CAPTURE.cancel(self)
 
 
-## Capturet das naechste Tasten-/Maus-/Joystick-Event als neue Bindung.
-## Wird aus `_input` gerufen (Blockade, wenn sichtbar).
+## Wird aus `_input` gerufen (Blockade, wenn sichtbar); dort passiert auch
+## das Markieren des Events als behandelt (get_viewport()).
 func _capture_input(event: InputEvent) -> bool:
-	if _listening_action.is_empty():
-		return false
-	# ESC bricht ab.
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
-		_cancel_listening()
-		_set_status(LOCALES.t("controls.cancelled"))
-		return true
-	# Modifier-Tasten allein werden nicht capturet (v0.1.5.6): so sind
-	# Akkorde wie Shift+W rebindbar — Shift halten, dann die eigentliche
-	# Taste druecken; deren Event traegt shift_pressed = true.
-	if event is InputEventKey:
-		var keycode: int = (event as InputEventKey).keycode
-		if keycode == KEY_SHIFT or keycode == KEY_CTRL or keycode == KEY_ALT or keycode == KEY_META:
-			return true
-	# Nur das "gedrückte" Event beruecksichtigen (Loslassen ignorieren).
-	if not (event is InputEventKey or event is InputEventMouseButton or event is InputEventJoypadButton or event is InputEventJoypadMotion):
-		return true
-	if event is InputEventKey or event is InputEventMouseButton or event is InputEventJoypadButton:
-		if not (event as InputEvent).pressed:
-			return true
-	if event is InputEventKey and (event as InputEventKey).echo:
-		return true
-	var action := _listening_action
-	CONTROLS.set_binding(action, [event])
-	_refresh_binding_row(action)
-	_set_status(LOCALES.t("controls.rebound", [LOCALES.t("controls.action." + action), CONTROLS.binding_display_name(event)]))
-	_cancel_listening()
-	return true
+	return SETTINGS_CAPTURE.capture(self, event)
 
 
 func _refresh_binding_row(action: String) -> void:
-	var btn = _binding_buttons.get(action)
-	if btn != null:
-		btn.text = SETTINGS_CONTENT.binding_text(action)
+	SETTINGS_CAPTURE.refresh_row(self, action)
 
 
 func _on_save() -> void:

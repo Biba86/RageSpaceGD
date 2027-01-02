@@ -133,6 +133,32 @@ func use_applier(applier: Callable) -> void:
 	_applier = applier
 
 
+## v0.1.6.93 (Refactoring): Widget-Zustaende aus dem Snapshot neu setzen —
+## ohne Emit (blockierte Signale), damit ein Auto-Revert oder Reset die
+## Handler nicht rekursiv triggert. 1:1 aus controls_menu.gd
+## (`_sync_display_controls`) ausgelagert; `widgets` = `panel._display_widgets`
+## (mode/resolution/vsync, geschrieben von settings_content). `display` ist
+## bewusst ungetypt (kein `class_name` — Zirkularpreload).
+static func sync_widgets(widgets: Dictionary, display) -> void:
+	if widgets.is_empty():
+		return
+	var mode_opt: OptionButton = widgets.get("mode")
+	var res_opt: OptionButton = widgets.get("resolution")
+	var vsync_chk: CheckBox = widgets.get("vsync")
+	if mode_opt != null:
+		mode_opt.set_block_signals(true)
+		mode_opt.selected = display.get_int(KEY_MODE)
+		mode_opt.set_block_signals(false)
+	if res_opt != null:
+		res_opt.set_block_signals(true)
+		res_opt.selected = display.get_int(KEY_RESOLUTION)
+		res_opt.set_block_signals(false)
+	if vsync_chk != null:
+		vsync_chk.set_block_signals(true)
+		vsync_chk.button_pressed = display.get_bool(KEY_VSYNC)
+		vsync_chk.set_block_signals(false)
+
+
 static func default_values() -> Dictionary:
 	return {
 		KEY_MODE: MODE_WINDOWED,
