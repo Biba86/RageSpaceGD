@@ -19,6 +19,12 @@ extends Control
 
 signal close_requested
 signal pin_toggled(pinned: bool)
+## v0.1.6.87 (UI-Fahrplan Schritt 4a): feuert, wenn der persistierbare
+## Layout-Zustand wechselt — Pin-Toggle (nach pin_toggled) und Drag/Resize-
+## Ende (LEFT-Release in _input(), das einen Drag/Resize beendet). Der
+## Konsument (overview_panel) captured + speichert write-through
+## (ui_layout_config.gd); Minimize feuert NICHT (wird nicht persistiert).
+signal layout_changed
 
 const TOKENS := preload("res://scripts/ui_tokens.gd")
 const GAME_FRAME := preload("res://scripts/game_frame_builder.gd")
@@ -418,8 +424,13 @@ func _input(event: InputEvent) -> void:
 		accept_event()
 	var release := event as InputEventMouseButton
 	if release != null and release.button_index == MOUSE_BUTTON_LEFT and not release.pressed:
+		# v0.1.6.87 (UI-Fahrplan Schritt 4a): Drag/Resize-Ende => der
+		# persistierbare Zustand kann wechseln; Flags VOR dem Löschen sichern.
+		var was_active := _dragging or _resizing
 		_dragging = false
 		_resizing = false
+		if was_active:
+			layout_changed.emit()
 
 
 func _toggle_pin() -> void:
@@ -440,6 +451,8 @@ func _toggle_pin() -> void:
 	_resize_handles.set_enabled(not _pinned)
 	_title_bar.set_pinned(_pinned)
 	pin_toggled.emit(_pinned)
+	# v0.1.6.87 (UI-Fahrplan Schritt 4a): persistierbarer Zustand gewechselt.
+	layout_changed.emit()
 
 
 ## Minimize (Referenz-Button 2/3, v0.1.6.77): klappt das Fenster auf das

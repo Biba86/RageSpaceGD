@@ -35,6 +35,12 @@ const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
 ## deren Selbst-Test (Rahmen/Titelband/Content/Greometrie owns die Chrome).
 const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
 const WINDOW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/window_chrome_selftest.gd")
+## v0.1.6.87 (UI-Fahrplan Schritt 4a): Fenster-Layout-Cache — Persistenz
+## (ui_layout_config.gd), Zustands-Adapter (window_layout_state.gd) und deren
+## Selbst-Test (RAGESPACE_LAYOUT_SELFTEST).
+const UI_LAYOUT_CONFIG := preload("res://scripts/ui_layout_config.gd")
+const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
+const WINDOW_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/window_layout_selftest.gd")
 const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
 
 ## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel wurde erfolgreich angefordert — main.gd
@@ -52,6 +58,10 @@ signal jump_requested(gate_id: String)
 ## prozeduralen Builder im ZIELENSENSOREN-Stil (dunkelblau + 1-px-Akzentrand).
 const PANEL_W := 760.0
 const PANEL_H := 640.0
+
+## v0.1.6.87 (UI-Fahrplan Schritt 4a): Fenster-ID für den Layout-Cache
+## (Sektion "window:overview" in user://ui_layout.cfg).
+const WINDOW_ID := "overview"
 
 ## Auswahl-Box Schnellaktionen (Reihenfolge) + Basis-Locale-Schluessel.
 const QUICK_BASE_KEYS := ["menu_align", "menu_approach", "menu_orbit", "menu_keep", "menu_lock", "menu_jump"]
@@ -71,6 +81,12 @@ var _model = OVERVIEW_MODEL_SCRIPT.new()
 var _row_list
 ## Fenster-Chrome (Drag/Pin/Close/Resize) — wird in _build_ui erzeugt.
 var _window_chrome = null
+## v0.1.6.87 (UI-Fahrplan Schritt 4a): solange true, liest SCHREIBT der
+## Layout-Cache nicht (open_window bzw. _on_chrome_layout_changed) — wird
+## im Chrome-Selbsttest gesetzt (dessen Pin/Drag-Zyklen dürften den
+## Nutzer-Cache nicht verunreinigen und die Default-Platzierungs-Assertions
+## dürften den Cache nicht lesen) und während des eigenen Restores.
+var _layout_cache_suspended := false
 ## Zuletzt empfangener Snapshot ( fuer Re-Feed beim Oeffnen des Panels).
 var _snapshot: Dictionary = {}
 var _own_entity_id: int = -1
@@ -109,11 +125,22 @@ func _ready() -> void:
 			# Chrome-Selftest ist eine Coroutine (wartet Frames, damit
 			# global_position nach dem Layout valide ist; 6.11) und lebt
 			# seit dem Datei-Split in window_chrome_selftest.gd.
+			_layout_cache_suspended = true
 			var chrome_selftest := WINDOW_CHROME_SELFTEST_SCRIPT.new()
 			chrome_selftest.setup(_window_chrome, self)
 			var chrome_errors: int = await chrome_selftest.run()
+			_layout_cache_suspended = false
 			if chrome_errors != 0:
 				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
+		# v0.1.6.87 (UI-Fahrplan Schritt 4a): Layout-Cache-Selbsttest (Env
+		# RAGESPACE_LAYOUT_SELFTEST) — nach dem Chrome-Selbsttest; die
+		# Isolation (Datei + Memory) gehört in window_layout_selftest.gd.
+		if OS.get_environment("RAGESPACE_LAYOUT_SELFTEST") != "":
+			var layout_selftest := WINDOW_LAYOUT_SELFTEST_SCRIPT.new()
+			layout_selftest.setup(self)
+			var layout_errors: int = await layout_selftest.run()
+			if layout_errors != 0:
+				push_warning("RageSpace: Layout-Selftest fehlgeschlagen.")
 		open_window()
 		close_window()
 		# WHY bedingtes Re-Open (v0.1.6.54): im kombinierten Lauf
@@ -159,6 +186,16 @@ func open_window() -> void:
 	# Geometrie owns die Fenster-Chrome.
 	if _window_chrome != null:
 		_window_chrome.apply_open_geometry()
+		# v0.1.6.87 (UI-Fahrplan Schritt 4a): gecachtes Layout
+		# (user://ui_layout.cfg) NACH Default-/Pin-Platzierung; suspended
+		# (Chrome-Selbsttest) => weder lesen noch schreiben. Der Restore
+		# selbst unterdrückt Writes (Guard gegen Toggle-Emissionen).
+		if not _layout_cache_suspended:
+			var cached := UI_LAYOUT_CONFIG.get_window_state(WINDOW_ID)
+			if not cached.is_empty():
+				_layout_cache_suspended = true
+				WINDOW_LAYOUT_STATE.apply(_window_chrome, cached)
+				_layout_cache_suspended = false
 	_feed_model()
 	_refresh()
 
@@ -169,6 +206,18 @@ func close_window() -> void:
 	_model.set_hover("")
 	_hover_row = ""
 	_hover_bracket = ""
+
+
+## v0.1.6.87 (UI-Fahrplan Schritt 4a): die Chrome meldet eine persistierbare
+## Geometrie-Änderung (Pin-Toggle, Drag/Resize-Ende) — Capture + Write-Through-
+## Save. Solange suspended (Chrome-Selbsttest / eigener Restore), wird NICHTS
+## geschrieben (der Cache bleibt in Tests byte-stabil).
+func _on_chrome_layout_changed() -> void:
+	if _layout_cache_suspended or _window_chrome == null:
+		return
+	var state := WINDOW_LAYOUT_STATE.capture(_window_chrome)
+	if not state.is_empty():
+		UI_LAYOUT_CONFIG.set_window_state(WINDOW_ID, state)
 
 
 ## Verbindung getrennt (main._clear_ships): Zeilen leer, Auswahl zurueck;
@@ -248,6 +297,9 @@ func _build_ui() -> void:
 	add_child(_window_chrome)
 	_window_chrome.setup(LOCALES.t("overview.title"), PANEL_W, PANEL_H)
 	_window_chrome.close_requested.connect(close_window)
+	# v0.1.6.87 (UI-Fahrplan Schritt 4a): persistierbare Geometrie-Änderung
+	# => Cache (Write-Through in ui_layout_config.set_window_state).
+	_window_chrome.layout_changed.connect(_on_chrome_layout_changed)
 	# Expliziter Typ: _window_chrome ist ungetypt (Variant) — `:=` koennte
 	# den Content-Typ nicht ableiten (Parse-Fehler, wuerde main.gd brechen).
 	var content: MarginContainer = _window_chrome.content
