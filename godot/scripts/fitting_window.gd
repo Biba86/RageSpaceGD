@@ -28,14 +28,31 @@ extends Control
 ## startet bei jedem Öffnen leer; der Server ist die Autorität und
 ## übernimmt das Fitting erst nach „Anwenden".
 ##
+## v0.1.6.88 (Roadmap 6.6s, UI-Fahrplan Schritt 4b): Chrome-Migration +
+## Layout-Persistenz — Titel/Fenster-Buttons im 44-px-Band der Chrome
+## (window_chrome.gd), Geometrie write-through nach user://ui_layout.cfg
+## (Sektion window:fitting). Die Modal-Dimnung bleibt bewusst erhalten
+## (main.gd-Guards hängen an `visible`; Backdrop dämpft Welt-Klicks) —
+## Unterschied zur non-modalen Overview-Chrome.
+##
 ## Kein `class_name` (headless-freundlich, gleiches Muster wie
 ## ship.gd / server_launcher.gd).
 
 const MODULE_LIST_SCRIPT := preload("res://scripts/fitting_module_list.gd")
 const SLOT_SCRIPT := preload("res://scripts/fitting_slot.gd")
 const LOCALES := preload("res://scripts/locales.gd")
+const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
+const UI_LAYOUT_CONFIG := preload("res://scripts/ui_layout_config.gd")
+const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
+const FITTING_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/fitting_layout_selftest.gd")
 
 const CATEGORIES := ["high", "mid", "low"]
+
+## Fenster-Default-Größe der Chrome (Migration: das bisher zentrierte
+## 840x560-Panel). WINDOW_ID = Sektions-Key des Layout-Caches.
+const PANEL_W := 840.0
+const PANEL_H := 560.0
+const WINDOW_ID := "fitting"
 
 ## `NetworkNode`-Referenz (einmalig via `setup()`); ungetypt, weil die
 ## GDExtension-Klasse in GDScript keinen `class_name` hat.
@@ -53,7 +70,9 @@ var _fitting: Dictionary = {}
 var _slot_buttons: Dictionary = {}
 
 # --- UI-Referenzen (werden in `_ready` aufgebaut) ---
-var _title_label: Label
+## v0.1.6.88 (Roadmap 6.6s): Chrome ersetzt zentriertes Panel + Titel-Label
+## + Schließen-Button (ungetypt wie overview_panel.gd — Typableitung schwach).
+var _window_chrome = null
 var _module_list
 var _slots_box: VBoxContainer
 var _totals_label: Label
@@ -64,11 +83,22 @@ var _catalog_hint_label: Label
 var _slots_hint_label: Label
 var _reset_button: Button
 var _apply_button: Button
-var _close_button: Button
+## Unterdrückt Write-Through während Restore (_apply_open_geometry) und
+## Layout-Selbsttest — Contract wie overview_panel.gd.
+var _layout_cache_suspended := false
 
 
 func _ready() -> void:
 	_build_ui()
+	# v0.1.6.88 (Roadmap 6.6s): Layout-Persistenz-Selbsttest (Env
+	# RAGESPACE_FITTING_LAYOUT_SELFTEST=1) — dreistufige Isolation
+	# (Datei + Memory + Snapshot) lebt in fitting_layout_selftest.gd.
+	if OS.get_environment("RAGESPACE_FITTING_LAYOUT_SELFTEST") != "":
+		var layout_selftest := FITTING_LAYOUT_SELFTEST_SCRIPT.new()
+		layout_selftest.setup(self)
+		var layout_errors: int = await layout_selftest.run()
+		if layout_errors != 0:
+			push_warning("RageSpace: Fitting-Layout-Selbsttest fehlgeschlagen.")
 
 
 ## Setzt die Netzwerk-Referenz (ruft main.gd einmalig in `_ready`).
@@ -86,7 +116,8 @@ func open_window(template_id: String) -> void:
 	# v0.1.5.5 (Prompt 5.6): statische Texte in der aktuellen Sprache
 	# neu setzen (Sprachwechsel waehrend geschlossenen Fensters).
 	_refresh_static_texts()
-	_title_label.text = LOCALES.t("fitting.title_template", [template_id])
+	if _window_chrome != null:
+		_window_chrome.set_title(LOCALES.t("fitting.title_template", [template_id]))
 
 	# Katalog -> Modul-Liste.
 	_module_list.clear()
@@ -102,6 +133,9 @@ func open_window(template_id: String) -> void:
 	_rebuild_slots()
 	_reset_fitting()
 	visible = true
+	# v0.1.6.88 (Roadmap 6.6s): gecachtes Layout NACH der Default-Platzierung
+	# der Chrome wiederherstellen (der Restore unterdrückt Write-Through).
+	_apply_open_geometry()
 	_set_status(LOCALES.t("fitting.open_hint"), true)
 
 
@@ -109,6 +143,34 @@ func open_window(template_id: String) -> void:
 ## wird neu aufgebaut).
 func close_window() -> void:
 	visible = false
+
+
+## v0.1.6.88 (Roadmap 6.6s): Stellt das gecachte Layout wieder her — läuft
+## in open_window() NACH der Default-Platzierung der Chrome. Der Restore
+## unterdrückt Write-Through (Cache bleibt beim Öffnen byte-stabil).
+func _apply_open_geometry() -> void:
+	if _window_chrome == null:
+		return
+	_window_chrome.apply_open_geometry()
+	if _layout_cache_suspended:
+		return
+	var cached := UI_LAYOUT_CONFIG.get_window_state(WINDOW_ID)
+	if cached.is_empty():
+		return
+	_layout_cache_suspended = true
+	WINDOW_LAYOUT_STATE.apply(_window_chrome, cached)
+	_layout_cache_suspended = false
+
+
+## v0.1.6.88 (Roadmap 6.6s): Write-Through bei Drag/Resize/Pin-Ende. Während
+## Restore/Selbsttest ist _layout_cache_suspended gesetzt => keine Writes.
+func _on_chrome_layout_changed() -> void:
+	if _layout_cache_suspended or _window_chrome == null:
+		return
+	var state := WINDOW_LAYOUT_STATE.capture(_window_chrome)
+	if state.is_empty():
+		return
+	UI_LAYOUT_CONFIG.set_window_state(WINDOW_ID, state)
 
 
 ## Weist das Modul mit `module_id` dem ersten freien Slot seines
@@ -146,24 +208,20 @@ func _build_ui() -> void:
 	backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(backdrop)
 
-	# Zentriertes Panel (840 x 560 px).
-	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.offset_left = -420.0
-	panel.offset_top = -280.0
-	panel.offset_right = 420.0
-	panel.offset_bottom = 280.0
-	add_child(panel)
-
+	# v0.1.6.88 (Roadmap 6.6s): generische Fenster-Chrome statt zentriertem
+	# PanelContainer — Titel + Pin/Minimize/Close im 44-px-Band, Drag/Resize/
+	# Snap owned die Chrome (Verdrahtungsmuster overview_panel.gd::_build_ui).
+	_window_chrome = WINDOW_CHROME_SCRIPT.new()
+	add_child(_window_chrome)
+	_window_chrome.setup(LOCALES.t("fitting.title"), PANEL_W, PANEL_H)
+	_window_chrome.close_requested.connect(close_window)
+	_window_chrome.layout_changed.connect(_on_chrome_layout_changed)
+	# Expliziter Typ: `content` ist in der Chrome ungetypt (wie overview_panel).
+	var content: MarginContainer = _window_chrome.content
+	# Kein zweites Titel-Label im Content: der Titel lebt im Band (v0.1.6.23).
 	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
 	vbox.add_theme_constant_override("separation", 8)
-	panel.add_child(vbox)
-
-	_title_label = Label.new()
-	_title_label.text = LOCALES.t("fitting.title")
-	_title_label.add_theme_font_size_override("font_size", 22)
-	vbox.add_child(_title_label)
+	content.add_child(vbox)
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -216,10 +274,8 @@ func _build_ui() -> void:
 	_apply_button.text = LOCALES.t("fitting.apply")
 	_apply_button.pressed.connect(_apply)
 	buttons.add_child(_apply_button)
-	_close_button = Button.new()
-	_close_button.text = LOCALES.t("fitting.close")
-	_close_button.pressed.connect(close_window)
-	buttons.add_child(_close_button)
+	# Schließen läuft seit v0.1.6.88 über den Chrome-✕ (close_requested =>
+	# close_window). Locale-Key fitting.close bleibt (Mod-Overlays).
 
 
 ## Baut die Slot-Zeilen aus `_slot_counts` neu auf (High/Mid/Low,
@@ -386,9 +442,9 @@ func _category_label(category: String) -> String:
 ## gerufen, damit ein Sprachwechsel im Steuerungs-Menue auch das
 ## geschlossene Fitting-Fenster aktualisiert.
 func _refresh_static_texts() -> void:
-	_title_label.text = LOCALES.t("fitting.title")
+	if _window_chrome != null:
+		_window_chrome.set_title(LOCALES.t("fitting.title"))
 	_catalog_hint_label.text = LOCALES.t("fitting.catalog_hint")
 	_slots_hint_label.text = LOCALES.t("fitting.slots_hint")
 	_reset_button.text = LOCALES.t("fitting.reset")
 	_apply_button.text = LOCALES.t("fitting.apply")
-	_close_button.text = LOCALES.t("fitting.close")
