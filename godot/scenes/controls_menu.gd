@@ -1,43 +1,67 @@
 extends Control
-## Steuerungs-Menü (Prompt 5.5, v0.5.4; v0.1.5.5 = Prompt 5.6:
-## Lokalisierung + Sprach-Umschaltung DE/EN).
+## Steuerungs- / Einstellungs-Menü (F1; Prompt 5.5, v0.5.4; v0.1.5.5 =
+## Prompt 5.6: Lokalisierung + Sprach-Umschaltung DE/EN).
 ##
-## v0.1.6.89 (Roadmap 6.6t, UI-Fahrplan Schritt 5): Chrome-Migration +
-## Layout-Persistenz — Titel/Fenster-Buttons im 44-px-Band der Chrome
-## (window_chrome.gd), Geometrie write-through nach user://ui_layout.cfg
-## (Sektion window:controls). Die modale Dimnung bleibt bewusst erhalten
-## (main.gd-Guards hängen an `visible`) — Muster wie fitting_window.gd (6.6s).
+## v0.1.6.90 (Roadmap 6.6u, UI-Fahrplan Schritt 5b): tab-basiertes
+## Einstellungs-Menü — Game / Grafik / Audio / UI / Steuerung auf dem
+## generischen Fenster-Chrome. KEIN dimmer Vollbild-Backdrop mehr
+## (MOUSE_FILTER_IGNORE am Wurzel-Control, kein ColorRect): Klicks
+## ausserhalb des Fensters laufen an das HUD durch (nicht-modal wie das
+## Overview); die Tastatur-Blockade ueber _unhandled_input bleibt (ESC
+## schliesst, das Spiel reagiert nicht parallel). Der Content wird von
+## scripts/settings_content.gd gebaut (eine VBox pro Kategorie,
+## settings_categories.gd als Single Source of Truth).
 ##
-## Modales `Control` (full-rect, unsichtbar bis zum Oeffnen) unter der `Hud`.
+## Anzeige-Optionen (Grafik-Tab) laufen als LIVE-Vorschau ueber
+## scripts/settings_display.gd: sofort wirksam, Snapshot beim Oeffnen,
+## 10-s-Auto-Revert ohne Uebernahme, Persistenz nur via "Uebernehmen"
+## nach user://display.cfg — bewusst getrennt von controls.cfg, damit
+## "Speichern" der Bindungen keinen ungeprüften Vorschau-Stand
+## mitschleppt. Schliessen/ESC setzen nur die Vorschau zurueck.
+##
+## Layout-Cache: user://ui_layout.cfg, Sektion "window:settings"
+## (write-through bei Drag/Resize/Pin). Legacy-Fallback "window:controls"
+## (v0.1.6.89): beim ersten Oeffnen nach dem Update wird die alte
+## Geometrie uebernommen, geschrieben wird ausschliesslich in die neue
+## Sektion.
+##
+## v0.1.6.74/76: Tasten-Maus- und Tasten-Tastatur-Capture + Slider.
+## v0.1.6.66: Layout-Selbsttest (Env RAGESPACE_CONTROLS_LAYOUT_SELFTEST=1,
+## siehe controls_layout_selftest.gd); v0.1.6.90 zusaetzlich ein
+## Content-Selbsttest (Env RAGESPACE_SETTINGS_SELFTEST=1, siehe
+## scripts/settings_selftest.gd).
+##
 ## Der Zustand (Bindings + Optionen + Sprache) liegt in
 ## `scripts/controls_config.gd` (statischer RefCounted, per `preload`
-## geladen — kein Autoload). Diese Datei ist nur die View: Zeilen pro
-## Aktion (Klick = neu belegen), Slider/Checkboxen fuer die Optionen,
-## die Sprach-Umschaltung, Buttons „Speichern" / „Standard (Freelancer)".
-## Schließen läuft seit v0.1.6.89 (6.6t) über das Chrome-✕ (oder ESC).
+## geladen — kein Autoload). Diese Datei ist nur die View + das
+## Fenster-Layout.
 ##
-## Alle sichtbaren Texte kommen aus `scripts/locales.gd` (dieselben
-## JSON-Tabellen wie der Server). Bei jedem Oeffnen — und bei jedem
-## Sprachwechsel — wird der komplette Content neu aufgebaut (`_rebuild_ui`),
-## damit keine Texte veralteter Sprache uebrig bleiben.
-##
-## Rebind: Klick auf eine Aktions-Zelle -> naechstes Tasten-/Maus-/Joystick-
-## Event wirdCapture (ESC bricht ab). While das Menü visible ist, blockiert
-## `_unhandled_input` alles (das Spiel darf nicht reagieren).
-##
-## Kein `class_name` (headless-freundlich, gleiches Muster wie fitting_window.gd).
+## Kein `class_name` (headless-freundlich, gleiches Muster wie
+## fitting_window.gd).
 
 const CONTROLS := preload("res://scripts/controls_config.gd")
 const LOCALES := preload("res://scripts/locales.gd")
-const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
 const UI_LAYOUT_CONFIG := preload("res://scripts/ui_layout_config.gd")
 const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
+const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
+const SETTINGS_CONTENT := preload("res://scripts/settings_content.gd")
+const SETTINGS_DISPLAY := preload("res://scripts/settings_display.gd")
 const CONTROLS_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/controls_layout_selftest.gd")
+const SETTINGS_SELFTEST_SCRIPT := preload("res://scripts/settings_selftest.gd")
 
-## Fenster-Default-Größe der Chrome. WINDOW_ID = Sektions-Key des Layout-Caches.
+signal close_requested
+
+# v0.1.6.90: Sprachwechsel (UI-Tab) — main.gd hört darauf und textet die
+# offenen Fenster (Overview/Fitting) live neu.
+signal language_changed
+
+## Fenster-Default-Groesse der Chrome. WINDOW_ID = Sektions-Key des
+## Layout-Caches (v0.1.6.90: "settings"); LEGACY_WINDOW_ID = alter Key
+## "controls" (v0.1.6.89) — nur Lese-Fallback beim ersten Oeffnen.
 const PANEL_W := 760.0
 const PANEL_H := 680.0
-const WINDOW_ID := "controls"
+const WINDOW_ID := "settings"
+const LEGACY_WINDOW_ID := "controls"
 
 ## action -> Button der Bindungs-Zelle (fuer Live-Refresh).
 var _binding_buttons: Dictionary = {}
@@ -47,44 +71,68 @@ var _listening_action := ""
 ## Button der gerade lauschenden Zeile (fuer Text-Reset).
 var _listening_button = null
 ## v0.1.6.89 (6.6t): Chrome ersetzt das zentrierte Panel (ungetypt wie
-## fitting_window.gd). _content_box wird bei jedem Oeffnen/Sprachwechsel neu
-## gefüllt; die Chrome selbst bleibt erhalten.
+## fitting_window.gd). _content_box wird bei jedem Oeffnen/Sprachwechsel
+## neu gefüllt; die Chrome selbst bleibt erhalten.
 var _window_chrome = null
 var _content_box: VBoxContainer
-## Unterdrückt Write-Through während Restore (_apply_open_geometry) und
+## Unterdrueckt Write-Through während Restore (_apply_open_geometry) und
 ## Layout-Selbsttest — Contract wie fitting_window.gd / overview_panel.gd.
 var _layout_cache_suspended := false
+
+# v0.1.6.90 (6.6u): Tab-State — aktive Kategorie, Tab-Buttons, Kategorie-
+# Boxen, Anzeige-Widgets (Grafik-Tab) und der Vorschau-Singleton.
+var _selected_category := "game"
+var _tab_buttons: Dictionary = {}
+var _category_boxes: Dictionary = {}
+var _display_widgets: Dictionary = {}
+## v0.1.6.92-Korrektur: Vorschau-Popup der Display-Bestaetigung (gebaut von
+## settings_content.build_preview_popup am Menue-Wurzel-Eltern; Sichtbarkeit/
+## Countdown/Zentrierung setzt SETTINGS_CONTENT.update_preview_popup — nur
+## bei aktiver Vorschau sichtbar, Sensors-Optik 1:1).
+var _preview_popup = null
+var _display = SETTINGS_DISPLAY.new()
 
 
 func _ready() -> void:
 	visible = false
 	_build_root()
-	# v0.1.6.89 (6.6t): Layout-Selbsttest (Env RAGESPACE_CONTROLS_LAYOUT_SELFTEST=1);
+	# v0.1.6.89 (6.6t): Layout-Selbsttest (Env RAGESPACE_CONTROLS_LAYOUT_SELFTEST=1),
 	# dreistufige Isolation (Datei + Memory + Snapshot) im Submodul.
+	# v0.1.6.90 (6.6u): Settings-Selbsttest (Env RAGESPACE_SETTINGS_SELFTEST=1;
+	# Kategorien / Anzeige-Vorschau / Tab-Klick-Waehrend-Capture), eigene
+	# Isolation im Submodul. BEIDE laufen deferred: im _ready ist der Tree
+	# noch "busy setting up children" — bring_to_front/move_child (Pin-Toggle,
+	# Layout-Anwenden) inside der Selbst-Tests wuerde sonst mit ERROR
+	# fehlschlagen (4-Takt-Gate: 0 ERROR).
+	if OS.get_environment("RAGESPACE_CONTROLS_LAYOUT_SELFTEST") != "" or OS.get_environment("RAGESPACE_SETTINGS_SELFTEST") != "":
+		_run_selftests.call_deferred()
+
+
+## Beide Selbst-Tests der Reihenfolge nach (Layout zuerst — async, dann
+## Settings — synchron). Laeuft deferred (siehe _ready-Kommentar).
+func _run_selftests() -> void:
 	if OS.get_environment("RAGESPACE_CONTROLS_LAYOUT_SELFTEST") != "":
 		var layout_selftest := CONTROLS_LAYOUT_SELFTEST_SCRIPT.new()
 		layout_selftest.setup(self)
 		var layout_errors: int = await layout_selftest.run()
 		if layout_errors != 0:
 			push_warning("RageSpace: Controls-Layout-Selbsttest fehlgeschlagen.")
+	if OS.get_environment("RAGESPACE_SETTINGS_SELFTEST") != "":
+		var settings_selftest := SETTINGS_SELFTEST_SCRIPT.new()
+		settings_selftest.setup(self)
+		var settings_errors: int = settings_selftest.run()
+		if settings_errors != 0:
+			push_warning("RageSpace: Settings-Selbsttest fehlgeschlagen.")
 
 
-## Einmaliger Aufbau der persistenten Wurzel (v0.1.6.89, 6.6t): modale Dimnung +
-## Fenster-Chrome + persistenter Content-Container. Laeuft nur in `_ready` —
-## `_rebuild_ui` fuellelt allein `_content_box` (Chrome bleibt erhalten).
+## Einmaliger Aufbau der persistenten Wurzel: Fenster-Chrome + persistenter
+## Content-Container. v0.1.6.90 (6.6u): kein dimmer ColorRect mehr und
+## MOUSE_FILTER_IGNORE — nicht-modal wie das Overview; die Tastatur-Blockade
+## laeuft weiterhin ueber _unhandled_input. Laeuft nur in `_ready` —
+## `_rebuild_ui` fuellt allein `_content_box` (Chrome bleibt erhalten).
 func _build_root() -> void:
-	# Full-Rect + volle Mousefilter, damit das Menü modal ist.
 	set_anchors_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.03, 0.06, 0.92)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(dim)
-
-	# v0.1.6.89 (6.6t): generische Fenster-Chrome statt zentriertem PanelContainer
-	# (Muster fitting_window.gd::_build_ui) — Titel + Pin/Min/Close + Drag/Resize.
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_window_chrome = WINDOW_CHROME_SCRIPT.new()
 	add_child(_window_chrome)
 	_window_chrome.setup(LOCALES.t("controls.title"), PANEL_W, PANEL_H)
@@ -95,26 +143,39 @@ func _build_root() -> void:
 	_content_box = VBoxContainer.new()
 	_content_box.add_theme_constant_override("separation", 10)
 	content.add_child(_content_box)
+	# v0.1.6.92: Das Display-Vorschau-Popup haengt am Menue-WURZEL-Eltern
+	# (ueberlebt _rebuild_ui), initial versteckt — visibility/Countdown/
+	# Zentrierung setzt SETTINGS_CONTENT.update_preview_popup.
+	SETTINGS_CONTENT.build_preview_popup(self)
 
 
-## Oeffnet das Menü: baut den Content in der AKTUELLEN Sprache neu auf (bei jedem
-## Oeffnen frisch), stellt Bindings + Optionen + Sprache aus der Config dar und
-## stellt das gecachte Layout her (v0.1.6.89, 6.6t).
+## Oeffnet das Menue: baut den Content in der AKTUELLEN Sprache neu auf,
+## zieht den Anzeige-Snapshot frisch (Live-Vorschau-Basis) und stellt das
+## gecachte Layout her (v0.1.6.89/90: "window:settings" mit Legacy-Fallback).
 func open_menu() -> void:
 	CONTROLS.ensure_loaded()
+	_display.begin_menu()
 	_rebuild_ui()
 	_refresh_chrome_title()
 	visible = true
-	# v0.1.6.89 (Roadmap 6.6t): gecachtes Layout NACH der Default-Platzierung
-	# der Chrome wiederherstellen (der Restore unterdrückt Write-Through).
+	# v0.1.6.89: gecachtes Layout NACH der Default-Platzierung der Chrome
+	# wiederherstellen (der Restore unterdrueckt Write-Through).
 	_apply_open_geometry()
 	_set_status(LOCALES.t("controls.open_hint"))
 
 
 ## v0.1.5.5 (Prompt 5.6): entfernt den gesamten Content sofort (`free()` statt
-## `queue_free()` — deferred liesse einen Sprachwechsel flackern) und baut ihn in
-## der aktuellen Sprache neu. v0.1.6.89 (6.6t): faasst allein `_content_box` an.
+## `queue_free()` — deferred liesse einen Sprachwechsel flackern) und baut ihn
+## in der aktuellen Sprache neu. v0.1.6.90 (6.6u): Tab-Zeile, Kategorie-Boxen
+## und Status/Buttons kommen aus settings_content.gd.
 func _rebuild_ui() -> void:
+	# v0.1.6.91-Korrektur: _rebuild_ui laeuft auch bei Sprachwechsel und
+	# "Standard (Freelancer)" — eine offene Display-Vorschau wird VOR dem
+	# Teardown zurueckgerollt (Snapshot wirkt, Deadline geloescht), damit der
+	# Neu-Aufbau die Widgets aus dem snapshot-korrekten Stand baut und die
+	# Bestaetigungsleiste nicht im Vorschauzustand haengen bleibt. Beim
+	# Oeffnen ist es ein No-op (begin_menu hat bereits values == snapshot).
+	_display.restore_snapshot()
 	_cancel_listening()
 	_binding_buttons.clear()
 	if _content_box == null:
@@ -122,191 +183,167 @@ func _rebuild_ui() -> void:
 	for child in _content_box.get_children():
 		_content_box.remove_child(child)
 		child.free()
-	_build_content()
+	_display_widgets = {}
+	SETTINGS_CONTENT.build_tab_row(self, _content_box)
+	_category_boxes = SETTINGS_CONTENT.build_all(self, _content_box)
+	SETTINGS_CONTENT.build_status_buttons(self, _content_box)
+	_select_category(_selected_category)
+	SETTINGS_CONTENT.update_preview_popup(self)
 
 
-## Schließt das Menü (ungespeicherte Aenderungen bleiben in der Config,
-## werden aber erst bei „Speichern" persistent).
+## Schliesst das Menue (ungespeicherte Bindungs-Aenderungen bleiben in der
+## Config, werden aber erst bei „Speichern" persistent). v0.1.6.90 (6.6u):
+## ausserdem nur die Anzeige-Vorschau zuruecksetzen (kein Speichern); die
+## Fenster-Geometrie bleibt write-through in ui_layout.cfg liegt.
 func close_menu() -> void:
 	_cancel_listening()
 	visible = false
+	_display.restore_snapshot()
+	# v0.1.6.92: Restore => is_dirty() false => Popup verschwindet sofort.
+	SETTINGS_CONTENT.update_preview_popup(self)
+
+
+func _process(_delta: float) -> void:
+	# v0.1.6.90: 10-s-Auto-Revert der Anzeige-Vorschau — tick() ist eine reine
+	# Deadline-Pruefung (kein SceneTreeTimer), dadurch deterministisch headless
+	# testbar (settings_selftest injiziert eine Zeitleiste). v0.1.6.91: zusaetzlich
+	# laeuft hier der Countdown-Text des Vorschau-Popups (ceili-Aufrundung).
+	if not visible:
+		return
+	if _display.tick(Time.get_ticks_msec()):
+		_on_display_auto_reverted()
+	else:
+		SETTINGS_CONTENT.update_preview_popup(self)
+
+
+## v0.1.6.91-Korrektur: Timeout-Reaktion des Auto-Reverts — aus _process
+## extrahiert, damit der Selbst-Test den Pfad ohne 10-s-Wartezeit direkt
+## aufrufen kann (die Deadline-Pruefung selbst bleibt tick()'s Aufgabe).
+func _on_display_auto_reverted() -> void:
+	_sync_display_controls()
+	SETTINGS_CONTENT.update_preview_popup(self)
+	_set_status(LOCALES.t("controls.display_reverted"))
+
+
+## v0.1.6.90: persistierte Anzeige-Optionen (user://display.cfg) direkt auf
+## die Fenster-Instanz anwenden — main.gd ruft das beim Start auf. Erststart-
+## Safety: OHNE display.cfg wird NICHTS erzwungen (sonst zieht der Default-
+## Stand 1920x1080-windowed das Fenster beim ersten Lauf weg).
+func apply_persisted_display() -> void:
+	if not FileAccess.file_exists(SETTINGS_DISPLAY.CONFIG_PATH):
+		return
+	_display.begin_menu()
+	_display.apply_current()
 
 
 func _set_status(text: String) -> void:
 	if _status_label != null:
 		_status_label.text = text
 
-# ---------------------------------------------------------------------------
-# UI-Aufbau
-# ---------------------------------------------------------------------------
 
-func _build_content() -> void:
-	# v0.1.6.89 (6.6t): kein zweites Titel-Label (Titel lebt im Chrome-Band), kein
-	# eigener MarginContainer (chrome.content bringt die Token-Margen mit).
-	var sub := Label.new()
-	sub.text = LOCALES.t("controls.subtitle")
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 13)
-	sub.modulate = Color(0.7, 0.75, 0.85)
-	_content_box.add_child(sub)
-
-	# --- Bindungs-Tabelle (in einem ScrollContainer). ---
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_content_box.add_child(scroll)
-
-	var table := VBoxContainer.new()
-	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	table.add_theme_constant_override("separation", 4)
-	scroll.add_child(table)
-	_build_binding_rows(table)
-
-	# --- Optionen. ---
-	table.add_child(HSeparator.new())
-	var opt_label := Label.new()
-	opt_label.text = LOCALES.t("controls.section_options")
-	opt_label.add_theme_font_size_override("font_size", 16)
-	table.add_child(opt_label)
-	_build_options(table)
-
-	# --- Status + Buttons. ---
-	_status_label = Label.new()
-	_status_label.text = ""
-	_status_label.add_theme_font_size_override("font_size", 13)
-	_status_label.modulate = Color(0.6, 0.95, 0.7)
-	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_content_box.add_child(_status_label)
-
-	var buttons := HBoxContainer.new()
-	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 16)
-	_content_box.add_child(buttons)
-
-	var save_btn := Button.new()
-	save_btn.text = LOCALES.t("controls.save")
-	save_btn.custom_minimum_size = Vector2(150, 40)
-	save_btn.pressed.connect(_on_save)
-	buttons.add_child(save_btn)
-
-	var reset_btn := Button.new()
-	reset_btn.text = LOCALES.t("controls.save_defaults")
-	reset_btn.custom_minimum_size = Vector2(190, 40)
-	reset_btn.pressed.connect(_on_reset_defaults)
-	buttons.add_child(reset_btn)
-	# Schließen läuft seit v0.1.6.89 (6.6t) über den Chrome-✕ (close_requested
-	# => close_menu). Locale-Key controls.close bleibt (Mod-Overlays).
+## v0.1.6.90 (6.6u): Tab-Wechsel — die ButtonGroup der Tab-Zeile garantiert
+## exklusive Auswahl; _select_category schaltet nur die Box-Sichtbarkeit
+## (Content bleibt gebaut, Tab-Wechsel ist damit frei von Reload-Flackern).
+func _on_tab_pressed(category: String) -> void:
+	_select_category(category)
 
 
-## Eine Zeile (Label + Bindungs-Button) pro Aktion.
-func _build_binding_rows(table: VBoxContainer) -> void:
-	for action in CONTROLS.ACTIONS:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 12)
-		table.add_child(row)
+## v0.1.6.90: aktive Kategorie umschalten — genau eine Box sichtbar, der
+## zugehoerige Tab-Button an (ButtonGroup-Sync), Statuszeile zuruecksetzen.
+func _select_category(category: String) -> void:
+	if not _category_boxes.has(category):
+		return
+	_selected_category = category
+	for id in _category_boxes:
+		_category_boxes[id].visible = id == category
+	if _tab_buttons.has(category):
+		_tab_buttons[category].button_pressed = true
+	_set_status("")
 
-		var label := Label.new()
-		label.text = LOCALES.t("controls.action." + str(action))
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(label)
-
-		var btn := Button.new()
-		btn.text = _binding_text(action)
-		btn.custom_minimum_size = Vector2(280, 32)
-		btn.pressed.connect(_on_binding_cell_pressed.bind(action))
-		row.add_child(btn)
-		_binding_buttons[action] = btn
-
-
-## Slider (Float) + Checkboxen fuer die globalen Optionen + Sprach-Umschaltung.
-func _build_options(table: VBoxContainer) -> void:
-	# Maus-Empfindlichkeit (Float 0.02..0.6).
-	table.add_child(_build_float_option(
-		"mouse_sensitivity", LOCALES.t("controls.opt.mouse_sensitivity"), 0.02, 0.60, 0.01))
-	# Maus-Deadzone (Float 0.0..0.3).
-	table.add_child(_build_float_option(
-		"mouse_deadzone", LOCALES.t("controls.opt.mouse_deadzone"), 0.0, 0.30, 0.01))
-	# Joystick-Deadzone (Float 0.05..0.5).
-	table.add_child(_build_float_option(
-		"joy_deadzone", LOCALES.t("controls.opt.joy_deadzone"), 0.05, 0.50, 0.01))
-	# Y-Achse invertieren.
-	table.add_child(_build_toggle_option("invert_y", LOCALES.t("controls.opt.invert_y")))
-	# Mausrad = Schub.
-	table.add_child(_build_toggle_option(
-		"wheel_controls_throttle", LOCALES.t("controls.opt.wheel_controls_throttle")))
-	# v0.1.6.71 (Prompt warptunnel): Warp-FX-Grafikoptionen — Live-Wirkung
-	# via Shader-Uniforms in warp_fx.gd::_process (naechster Frame;
-	# Persistenz wie bei allen Optionen ueber den Speichern-Button).
-	table.add_child(_build_toggle_option("warp_fx_enabled", LOCALES.t("controls.opt.warp_fx_enabled")))
-	table.add_child(_build_float_option("warp_fx_alpha_cap", LOCALES.t("controls.opt.warp_fx_alpha_cap"), 0.10, 1.00, 0.05))
-	table.add_child(_build_toggle_option("warp_fx_4k_sharp", LOCALES.t("controls.opt.warp_fx_4k_sharp")))
-	# Sprache (v0.1.5.5, Prompt 5.6): live + persistiert in user://controls.cfg.
-	# Das Signal wird nach `selected` verbunden — programmatisches Setzen
-	# lost `item_selected` nicht aus, absichernd keine Round-Trips.
-	var lang_row := HBoxContainer.new()
-	lang_row.add_theme_constant_override("separation", 12)
-	var lang_label := Label.new()
-	lang_label.text = LOCALES.t("controls.language")
-	lang_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lang_row.add_child(lang_label)
-	var lang_option := OptionButton.new()
-	lang_option.add_item(LOCALES.t("controls.lang_de"), 0)
-	lang_option.add_item(LOCALES.t("controls.lang_en"), 1)
-	lang_option.selected = 1 if LOCALES.language == "en" else 0
-	lang_option.item_selected.connect(_on_language_selected)
-	lang_row.add_child(lang_option)
-	table.add_child(lang_row)
-
-
-func _build_float_option(key: String, label_text: String, min_val: float, max_val: float, step: float) -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	var label := Label.new()
-	label.text = label_text
-	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(label)
-	var value_label := Label.new()
-	value_label.custom_minimum_size = Vector2(64, 0)
-	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	row.add_child(value_label)
-	var slider := HSlider.new()
-	slider.min_value = min_val
-	slider.max_value = max_val
-	slider.step = step
-	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slider.value = float(CONTROLS.get_option(key))
-	slider.value_changed.connect(func(v: float) -> void:
-		CONTROLS.set_option(key, v)
-		value_label.text = "%.2f" % v)
-	row.add_child(slider)
-	value_label.text = "%.2f" % float(CONTROLS.get_option(key))
-	return row
-
-
-func _build_toggle_option(key: String, label_text: String) -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	var check := CheckBox.new()
-	check.text = label_text
-	check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	check.button_pressed = bool(CONTROLS.get_option(key))
-	check.toggled.connect(func(on: bool) -> void: CONTROLS.set_option(key, on))
-	row.add_child(check)
-	return row
 
 # ---------------------------------------------------------------------------
-# Interaktion / Rebind
+# v0.1.6.90 (6.6u): Anzeige-Optionen (Grafik-Tab) — Live-Vorschau ueber
+# settings_display (sofort wirksam, 10-s-Auto-Revert, Persistenz nur via
+# "Uebernehmen"); die Widget-Referenzen schreibt settings_content in
+# panel._display_widgets ("mode"/"resolution"/"vsync").
 # ---------------------------------------------------------------------------
 
-func _binding_text(action: String) -> String:
-	var texts := CONTROLS.binding_texts(action)
-	if texts.is_empty():
-		return "—"
-	return ", ".join(texts)
+func _on_display_mode_selected(index: int) -> void:
+	_display.set_option(SETTINGS_DISPLAY.KEY_MODE, index)
+	_display.apply_current()
+	SETTINGS_CONTENT.update_preview_popup(self)
 
+
+func _on_display_resolution_selected(index: int) -> void:
+	_display.set_option(SETTINGS_DISPLAY.KEY_RESOLUTION, index)
+	_display.apply_current()
+	SETTINGS_CONTENT.update_preview_popup(self)
+
+
+func _on_display_vsync_toggled(pressed: bool) -> void:
+	_display.set_option(SETTINGS_DISPLAY.KEY_VSYNC, pressed)
+	_display.apply_current()
+	SETTINGS_CONTENT.update_preview_popup(self)
+
+
+func _on_display_apply() -> void:
+	_display.apply_committed()
+	SETTINGS_CONTENT.update_preview_popup(self)
+	_set_status(LOCALES.t("controls.display_applied"))
+
+
+## v0.1.6.90: "Zuruecksetzen" in der Vorschau-Leiste stellt den Snapshot HER
+## (gespeicherter Stand bzw. Oeffnen-Zustand) zurueck — kein Loeschen der
+## display.cfg.
+func _on_display_reset() -> void:
+	_display.restore_snapshot()
+	_sync_display_controls()
+	SETTINGS_CONTENT.update_preview_popup(self)
+	_set_status(LOCALES.t("controls.display_reset_done"))
+
+
+## Widget-Zustaende aus dem Snapshot neu setzen — ohne Emit (blockierte
+## Signale), damit ein Auto-Revert oder Reset die Handler nicht rekursiv
+## triggert.
+func _sync_display_controls() -> void:
+	if _display_widgets.is_empty():
+		return
+	var mode_opt: OptionButton = _display_widgets.get("mode")
+	var res_opt: OptionButton = _display_widgets.get("resolution")
+	var vsync_chk: CheckBox = _display_widgets.get("vsync")
+	if mode_opt != null:
+		mode_opt.set_block_signals(true)
+		mode_opt.selected = _display.get_int(SETTINGS_DISPLAY.KEY_MODE)
+		mode_opt.set_block_signals(false)
+	if res_opt != null:
+		res_opt.set_block_signals(true)
+		res_opt.selected = _display.get_int(SETTINGS_DISPLAY.KEY_RESOLUTION)
+		res_opt.set_block_signals(false)
+	if vsync_chk != null:
+		vsync_chk.set_block_signals(true)
+		vsync_chk.button_pressed = _display.get_bool(SETTINGS_DISPLAY.KEY_VSYNC)
+		vsync_chk.set_block_signals(false)
+
+
+## v0.1.6.90 (6.6u): Spiel-Optionen (Game-Tab) — sofort in die Config
+## (write-through, wie bisherige Toggle-Optionen); Bindung und Anzeige
+## bleiben davon unberuehrt. Slider schreiben direkt ueber
+## CONTROLS.set_option (settings_content); hier landen nur die Toggles
+## (bool — set_option ist untypisiert und nimmt ihn direkt an).
+func _on_game_option_changed(key: String, value: bool) -> void:
+	CONTROLS.set_option(key, value)
+
+
+# ---------------------------------------------------------------------------
+# Interaktion / Rebind (v0.1.6.74/76/89 — Logik unveraendert; die
+# Label-Texte kommen jetzt aus SETTINGS_CONTENT.binding_text).
+# ---------------------------------------------------------------------------
 
 func _on_binding_cell_pressed(action: String) -> void:
 	# Ein Klick auf die Zelle startet das Capture; ein erneuter Klick auf
-	# dieselbe Zelle bricht ab.
+	# dieselbe Zelle bricht ab. v0.1.6.90: laeuft im Control-Tab — ein Klick
+	# auf eine ANDERE Zelle wechselt nicht den Tab (der Button faengt das
+	# Event), ausserhalb des Captures schalten die Tab-Buttons.
 	if _listening_action == action:
 		_cancel_listening()
 		_set_status(LOCALES.t("controls.cancelled"))
@@ -326,13 +363,13 @@ func is_listening() -> bool:
 
 func _cancel_listening() -> void:
 	if _listening_button != null:
-		_listening_button.text = _binding_text(_listening_action)
+		_listening_button.text = SETTINGS_CONTENT.binding_text(_listening_action)
 	_listening_button = null
 	_listening_action = ""
 
 
 ## Capturet das naechste Tasten-/Maus-/Joystick-Event als neue Bindung.
-## Wird aus `_unhandled_input` gerufen (Blockade, wenn sichtbar).
+## Wird aus `_input` gerufen (Blockade, wenn sichtbar).
 func _capture_input(event: InputEvent) -> bool:
 	if _listening_action.is_empty():
 		return false
@@ -343,7 +380,7 @@ func _capture_input(event: InputEvent) -> bool:
 		return true
 	# Modifier-Tasten allein werden nicht capturet (v0.1.5.6): so sind
 	# Akkorde wie Shift+W rebindbar — Shift halten, dann die eigentliche
-	# Taste drücken; deren Event trägt shift_pressed = true.
+	# Taste druecken; deren Event traegt shift_pressed = true.
 	if event is InputEventKey:
 		var keycode: int = (event as InputEventKey).keycode
 		if keycode == KEY_SHIFT or keycode == KEY_CTRL or keycode == KEY_ALT or keycode == KEY_META:
@@ -367,7 +404,7 @@ func _capture_input(event: InputEvent) -> bool:
 func _refresh_binding_row(action: String) -> void:
 	var btn = _binding_buttons.get(action)
 	if btn != null:
-		btn.text = _binding_text(action)
+		btn.text = SETTINGS_CONTENT.binding_text(action)
 
 
 func _on_save() -> void:
@@ -381,10 +418,10 @@ func _on_reset_defaults() -> void:
 	_set_status(LOCALES.t("controls.reset_done"))
 
 
-## Sprach-Umschaltung (v0.1.5.5, Prompt 5.6): live aktivieren, sofort in
-## `user://controls.cfg` persistieren und die komplette UI neu aufbauen.
-## Hinweis: `save_config` sichert auch offene Bindings-Aenderungen —
-## diese sind seit `set_binding` ohnehin live aktiv.
+## Sprach-Umschaltung (v0.1.5.5, Prompt 5.6; v0.1.6.90 im UI-Tab): live
+## aktivieren, sofort in `user://controls.cfg` persistieren, die komplette
+## UI neu aufbauen und die offenen Fenster (Overview/Fitting) via
+## `language_changed`-Signal von main.gd nachtexten lassen.
 func _on_language_selected(index: int) -> void:
 	var lang := "de" if index == 0 else "en"
 	if lang == LOCALES.language:
@@ -394,11 +431,16 @@ func _on_language_selected(index: int) -> void:
 	CONTROLS.save_config()
 	_rebuild_ui()
 	_refresh_chrome_title()
+	language_changed.emit()
 
 
-## v0.1.6.89 (Roadmap 6.6t): Stellt das gecachte Layout wieder her — läuft
+## v0.1.6.89 (Roadmap 6.6t): Stellt das gecachte Layout wieder her — laeuft
 ## in open_menu() NACH der Default-Platzierung der Chrome. Der Restore
-## unterdrückt Write-Through (Cache bleibt beim Öffnen byte-stabil).
+## unterdrueckt Write-Through (Cache bleibt beim Oeffnen byte-stabil).
+## v0.1.6.90 (6.6u): Legacy-Fallback — wer das Menue unter v0.1.6.89
+## ("window:controls") verschoben hat, findet seine Geometrie wieder; der
+## Write-Aftermath geht ausschliesslich nach "window:settings" (die
+## Legacy-Sektion bleibt unangetastet, siehe controls_layout_selftest).
 func _apply_open_geometry() -> void:
 	if _window_chrome == null:
 		return
@@ -407,14 +449,17 @@ func _apply_open_geometry() -> void:
 		return
 	var cached := UI_LAYOUT_CONFIG.get_window_state(WINDOW_ID)
 	if cached.is_empty():
+		cached = UI_LAYOUT_CONFIG.get_window_state(LEGACY_WINDOW_ID)
+	if cached.is_empty():
 		return
 	_layout_cache_suspended = true
 	WINDOW_LAYOUT_STATE.apply(_window_chrome, cached)
 	_layout_cache_suspended = false
 
 
-## v0.1.6.89 (Roadmap 6.6t): Write-Through bei Drag/Resize/Pin-Ende. Während
+## v0.1.6.89 (Roadmap 6.6t): Write-Through bei Drag/Resize/Pin-Ende. Waehrend
 ## Restore/Selbsttest ist _layout_cache_suspended gesetzt => keine Writes.
+## v0.1.6.90 (6.6u): Ziel-Sektion ist WINDOW_ID ("settings"), nie das Legacy-Key.
 func _on_chrome_layout_changed() -> void:
 	if _layout_cache_suspended or _window_chrome == null:
 		return
@@ -431,10 +476,12 @@ func _refresh_chrome_title() -> void:
 		_window_chrome.set_title(LOCALES.t("controls.title"))
 
 
-## Modale Blockade: waehrend das Menü sichtbar ist, frisst es ALLES
-## (auch Tasten, damit das Spiel nicht parallel reagiert). Der laufende
-## Rebind-Capture wird bereits in `_input` abgefangen (dieser Pfad
-## erreicht `_unhandled_input` dann nicht mehr).
+## Tastatur-Blockade: waehrend das Menue sichtbar ist, frisst es ALLE Tasten
+## (das Spiel darf nicht parallel reagieren; ESC schliesst). Der laufende
+## Rebind-Capture wird bereits in `_input` abgefangen (dieser Pfad erreicht
+## `_unhandled_input` dann nicht mehr). v0.1.6.90 (6.6u): die MAUS bleibt
+## bewusst frei (MOUSE_FILTER_IGNORE, kein Backdrop) — nur die Tastatur
+## bleibt modal geblockt.
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible:
 		return
@@ -444,7 +491,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 ## Vor `_unhandled_input`: waehrend des Captures das Event hier schon
-## abfangen, damit weder Buttons noch Slider darauf reagieren.
+## abfangen, damit weder Buttons noch Slider (und seit v0.1.6.90 auch die
+## Tab-Buttons) darauf reagieren — ein Mausklick auf eine Tab-Zeile
+## während des Captures wird zur Bindung, nicht zum Tab-Wechsel.
 func _input(event: InputEvent) -> void:
 	if visible and not _listening_action.is_empty():
 		if _capture_input(event):

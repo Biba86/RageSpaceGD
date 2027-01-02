@@ -5,7 +5,7 @@ extends RefCounted
 ## Ausgabe-Format stabil: "[CONTROLS-LAYOUT-SELFTEST] Fehler: N" (Muster wie
 ## fitting_layout_selftest.gd / window_layout_selftest.gd).
 ##
-## 5 Szenarien (die Chrome-Migration selbst deckt window_chrome_selftest.gd ab —
+## 6 Szenarien (die Chrome-Migration selbst deckt window_chrome_selftest.gd ab —
 ## hier steht nur die controls_menu.gd-Verdrahtung):
 ##   1. Chrome-Vertrag: _window_chrome + gefüllter Content (_content_box),
 ##      Band-Titel = controls.title (UpperCase via _refresh_chrome_title).
@@ -18,6 +18,9 @@ extends RefCounted
 ##      wieder her und schreibt NICHTS zurück (Cache byte-stabil beim
 ##      Öffnen); Suspended-Flag wieder frei.
 ##   5. Close-Wiring: Chrome close_requested => Menü zu.
+##   6. Legacy-Fallback (v0.1.6.90): ist "window:settings" leer, fällt der
+##      Restore auf den v0.1.6.89-Key "window:controls" zurück — und schreibt
+##      danach weiterhin NUR nach "window:settings" (Legacy bleibt unangetastet).
 ##
 ## Degenerierter Viewport (Headless 64x64): sanitise lehnt Werte außerhalb
 ## 0..1 korrekt ab => Szenario 2/4 verzweigen crash-frei (Konvention wie
@@ -38,10 +41,13 @@ const VP_FITS := Vector2(667.0, 750.0)
 
 ## Host-Panel (controls_menu: Chrome + _apply_open_geometry + WINDOW_ID).
 var _panel = null
-## Backup der Original-Datei (Bytes + Existenz) und Sektions-Snapshot.
+## Backup der Original-Datei (Bytes + Existenz) und Sektions-Snapshots.
 var _backup_existed := false
 var _backup_bytes := PackedByteArray()
 var _snapshot_state: Dictionary = {}
+## v0.1.6.90: Snapshot der LEGACY-Sektion ("window:controls") — Szenario 6
+## beschreibt sie, die dreistufige Wiederherstellung muss sie zurücksetzen.
+var _legacy_snapshot_state: Dictionary = {}
 
 
 func setup(panel) -> void:
@@ -50,6 +56,7 @@ func setup(panel) -> void:
 	if _backup_existed:
 		_backup_bytes = FileAccess.get_file_as_bytes(UI_LAYOUT_CONFIG.CONFIG_PATH)
 	_snapshot_state = UI_LAYOUT_CONFIG.get_window_state(_panel.WINDOW_ID)
+	_legacy_snapshot_state = UI_LAYOUT_CONFIG.get_window_state(_panel.LEGACY_WINDOW_ID)
 
 
 ## Selbst-Test: Coroutine (Szenario 4 wartet Frames). EINER Exit: die
@@ -62,6 +69,7 @@ func run() -> int:
 	var e4: int = await _scenario_restore_e2e()
 	errors += e4
 	errors += _scenario_close_wiring()
+	errors += _scenario_legacy_fallback()
 	# Safety-Net: Wiederherstellung ist der letzte Schritt vor dem Report.
 	if _restore_backup(_backup_existed, _backup_bytes, _snapshot_state) != 0:
 		errors += 1
@@ -171,6 +179,48 @@ func _scenario_close_wiring() -> int:
 	return errors
 
 
+## Szenario 6 (v0.1.6.90): Legacy-Fallback — ist die aktive Sektion
+## ("window:settings") leer, stellt _apply_open_geometry() die Geometrie aus
+## der v0.1.6.89-Sektion ("window:controls") wieder her; der Write-Aftermath
+## geht danach weiterhin NUR nach "window:settings" (Legacy byte-stabil).
+func _scenario_legacy_fallback() -> int:
+	var errors := 0
+	_panel._layout_cache_suspended = false
+	# Legacy-Sektion mit gueltigem Zustand beschriften (Echtpfad ueber
+	# set_window_state; sanitise laesst 0..1-Werte durch).
+	var legacy := {
+		"version": 1,
+		"x": 0.30, "y": 0.14,
+		"w": 0.46, "h": 0.52,
+		"pinned": false,
+	}
+	errors += _check(UI_LAYOUT_CONFIG.set_window_state(_panel.LEGACY_WINDOW_ID, legacy), "Controls6: Legacy-Sektion geschrieben")
+	# Aktive Sektion leeren: set_window_state kann nicht loeschen (leerer
+	# State => kein Write), also die Sektion direkt entfernen + speichern.
+	UI_LAYOUT_CONFIG.ensure_loaded()
+	if UI_LAYOUT_CONFIG._cfg != null:
+		# Nur leeren, was existiert (frische user:// hat keine aktive
+		# Sektion — erase_section auf fehlende Sektion erzeugt ein ERROR).
+		if UI_LAYOUT_CONFIG._cfg.has_section("window:" + _panel.WINDOW_ID):
+			UI_LAYOUT_CONFIG._cfg.erase_section("window:" + _panel.WINDOW_ID)
+			UI_LAYOUT_CONFIG._cfg.save(UI_LAYOUT_CONFIG.CONFIG_PATH)
+	errors += _check(UI_LAYOUT_CONFIG.get_window_state(_panel.WINDOW_ID).is_empty(), "Controls6: aktive Sektion leer (Fallback-Voraussetzung)")
+	_panel._apply_open_geometry()
+	# Kern-Invariante (viewport-unabhaengig): der Fallback-Restore schreibt
+	# NICHT nach window:settings — die Legacy-Sektion bleibt die einzige
+	# Quelle (apply_open_geometry emittiert layout_changed nicht, verifiziert
+	# in window_chrome.gd).
+	errors += _check(UI_LAYOUT_CONFIG.get_window_state(_panel.WINDOW_ID).is_empty(), "Controls6: Restore hat window:settings nicht beschrieben")
+	var vp: Vector2 = _panel._window_chrome._viewport_size()
+	if _vp_fits(vp):
+		# Platzierung: _place_rect laeuft VOR jedem Pin-Toggle in apply() —
+		# die Geometrie entspricht auch bei Pin-Wechsel den Legacy-Werten.
+		var rect: Rect2 = _panel._window_chrome._current_rect()
+		errors += _check(absf(rect.position.x - vp.x * 0.30) <= 2.0 and absf(rect.position.y - vp.y * 0.14) <= 2.0, "Controls6: Legacy-Position wiederhergestellt")
+		errors += _check(absf(rect.size.x - vp.x * 0.46) <= 2.0 and absf(rect.size.y - vp.y * 0.52) <= 2.0, "Controls6: Legacy-Groesse wiederhergestellt")
+	return errors
+
+
 func _vp_fits(vp: Vector2) -> bool:
 	return vp.x >= VP_FITS.x and vp.y >= VP_FITS.y
 
@@ -207,5 +257,8 @@ func _restore_backup(existed: bool, bytes: PackedByteArray, snapshot: Dictionary
 				return 1
 	UI_LAYOUT_CONFIG.reset()
 	if UI_LAYOUT_CONFIG.get_window_state(_panel.WINDOW_ID) != snapshot:
+		return 1
+	# v0.1.6.90: auch die Legacy-Sektion muss zurück sein (Szenario 6).
+	if UI_LAYOUT_CONFIG.get_window_state(_panel.LEGACY_WINDOW_ID) != _legacy_snapshot_state:
 		return 1
 	return 0

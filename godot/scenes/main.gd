@@ -515,6 +515,11 @@ func _ready() -> void:
 	space_brackets = SPACE_BRACKETS_SCRIPT.new()
 	$Hud.add_child(space_brackets)
 	space_brackets.setup(overview_panel, camera)
+	# v0.1.6.90 (Roadmap 6.6u): Einstellungs-Menü — Sprachwechsel live in die
+	# offenen Fenster spiegeln (Signal aus controls_menu) + persistierte
+	# Anzeige-Optionen (display.cfg) beim Start direkt auf die Fenster-Instanz.
+	controls_menu.language_changed.connect(_on_controls_language_changed)
+	controls_menu.apply_persisted_display()
 	# v0.1.6.12 (Prompt 6.7): Cockpit-HUD (CanvasLayer) UNTERS Hud-
 	# CanvasLayer haengen; wird pro Snapshot gespeist (feed_snapshot).
 	cockpit_hud = COCKPIT_HUD_SCRIPT.new()
@@ -1140,6 +1145,16 @@ func _toggle_fitting_window() -> void:
 		return
 	flight_input_controller._set_mouse_flight(false)
 	fitting_window.open_window(str(followed_ship.template_id))
+
+
+## v0.1.6.90 (Roadmap 6.6u): Sprachwechsel aus dem Einstellungs-Menü (UI-Tab)
+## — offene Fenster live nachtexten. Overview/Fitting bauen ihre statischen
+## Texte erst beim naechsten Oeffnen neu; das Menü emittiert `language_changed`.
+func _on_controls_language_changed() -> void:
+	if overview_panel != null and overview_panel.visible:
+		overview_panel._refresh()
+	if fitting_window != null and fitting_window.visible:
+		fitting_window._refresh_static_texts()
 
 
 ## Serverantwort auf send_fitting (Bridge-Signal fitting_result_received).
