@@ -4,54 +4,48 @@ extends Control
 ## Kontextmenue + Session-Bookmarks. Zeilenliste + Kontextmenue leben in
 ## scripts/overview_row_list.gd (Dateiloesen < 450 Zeilen, Muster wie
 ## fitting_window.gd -> fitting_module_list.gd).
+## v0.1.6.94 (Zeilenbudget-Split): Server-Aktionen (Lock/Warp/Align/Anflug/
+## Abbruch) -> scripts/overview_actions.gd (Delegatoren mit Original-Namen),
+## Selbsttest-Orchestrierung -> scripts/overview_selftest_runner.gd.
 ##
-## Fenster-Chrome (v0.1.6.78, UI-Design-Grundlage Schritt 2): die generische
-## scripts/window_chrome.gd baut Rahmen (game_frame_builder.gd), Titelband +
-## Titel-Label, Content-Container, Drag-Leiste, Pin/Minimize/Close-Buttons, Grip,
-## Default-Platzierung + Pin-Fix-State selbst — das Panel fuellt nur
-## `content` und verbindet `close_requested`. Chrome-Selbst-Test:
-## window_chrome_selftest.gd.
+## Fenster-Chrome (v0.1.6.78): die generische scripts/window_chrome.gd owns
+## Rahmen/Titelband/Content/Greometrie — das Panel fuellt nur `content` und
+## verbindet `close_requested`. Chrome-Selbst-Test: window_chrome_selftest.gd.
 ##
 ## Daten: overview_model.gd (Zeilen/Distanzen/Filter/Bookmarks), gespiest
 ## von main.gd pro WorldSnapshot (30 Hz); SpaceObjects aus
 ## `network.get_space_objects()` (space_bridge.rs).
 ##
 ## Rahmen-Look (v0.1.6.22, v0.1.6.76): prozedural im Stil von
-## overview_frame.webp — 9-Slice des WebP ist verworfen (Title/Icons/Raster
-## eingebrannt ⇒ Verzerrung; s. Builder-Kopf). Theme-Grundlage: ui_theme_builder.gd.
+## overview_frame.webp (9-Slice des WebP verworfen; s. Builder-Kopf); Theme: ui_theme_builder.gd.
 ##
-## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten"
-## (network.lock_target; Server-Quittung per combat_result_received) und
-## die Session-Bookmarks. Alle weiteren Aktionen erscheinen disabled mit
-## „(demnaechst)""-Suffix (overview.action_soon).
+## Live verdrahtet (ROADMAP 6.6): nur „Ziel aufschalten" (network.lock_target;
+## Server-Quittung per combat_result_received) und die Session-Bookmarks; alle
+## weiteren Aktionen disabled („(demnaechst)"-Suffix, overview.action_soon).
 ##
-## Kein `class_name` (headless-freundlich, gleiches Muster wie
-## fitting_window.gd).
+## Kein `class_name` (headless-freundlich, wie fitting_window.gd).
 
 const LOCALES := preload("res://scripts/locales.gd")
 const OVERVIEW_MODEL_SCRIPT := preload("res://scripts/overview_model.gd")
 const OVERVIEW_ROW_LIST_SCRIPT := preload("res://scripts/overview_row_list.gd")
-## v0.1.6.78 (UI-Design-Grundlage Schritt 2): generische Fenster-Chrome +
-## deren Selbst-Test (Rahmen/Titelband/Content/Greometrie owns die Chrome).
+## v0.1.6.78 (UI-Design-Grundlage Schritt 2): generische Fenster-Chrome
+## (Rahmen/Titelband/Content/Greometrie owns die Chrome).
 const WINDOW_CHROME_SCRIPT := preload("res://scripts/window_chrome.gd")
-const WINDOW_CHROME_SELFTEST_SCRIPT := preload("res://scripts/window_chrome_selftest.gd")
 ## v0.1.6.87 (UI-Fahrplan Schritt 4a): Fenster-Layout-Cache — Persistenz
-## (ui_layout_config.gd), Zustands-Adapter (window_layout_state.gd) und deren
-## Selbst-Test (RAGESPACE_LAYOUT_SELFTEST).
+## (ui_layout_config.gd) + Zustands-Adapter (window_layout_state.gd).
 const UI_LAYOUT_CONFIG := preload("res://scripts/ui_layout_config.gd")
 const WINDOW_LAYOUT_STATE := preload("res://scripts/window_layout_state.gd")
-const WINDOW_LAYOUT_SELFTEST_SCRIPT := preload("res://scripts/window_layout_selftest.gd")
 const TOOLTIP_STYLE_SCRIPT := preload("res://scripts/tooltip_style.gd")
+## v0.1.6.94 (Zeilenbudget-Split): Server-Aktionen + Selbsttest-Orchestrierung.
+const OVERVIEW_ACTIONS_SCRIPT := preload("res://scripts/overview_actions.gd")
+const OVERVIEW_SELFTEST_RUNNER_SCRIPT := preload("res://scripts/overview_selftest_runner.gd")
 
-## v0.1.6.47 (Roadmap 6.8s): Warp-Ziel wurde erfolgreich angefordert — main.gd
-## reicht den Zeilen-Namen an das zentrierte Warp-HUD weiter (Zeile
-## "Warp zu: <Name>"). Ergibt sich aus _request_warp (Erfolgspfade).
+## v0.1.6.47 (6.8s): Warp-Ziel angefordert — main.gd reicht den Zeilen-Namen an
+## das zentrierte Warp-HUD weiter. Ergibt sich aus _request_warp (Erfolgspfade).
 signal warp_requested(target_name: String)
 
-## v0.1.6.52 (Roadmap 6.9c): "Springen" auf einer Stargate-Zeile wurde im
-## Kontextmenue geklickt — main.gd reicht die Katalog-ID an den
-## Sprungtor-Jump-Controller (activate_stargate). Forwarding aus dem
-## Signal der Zeilenliste (overview_row_list.gd).
+## v0.1.6.52 (6.9c): „Springen" auf Stargate-Zeile — main.gd reicht die
+## Katalog-ID an activate_stargate. Forwarding aus overview_row_list.gd.
 signal jump_requested(gate_id: String)
 
 ## Rahmen (v0.1.6.22): SVG-Asset verworfen — der Look kommt jetzt vom
@@ -77,6 +71,8 @@ const HEADER_COLUMNS := [
 ## NetworkNode-Referenz (einmalig via setup()); ungetypt, weil die
 ## GDExtension-Klasse keinen class_name hat.
 var _network: Node = null
+## v0.1.6.94 (Split): Server-Aktionen — Bodies in overview_actions.gd.
+var _actions = OVERVIEW_ACTIONS_SCRIPT.new()
 var _model = OVERVIEW_MODEL_SCRIPT.new()
 var _row_list
 ## Fenster-Chrome (Drag/Pin/Close/Resize) — wird in _build_ui erzeugt.
@@ -116,47 +112,20 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_ui()
+	# v0.1.6.94: das Aktions-Modul emittiert sein eigenes warp_requested —
+	# genau EINMAL (in _ready) mit dem Panel-Signal verbunden.
+	_actions.warp_requested.connect(warp_requested.emit)
 	# Selbst-Test (nur mit Env RAGESPACE_OVERVIEW_SELFTEST): uebt die
-	# Panel-Pfade headless (Zeilenbau, Tabs, Menue, oeffnen/schliessen).
+	# Panel-Pfade headless — Orchestrierung in overview_selftest_runner.gd.
 	if OS.get_environment("RAGESPACE_OVERVIEW_SELFTEST") != "":
-		if _model.self_test() != 0:
-			push_warning("RageSpace: Overview-Selftest fehlgeschlagen.")
-		if _window_chrome != null:
-			# Chrome-Selftest ist eine Coroutine (wartet Frames, damit
-			# global_position nach dem Layout valide ist; 6.11) und lebt
-			# seit dem Datei-Split in window_chrome_selftest.gd.
-			_layout_cache_suspended = true
-			var chrome_selftest := WINDOW_CHROME_SELFTEST_SCRIPT.new()
-			chrome_selftest.setup(_window_chrome, self)
-			var chrome_errors: int = await chrome_selftest.run()
-			_layout_cache_suspended = false
-			if chrome_errors != 0:
-				push_warning("RageSpace: Overview-Chrome-Selftest fehlgeschlagen.")
-		# v0.1.6.87 (UI-Fahrplan Schritt 4a): Layout-Cache-Selbsttest (Env
-		# RAGESPACE_LAYOUT_SELFTEST) — nach dem Chrome-Selbsttest; die
-		# Isolation (Datei + Memory) gehört in window_layout_selftest.gd.
-		if OS.get_environment("RAGESPACE_LAYOUT_SELFTEST") != "":
-			var layout_selftest := WINDOW_LAYOUT_SELFTEST_SCRIPT.new()
-			layout_selftest.setup(self)
-			var layout_errors: int = await layout_selftest.run()
-			if layout_errors != 0:
-				push_warning("RageSpace: Layout-Selftest fehlgeschlagen.")
-		open_window()
-		close_window()
-		# WHY bedingtes Re-Open (v0.1.6.54): im kombinierten Lauf
-		# (RAGESPACE_RMB_SELFTEST=1) haengt der RMB-Selbsttest parallel in
-		# main._ready und wartet auf Zeilen — feed_snapshot() fuettert nur bei
-		# Sichtbarkeit. Das obige close_window() (Bestands-Verhalten fuer den
-		# Einzel-Lauf) liesse seinen Zeilen-Wait verhungern ("keine Zeilen
-		# nach 15000 ms", v0.1.6.53-Bekannterbefund) — bei gesetztem RMB-Flag
-		# bleibt das Panel deshalb offen.
-		if OS.get_environment("RAGESPACE_RMB_SELFTEST") != "":
-			open_window()
+		await OVERVIEW_SELFTEST_RUNNER_SCRIPT.run(self)
 
 
 ## Setzt die Netzwerk-Referenz (main.gd ruft das einmalig in _ready).
 func setup(network: Node) -> void:
 	_network = network
+	# v0.1.6.94: Aktions-Modul spiegelt die Referenz (setup folgt auf _ready).
+	_actions.setup_network(network)
 
 
 ## main.gd speist pro WorldSnapshot: solange das Panel offen ist, wird das
@@ -478,132 +447,35 @@ func _on_quick_pressed(index: int) -> void:
 		_request_lock(row)
 
 
-## Einzige live verdrahtete Server-Aktion (ROADMAP 6.6): Ziel ueber die
-## Bridge sperren; der Server quittiert per combat_result_received
-## (main.gd zeigt die Meldung im HUD).
+## ---------------------------------------------------------------------------
+## Server-Aktionen (v0.1.6.94-Split -> overview_actions.gd): Delegatoren mit
+## Original-Namen/Signaturen (Caller: overview_row_list.gd + main.gd).
+# ---------------------------------------------------------------------------
+
+## Ziel-Lock (ROADMAP 6.6) — Implementierung in overview_actions.gd.
 func _request_lock(row: Dictionary) -> void:
-	var entity_id := int(row.get("entity_id", -1))
-	if _network == null or entity_id < 0:
-		print("RageSpace: Ziel-Lock nicht moeglich (kein Netzwerk/Ziel).")
-		return
-	if _network.lock_target(entity_id):
-		print("RageSpace: Ziel-Lock angefordert: entity_id=%d." % entity_id)
-	else:
-		push_warning("RageSpace: Ziel-Lock fehlgeschlagen (entity_id=%d)." % entity_id)
+	_actions.request_lock(row)
 
 
-## v0.1.6.29 (Prompt 6.8d): Warp zu einer Ziel-Zeile ausserhalb des Grids
-## mit echter Ankunftsdistanz. Entitaets-Zeilen (Schiff/Asteroid/Wrack,
-## entity_id >= 0) -> warp_to_target; Bookmark-Zeilen (category "bookmark")
-## -> warp_to_position (reine Welt-Position aus row.pos_f64); Space-Object-
-## Zeilen (row_id "obj:<katalog_id>") -> warp_to_object. `range_m` ist die
-## gewuenschte Ankunftsdistanz in Metern (0 = direkt am Ziel); der Server
-## streut deterministisch um das Ziel und laeuft den 4-Phasen-Warp.
-## Quittung/Fehler kommen per warp_result_received bzw. warp_telemetry_
-## received (an main.gd gebunden, nicht hier). v0.1.6.47 (6.8s): bei
-## Erfolg geht das warp_requested-Signal mit dem Zeilen-Namen raus —
-## main.gd reicht ihn an das zentrierte Warp-HUD weiter ("Warp zu: <Name>").
-## v0.1.6.59 (Prompt 6.59): `instant` (Default false) erzwingt den
-## Sofort-Sprung per Kommando — der Server zweigt auch im Produktions-
-## Modus `Timed` auf den Instant-Pfad um. v0.1.6.60 (Prompt 6.60):
-## der Doppelklick nutzt nicht mehr diesen Pfad, sondern
-## _request_approach; das RMB-Kontextmenue bleibt beim Timed-Warp
-## (`false`).
+## Timed/Instant-Warp (range_m in Metern) — Implementierung in
+## overview_actions.gd (warp_requested forwardet _ready an das Panel-Signal).
 func _request_warp(row: Dictionary, range_m: float, instant: bool = false) -> void:
-	var entity_id := int(row.get("entity_id", -1))
-	var row_id := str(row.get("row_id", ""))
-	var category := str(row.get("category", ""))
-	## v0.1.6.47 (6.8s): Ziel-Name fuer das Warp-HUD ("Warp zu: <Name>").
-	var target_name := str(row.get("name", ""))
-	if _network == null:
-		print("RageSpace: Warp nicht moeglich (kein Netzwerk).")
-		return
-	if entity_id >= 0:
-		if _network.warp_to_target(entity_id, range_m, instant):
-			print("RageSpace: Warp angefordert: entity_id=%d, range_m=%.0f." % [entity_id, range_m])
-			emit_signal("warp_requested", target_name)
-		else:
-			push_warning("RageSpace: Warp fehlgeschlagen (entity_id=%d)." % entity_id)
-	elif category == "bookmark":
-		var pos: PackedFloat64Array = row.get("pos_f64", PackedFloat64Array([0.0, 0.0, 0.0]))
-		if _network.warp_to_position(pos, range_m, instant):
-			print("RageSpace: Bookmark-Warp angefordert: row_id=%s, range_m=%.0f." % [row_id, range_m])
-			emit_signal("warp_requested", target_name)
-		else:
-			push_warning("RageSpace: Bookmark-Warp fehlgeschlagen (row_id=%s)." % row_id)
-	elif row_id.begins_with("obj:"):
-		var object_id := row_id.substr(4)
-		if _network.warp_to_object(object_id, range_m, instant):
-			print("RageSpace: Warp angefordert: object_id=%s, range_m=%.0f." % [object_id, range_m])
-			emit_signal("warp_requested", target_name)
-		else:
-			push_warning("RageSpace: Warp fehlgeschlagen (object_id=%s)." % object_id)
-	else:
-		print("RageSpace: Warp nicht moeglich (kein Ziel).")
+	_actions.request_warp(row, range_m, instant)
 
 
-## v0.1.6.28 (Prompt 6.8c): eigenstaendiges Align-Manover zu einer Zeile
-## (ohne Warp-Ausloesung); gleiche Entitaets-/Objekt-Unterscheidung wie
-## _request_warp. Der Server fliegt die Zielpeilung an; Phase via
-## warp_telemetry_received, Fehler via warp_result_received.
+## v0.1.6.28 (6.8c): Align-Manover (ohne Warp) — overview_actions.gd.
 func _request_align(row: Dictionary) -> void:
-	var entity_id := int(row.get("entity_id", -1))
-	var row_id := str(row.get("row_id", ""))
-	if _network == null:
-		print("RageSpace: Align nicht moeglich (kein Netzwerk).")
-		return
-	if entity_id >= 0:
-		if _network.align_to_target(entity_id, false):
-			print("RageSpace: Align angefordert: entity_id=%d." % entity_id)
-		else:
-			push_warning("RageSpace: Align fehlgeschlagen (entity_id=%d)." % entity_id)
-	elif row_id.begins_with("obj:"):
-		var object_id := row_id.substr(4)
-		if _network.align_to_object(object_id, false):
-			print("RageSpace: Align angefordert: object_id=%s." % object_id)
-		else:
-			push_warning("RageSpace: Align fehlgeschlagen (object_id=%s)." % object_id)
-	else:
-		print("RageSpace: Align nicht moeglich (kein Ziel).")
+	_actions.request_align(row)
 
 
-## v0.1.6.60 (Prompt 6.60): sichtbarer Anflug-Autopilot zu einer Zeile
-## (Doppelklick im Zeilen-List; User-Wunsch: "NICHT SPRINGEN!"). Der
-## Server fliegt mit 50 % Schub zum Ziel (Ankunft bei ~500 m,
-## Drehrate <= 90 Grad/s); Abbruch per manuellem FlightInput oder
-## Ctrl+Space (_request_cancel_warp bricht auch den Anflug). Antwort
-## via warp_result_received, Fehler ebenfalls.
+## v0.1.6.60: Anflug-Autopilot (Doppelklick) — overview_actions.gd.
 func _request_approach(row: Dictionary) -> void:
-	var entity_id := int(row.get("entity_id", -1))
-	var row_id := str(row.get("row_id", ""))
-	if _network == null:
-		print("RageSpace: Anflug nicht moeglich (kein Netzwerk).")
-		return
-	if entity_id >= 0:
-		if _network.align_to_target(entity_id, true):
-			print("RageSpace: Anflug angefordert: entity_id=%d." % entity_id)
-		else:
-			push_warning("RageSpace: Anflug fehlgeschlagen (entity_id=%d)." % entity_id)
-	elif row_id.begins_with("obj:"):
-		var object_id := row_id.substr(4)
-		if _network.align_to_object(object_id, true):
-			print("RageSpace: Anflug angefordert: object_id=%s." % object_id)
-		else:
-			push_warning("RageSpace: Anflug fehlgeschlagen (object_id=%s)." % object_id)
-	else:
-		print("RageSpace: Anflug nicht moeglich (kein Ziel).")
+	_actions.request_approach(row)
 
 
-## v0.1.6.28 (Prompt 6.8c): laufenden Warp abbrechen (Ctrl+Space, von main.gd
-## gepollt). Idempotent beim Server (kein laufender Warp = No-op); der Abbruch
-## endet mit zuverlaessiger Idle-Telemetrie (godot_bridge.rs cancel_warp).
+## v0.1.6.28 (6.8c): laufenden Warp/Anflug abbrechen (Ctrl+Space) — overview_actions.gd.
 func _request_cancel_warp() -> void:
-	if _network == null:
-		return
-	if _network.cancel_warp():
-		print("RageSpace: Warp-Abbruch angefordert.")
-	else:
-		push_warning("RageSpace: Warp-Abbruch fehlgeschlagen.")
+	_actions.request_cancel_warp()
 
 
 ## v0.1.6.16 (6.6d): Kopfzeilen-Spalten proportional — folgt dem Resize live.
